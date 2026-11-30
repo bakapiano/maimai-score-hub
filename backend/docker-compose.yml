@@ -14,15 +14,15 @@ services:
     # this should keep mongo well under the cap even at peak.
     command:
       - mongod
-      - --wiredTigerCacheSizeGB=1.5
+      - --wiredTigerCacheSizeGB=0.75
     deploy:
       resources:
         limits:
-          memory: 3.5G
+          memory: 2.5G
         reservations:
-          memory: 1.5G
-    mem_limit: 3.5g
-    mem_reservation: 1.5g
+          memory: 768M
+    mem_limit: 2.5g
+    mem_reservation: 768m
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-root}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-example}
