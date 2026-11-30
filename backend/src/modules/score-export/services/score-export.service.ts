@@ -49,6 +49,7 @@ import {
   renderVersionScoresImage,
 } from '../rendering/score-export.render';
 import { observeFetch } from '../../../common/observability/external-call-recorder';
+import { LruCache } from '../../../common/cache/lru-cache';
 
 const LEGACY_VERSION_KEYS = [
   'maimai',
@@ -72,10 +73,10 @@ const VERSION_MERGE_MAP: Record<string, string[]> = {
 
 @Injectable()
 export class ScoreExportService {
-  private readonly iconCache = new Map<
+  private readonly iconCache = new LruCache<
     string,
     Awaited<ReturnType<typeof loadImage>> | null
-  >();
+  >(64);
 
   constructor(
     @InjectModel(SyncEntity.name)
@@ -678,10 +679,10 @@ export class ScoreExportService {
   private static readonly REMOTE_IMAGE_TIMEOUT_MS = 3_000;
 
   /** Cache for remote images (avatar, rank icons, etc.) */
-  private readonly remoteImageCache = new Map<
+  private readonly remoteImageCache = new LruCache<
     string,
     Awaited<ReturnType<typeof loadImage>> | null
-  >();
+  >(100);
 
   /**
    * Load a remote image by URL.
@@ -698,8 +699,9 @@ export class ScoreExportService {
   private async loadRemoteImage(
     url: string,
   ): Promise<Awaited<ReturnType<typeof loadImage>> | null> {
-    if (this.remoteImageCache.has(url)) {
-      return this.remoteImageCache.get(url)!;
+    const cached = this.remoteImageCache.get(url);
+    if (cached !== undefined) {
+      return cached;
     }
     try {
       const controller = new AbortController();
@@ -738,8 +740,9 @@ export class ScoreExportService {
   private async loadIconImage(
     icon: string,
   ): Promise<Awaited<ReturnType<typeof loadImage>> | null> {
-    if (this.iconCache.has(icon)) {
-      return this.iconCache.get(icon)!;
+    const cached = this.iconCache.get(icon);
+    if (cached !== undefined) {
+      return cached;
     }
 
     const iconPath = join(

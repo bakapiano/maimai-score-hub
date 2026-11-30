@@ -1,4 +1,6 @@
 import { JobService } from './job.service';
+import type { JobEntity } from '../schemas/job.schema';
+import type { JobPatchBody } from '@maimai-score-hub/shared';
 
 function makeService(input: {
   totalCount: number;
@@ -41,6 +43,202 @@ function makeService(input: {
     null as never,
   );
 }
+
+const execution = {
+  deliveryEpoch: 3,
+  attemptsStarted: 2,
+  workerId: 'worker',
+  queueName: 'queue',
+} as NonNullable<JobPatchBody['execution']>;
+
+function setup() {
+  const rawResult = { standard: [{ musicId: '1', score: '100.0000%' }] };
+  const row = {
+    id: 'job',
+    friendCode: 'friend',
+    jobType: 'update_score',
+    status: 'processing',
+    completionPending: true,
+    result: rawResult,
+    context: { source: 'user_sync' },
+  } as unknown as JobEntity;
+  const createFromJob = jest
+    .fn()
+    .mockResolvedValue({ id: 'sync', changedChartCount: 1 });
+  const ensureAutoExportWake = jest.fn().mockResolvedValue(undefined);
+  const findOneAndUpdate = jest.fn(
+    (
+      _filter: unknown,
+      update: { $set: Partial<JobEntity>; $unset?: { result: number } },
+    ) => {
+      Object.assign(row, update.$set);
+      if (update.$unset?.result) {
+        delete row.result;
+      }
+      return Promise.resolve({ toObject: () => ({ ...row }) });
+    },
+  );
+  const service = new JobService(
+    { findOneAndUpdate } as never,
+    { createFromJob } as never,
+    {} as never,
+    { ensureAutoExportWake } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  const subject = service as unknown as {
+    finalizeStagedCompletion(
+      job: JobEntity,
+      id: string,
+      execution: NonNullable<JobPatchBody['execution']>,
+    ): Promise<JobEntity>;
+    handleCompletedUpdateScore(job: JobEntity, id: string): Promise<boolean>;
+  };
+  return {
+    subject,
+    row,
+    rawResult,
+    createFromJob,
+    findOneAndUpdate,
+    ensureAutoExportWake,
+  };
+}
+
+describe('JobService committed score result retention', () => {
+  it.each([0, 1])(
+    'strips raw scores atomically after committing syncs/history (%s changed charts)',
+    async (changedChartCount) => {
+      const {
+        subject,
+        row,
+        rawResult,
+        createFromJob,
+        findOneAndUpdate,
+        ensureAutoExportWake,
+      } = setup();
+      createFromJob.mockResolvedValue({ id: 'sync', changedChartCount });
+      const completed = await subject.finalizeStagedCompletion(
+        row,
+        'job',
+        execution,
+      );
+      expect(createFromJob).toHaveBeenCalledWith({
+        id: 'job',
+        friendCode: 'friend',
+        jobType: 'update_score',
+        result: rawResult,
+        context: row.context,
+      });
+      expect(createFromJob.mock.invocationCallOrder[0]).toBeLessThan(
+        findOneAndUpdate.mock.invocationCallOrder[0],
+      );
+      expect(findOneAndUpdate).toHaveBeenCalledWith(
+        {
+          id: 'job',
+          status: 'processing',
+          completionPending: true,
+          'routing.deliveryEpoch': 3,
+          'execution.deliveryEpoch': 3,
+          'execution.attemptsStarted': 2,
+          'execution.workerId': 'worker',
+        },
+        {
+          $set: expect.objectContaining({
+            status: 'completed',
+            completionPending: false,
+          }) as unknown,
+          $unset: { result: 1 },
+        },
+        { new: true },
+      );
+      expect(completed.status).toBe('completed');
+      expect(completed.result).toBeUndefined();
+      expect(row.result).toBeUndefined();
+      expect(ensureAutoExportWake).toHaveBeenCalledTimes(
+        changedChartCount ? 1 : 0,
+      );
+    },
+  );
+
+  it('retains the raw payload when sync persistence fails', async () => {
+    const { subject, row, rawResult, createFromJob, findOneAndUpdate } =
+      setup();
+    createFromJob.mockRejectedValue(new Error('sync commit failed'));
+    await expect(
+      subject.finalizeStagedCompletion(row, 'job', execution),
+    ).rejects.toThrow('sync commit failed');
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(row).toMatchObject({
+      status: 'processing',
+      completionPending: true,
+      result: rawResult,
+    });
+  });
+
+  it('retains raw scores if mapping produces no committed sync', async () => {
+    const { subject, row, rawResult, createFromJob, findOneAndUpdate } =
+      setup();
+    createFromJob.mockResolvedValue(null);
+    await subject.finalizeStagedCompletion(row, 'job', execution);
+    expect(findOneAndUpdate.mock.calls[0][1].$unset).toBeUndefined();
+    expect(row.result).toEqual(rawResult);
+  });
+
+  it('preserves the pending payload on CAS loss and strips it after a successful retry', async () => {
+    const { subject, row, rawResult, createFromJob, findOneAndUpdate } =
+      setup();
+    findOneAndUpdate.mockResolvedValueOnce(null as never);
+    await expect(
+      subject.finalizeStagedCompletion(row, 'job', execution),
+    ).rejects.toMatchObject({ response: { code: 'stale_execution' } });
+    expect(row.result).toEqual(rawResult);
+    expect(row.completionPending).toBe(true);
+    createFromJob.mockResolvedValue({ id: 'sync', changedChartCount: 0 });
+    await subject.finalizeStagedCompletion(row, 'job', execution);
+    expect(row.result).toBeUndefined();
+    expect(row.status).toBe('completed');
+  });
+});
+
+describe('JobService score result metadata preservation', () => {
+  it.each([
+    { status: 'processing' },
+    {
+      jobType: 'sync_friends',
+      result: { friendsUpdatedAt: '2026-11-30T00:00:00Z' },
+    },
+    { friendCode: null },
+    { result: null },
+  ])(
+    'keeps unrelated job metadata and incomplete payloads intact (%j)',
+    async (overrides) => {
+      const { subject, row, createFromJob, findOneAndUpdate } = setup();
+      const job = { ...row, status: 'completed', ...overrides } as JobEntity;
+      await expect(
+        subject.handleCompletedUpdateScore(job, 'job'),
+      ).resolves.toBe(false);
+      expect(createFromJob).not.toHaveBeenCalled();
+      expect(findOneAndUpdate).not.toHaveBeenCalled();
+      expect(job.result).toEqual(
+        overrides.result === undefined ? row.result : overrides.result,
+      );
+    },
+  );
+
+  it('keeps a successful score commit eligible for stripping when export wake fails', async () => {
+    const { subject, row, ensureAutoExportWake } = setup();
+    ensureAutoExportWake.mockRejectedValue(new Error('export offline'));
+    await expect(
+      subject.finalizeStagedCompletion(row, 'job', execution),
+    ).resolves.toMatchObject({ status: 'completed' });
+    expect(row.result).toBeUndefined();
+  });
+});
 
 describe('JobService.getRecentStats', () => {
   it('calculates success rate using only completed and failed jobs', async () => {

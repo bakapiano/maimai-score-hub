@@ -138,3 +138,7 @@ ProberExportJobSchema.index(
   { status: 1, updatedAt: -1 },
   { name: 'status_updatedAt' },
 );
+ProberExportJobSchema.index(
+  { createdAt: 1 },
+  { expireAfterSeconds: 7 * 24 * 60 * 60 },
+);

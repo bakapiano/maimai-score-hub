@@ -48,13 +48,16 @@ export function buildSdgbMongoPatch(
   body: SdgbJobPatchBody,
   execution: WorkerExecutionGuard | undefined,
   now: Date,
-): Record<string, unknown> {
+): { $set: Record<string, unknown>; $unset?: Record<string, number> } {
   const update: Record<string, unknown> = { updatedAt: now };
   applyStatusAndStage(update, body);
   applyCleanup(update, existing, body, now);
   applyResult(update, body);
   applyExecutionTransition(update, existing, body, execution, now);
-  const mongoUpdate: Record<string, unknown> = { $set: update };
+  const mongoUpdate: {
+    $set: Record<string, unknown>;
+    $unset?: Record<string, number>;
+  } = { $set: update };
   if (existing.jobType === 'get_music_score' && body.status === 'failed') {
     mongoUpdate.$unset = { 'payload.qrCode': 1 };
   }
@@ -108,6 +111,9 @@ function applyResult(
   }
   if (body.result !== undefined) {
     update.result = body.result;
+    update.resultStorage = 'inline';
+    update.resultRef = null;
+    update.resultSummary = null;
   }
   if (body.error !== undefined) {
     update.error = body.error;

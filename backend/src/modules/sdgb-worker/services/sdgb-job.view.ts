@@ -32,6 +32,9 @@ export interface SdgbJobView {
   progress: { detailsFetched: number } | null;
   payload: Record<string, unknown>;
   result: Record<string, unknown> | null;
+  resultStorage?: 'inline' | 'redis' | null;
+  resultRef?: string | null;
+  resultSummary?: Record<string, unknown> | null;
   error: string | null;
   errorCode: string | null;
   executionToken: string | null;
@@ -113,6 +116,9 @@ export function toSdgbJobView(
     progress: doc.progress ?? null,
     payload: payloadView(doc, redactSensitive),
     result: doc.result ?? null,
+    resultStorage: doc.resultStorage ?? null,
+    resultRef: doc.resultRef ?? null,
+    resultSummary: doc.resultSummary ?? null,
     error: doc.error ?? null,
     errorCode: doc.errorCode ?? null,
     ...executionView(doc),

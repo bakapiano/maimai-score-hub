@@ -1108,7 +1108,10 @@ export class JobService {
       status: 'completed' as const,
       runAt: null,
     };
-    await this.handleCompletedUpdateScore(completionCandidate, jobId);
+    const scoresCommitted = await this.handleCompletedUpdateScore(
+      completionCandidate,
+      jobId,
+    );
     const finalized = await this.jobModel.findOneAndUpdate(
       {
         id: jobId,
@@ -1126,6 +1129,7 @@ export class JobService {
           runAt: null,
           updatedAt: new Date(),
         },
+        ...(scoresCommitted ? { $unset: { result: 1 } } : {}),
       },
       { new: true },
     );
@@ -1416,14 +1420,14 @@ export class JobService {
   private async handleCompletedUpdateScore(
     updated: JobEntity,
     jobId: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (
       updated.status !== 'completed' ||
       updated.jobType !== 'update_score' ||
       !updated.friendCode ||
       !updated.result
     ) {
-      return;
+      return false;
     }
     const sync = await this.syncService.createFromJob({
       id: updated.id,
@@ -1433,10 +1437,10 @@ export class JobService {
       context: updated.context,
     });
     if (!sync?.id) {
-      return;
+      return false;
     }
     if (sync.changedChartCount <= 0) {
-      return;
+      return true;
     }
     this.proberExports
       .ensureAutoExportWake(updated.friendCode)
@@ -1445,6 +1449,7 @@ export class JobService {
           `Failed to enqueue auto-export for job ${jobId}: ${err?.message}`,
         );
       });
+    return true;
   }
 
   async getActiveFriendCodesByBot(

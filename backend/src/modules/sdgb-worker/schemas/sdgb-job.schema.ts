@@ -99,6 +99,15 @@ export class SdgbJobEntity {
   @Prop({ type: MongooseSchema.Types.Mixed, default: null })
   result!: Record<string, unknown> | null;
 
+  @Prop({ type: String, enum: ['inline', 'redis', null], default: null })
+  resultStorage?: 'inline' | 'redis' | null;
+
+  @Prop({ type: String, default: null })
+  resultRef?: string | null;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  resultSummary?: Record<string, unknown> | null;
+
   @Prop({ type: String, default: null })
   error!: string | null;
 

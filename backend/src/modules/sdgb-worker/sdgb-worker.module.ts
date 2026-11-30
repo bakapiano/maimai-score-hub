@@ -8,6 +8,7 @@ import {
   SdgbMaintenanceRunSchema,
 } from './schemas/sdgb-maintenance-run.schema';
 import { SdgbJobService } from './services/sdgb-job.service';
+import { SdgbJobResultStore } from './services/sdgb-job-result-store.service';
 import { SdgbQueueRepairService } from './services/sdgb-queue-repair.service';
 import { SdgbWorkerRegistryService } from './services/sdgb-worker-registry.service';
 import { SdgbWorkerIncidentService } from './services/sdgb-worker-incident.service';
@@ -27,6 +28,7 @@ import { SdgbProbeBacklogMonitorService } from './services/sdgb-probe-backlog-mo
   ],
   providers: [
     SdgbJobService,
+    SdgbJobResultStore,
     SdgbJobDispatcher,
     SdgbQueueRepairService,
     SdgbWorkerRegistryService,

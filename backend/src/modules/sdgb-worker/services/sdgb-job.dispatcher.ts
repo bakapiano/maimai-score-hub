@@ -93,6 +93,7 @@ export class SdgbJobDispatcher {
     });
     const finished = await this.jobs.waitForTerminal(enqueued.id, {
       timeoutMs: opts?.timeoutMs,
+      deleteAfterRead: !opts?.idempotencyKey,
     });
     if (finished.status === 'failed') {
       throw new SdgbJobFailedError(finished);

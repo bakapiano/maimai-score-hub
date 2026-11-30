@@ -43,5 +43,6 @@ COPY backend/assets ./assets
 EXPOSE 9050
 
 ENV NODE_OPTIONS="--max-old-space-size=3072"
+ENV MALLOC_ARENA_MAX=2
 
 CMD ["node", "dist/main"]

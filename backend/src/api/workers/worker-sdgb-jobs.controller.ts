@@ -47,7 +47,7 @@ export class WorkerSdgbJobsController {
 
   @Get(':jobId')
   async get(@Param('jobId') jobId: string) {
-    return this.jobs.get(jobId);
+    return this.jobs.getForWorker(jobId);
   }
 
   @Patch(':jobId')

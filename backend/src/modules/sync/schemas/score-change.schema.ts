@@ -36,13 +36,13 @@ export class ScoreChangeEntity {
   @Prop({ required: true, index: true })
   changeSetId!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ required: true })
   friendCode!: string;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, default: null, index: true })
+  @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
   ownerUserId!: Types.ObjectId | null;
 
-  @Prop({ required: true, type: Date, index: true })
+  @Prop({ required: true, type: Date })
   observedAt!: Date;
 
   @Prop({ required: true, type: String })

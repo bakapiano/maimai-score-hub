@@ -43,6 +43,10 @@ import {
   type SdgbJobView,
 } from './sdgb-job.view';
 import { SdgbJobAdminQueryService } from './sdgb-job-admin-query.service';
+import {
+  SdgbJobResultExpiredError,
+  SdgbJobResultStore,
+} from './sdgb-job-result-store.service';
 import { verifiedMusicScoreCompletion } from './sdgb-completion-receipt';
 import {
   buildSdgbMongoPatch,
@@ -79,6 +83,7 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
     private readonly registry: SdgbWorkerRegistryService,
     private readonly adminQueries: SdgbJobAdminQueryService,
     config: ConfigService,
+    private readonly results: SdgbJobResultStore,
   ) {
     const queueOptions = createBullmqQueueOptions(config);
     this.sdgbQueues = {
@@ -289,7 +294,7 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
     if (!doc) {
       throw new NotFoundException('Sdgb job not found');
     }
-    return doc;
+    return this.hydrateResult(doc, false, true);
   }
 
   async getOwned(jobId: string, ownerUserId: string): Promise<SdgbJobView> {
@@ -299,7 +304,7 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
     if (!doc) {
       throw new NotFoundException('Sdgb job not found');
     }
-    return toView(doc);
+    return this.hydrateResult(toView(doc), false, true);
   }
 
   async getActiveOwned(ownerUserId: string): Promise<SdgbJobView | null> {
@@ -323,6 +328,14 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
   }
 
   async get(jobId: string): Promise<SdgbJobView> {
+    return this.hydrateResult(await this.getStoredView(jobId), false, true);
+  }
+
+  async getForWorker(jobId: string): Promise<SdgbJobView> {
+    return this.getStoredView(jobId);
+  }
+
+  private async getStoredView(jobId: string): Promise<SdgbJobView> {
     const doc = await this.model.findOne({ id: jobId });
     if (!doc) {
       throw new NotFoundException('Sdgb job not found');
@@ -387,10 +400,17 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
       execution,
     );
     const mongoUpdate = buildSdgbMongoPatch(existing, body, execution, now);
+    const storedResult = await this.results.offload(existing, body);
+    if (storedResult) {
+      Object.assign(mongoUpdate.$set, storedResult);
+    }
     const doc = await this.model.findOneAndUpdate(filter, mongoUpdate, {
       new: true,
     });
     if (!doc) {
+      if (storedResult) {
+        await this.results.discard(jobId, storedResult.resultRef);
+      }
       throw new ConflictException('sdgb execution fence is no longer active');
     }
     const updated = doc.toObject() as SdgbJobEntity;
@@ -654,39 +674,69 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
    */
   async waitForCompletion(
     jobId: string,
-    opts: { timeoutMs?: number; pollIntervalMs?: number } = {},
+    opts: {
+      timeoutMs?: number;
+      pollIntervalMs?: number;
+      deleteAfterRead?: boolean;
+    } = {},
   ): Promise<SdgbJobView> {
-    const timeoutMs = opts.timeoutMs ?? 90_000;
-    const pollIntervalMs = opts.pollIntervalMs ?? 500;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const job = await this.get(jobId);
-      if (job.status === 'completed') {
-        return job;
-      }
-      if (job.status === 'failed') {
-        throw new Error(job.error ?? `sdgb job ${jobId} failed`);
-      }
-      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    const job = await this.waitForTerminal(jobId, opts);
+    if (job.status === 'failed') {
+      throw new Error(job.error ?? `sdgb job ${jobId} failed`);
     }
-    throw new Error(`sdgb job ${jobId} timed out after ${timeoutMs}ms`);
+    return job;
   }
 
   async waitForTerminal(
     jobId: string,
-    opts: { timeoutMs?: number; pollIntervalMs?: number } = {},
+    opts: {
+      timeoutMs?: number;
+      pollIntervalMs?: number;
+      deleteAfterRead?: boolean;
+    } = {},
   ): Promise<SdgbJobView> {
     const timeoutMs = opts.timeoutMs ?? 90_000;
     const pollIntervalMs = opts.pollIntervalMs ?? 500;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const job = await this.get(jobId);
+      const job = await this.getStoredView(jobId);
       if (job.status === 'completed' || job.status === 'failed') {
-        return job;
+        return this.hydrateResult(
+          job,
+          opts.deleteAfterRead ?? !job.idempotencyKey,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
     }
     throw new Error(`sdgb job ${jobId} timed out after ${timeoutMs}ms`);
+  }
+
+  async consumeResult(
+    job: SdgbJobEntity | SdgbJobView,
+    options: { deleteAfterRead: boolean },
+  ): Promise<Record<string, unknown> | null> {
+    return this.results.consumeResult(job, options);
+  }
+
+  private async hydrateResult<Type extends SdgbJobEntity | SdgbJobView>(
+    job: Type,
+    deleteAfterRead = false,
+    allowExpired = false,
+  ): Promise<Type> {
+    if (job.status !== 'completed' || job.resultStorage !== 'redis') {
+      return job;
+    }
+    try {
+      return {
+        ...job,
+        result: await this.consumeResult(job, { deleteAfterRead }),
+      };
+    } catch (error) {
+      if (allowExpired && error instanceof SdgbJobResultExpiredError) {
+        return job;
+      }
+      throw error;
+    }
   }
 
   private async addBullmqJob(

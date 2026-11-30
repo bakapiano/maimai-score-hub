@@ -58,6 +58,7 @@ describe('SdgbJobService verified completion receipts', () => {
       registry as never,
       {} as never,
       { get: (_key: string, fallback?: unknown) => fallback } as never,
+      {} as never,
     );
     return { service, model, observability, registry };
   }
@@ -187,6 +188,7 @@ describe('SdgbJobService lane enqueueing', () => {
         registry as never,
         adminQueries as never,
         config as never,
+        {} as never,
       );
       const queues = (Queue as unknown as jest.Mock).mock.results.map(
         (result) =>
@@ -231,6 +233,7 @@ describe('SdgbJobService lane enqueueing', () => {
       registry as never,
       adminQueries as never,
       config as never,
+      {} as never,
     );
     const queues = (Queue as unknown as jest.Mock).mock.results.map(
       (result) =>
@@ -294,6 +297,7 @@ describe('SdgbJobService idempotent enqueue recovery', () => {
           .fn()
           .mockImplementation((_key: string, fallback?: unknown) => fallback),
       } as never,
+      {} as never,
     );
     const queues = (Queue as unknown as jest.Mock).mock.results.map(
       (result) =>
