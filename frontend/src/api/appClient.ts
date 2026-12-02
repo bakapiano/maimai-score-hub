@@ -3,20 +3,18 @@ import {
   tsRestFetchApi,
   type ApiFetcher,
 } from "@ts-rest/core";
-import * as sharedContract from "@maimai-score-hub/shared";
-import type { AppStatistics } from "@maimai-score-hub/shared";
-import { API_BASE_URL, apiUrl } from "./baseUrl";
-import { CDN_BASE_URL } from "./cdnUrl";
-import { refreshSessionTokens } from "../utils/authSession";
-
-const {
+import {
   appContract,
   authContract,
   jobContract,
   musicContract,
   syncContract,
   usersContract,
-} = sharedContract;
+  type AppStatistics,
+} from "@maimai-score-hub/shared";
+import { API_BASE_URL, apiUrl } from "./baseUrl";
+import { CDN_BASE_URL } from "./cdnUrl";
+import { refreshSessionTokens } from "../utils/authSession";
 
 const authedTsRestApi: ApiFetcher = async (args) => {
   const response = await tsRestFetchApi(args);

@@ -38,7 +38,7 @@ export function InstallAppButton({
     if (outcome === "accepted") {
       notifications.show({
         title: "开始安装",
-        message: "浏览器正在安装 maimai Score Hub。",
+        message: "浏览器正在安装 maimai score hub。",
         color: "green",
       });
     } else if (outcome === "error") {

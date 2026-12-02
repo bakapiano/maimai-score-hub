@@ -15,6 +15,7 @@ export type MusicContextValue = {
   loading: boolean;
   error: string | null;
   reload: () => Promise<void>;
+  ensureAliasesLoaded: () => Promise<void>;
 };
 
 export const MusicContext = createContext<MusicContextValue | undefined>(

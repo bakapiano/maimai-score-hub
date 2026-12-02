@@ -1097,7 +1097,6 @@ export default function SyncPage() {
                           pageLoading ||
                           !profile?.hasCabinetUserId
                         }
-                        loading={cabinetSyncing}
                       />
                       {cabinetStatus?.progress && (
                         <Text size="sm" c="dimmed">
@@ -1170,15 +1169,20 @@ export default function SyncPage() {
                             ? !profile?.friendCode
                             : !profile?.hasCabinetUserId || !qrText.trim())
                         }
-                        loading={selectedSyncing}
                         variant="light"
-                        leftSection={<IconRefresh size={16} />}
+                        leftSection={
+                          selectedSyncing ? undefined : (
+                            <IconRefresh size={16} />
+                          )
+                        }
                         w={{ base: "100%", xs: "auto" }}
                         styles={{ root: { flexShrink: 0 } }}
                       >
-                        {syncMethod === "cabinet_qr"
-                          ? "更新成绩"
-                          : lastSync
+                        {selectedSyncing
+                          ? syncMethod === "cabinet_qr" || lastSync
+                            ? "更新中"
+                            : "同步中"
+                          : syncMethod === "cabinet_qr" || lastSync
                             ? "更新成绩"
                             : "开始同步"}
                       </Button>

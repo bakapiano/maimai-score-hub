@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   Body,
@@ -9,6 +10,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -16,7 +18,7 @@ import {
   ManualScoreUpdateBodySchema,
   type ManualScoreUpdateBody,
 } from '@maimai-score-hub/shared';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
@@ -44,6 +46,58 @@ function requireUserId(req: AuthedRequest): string {
   return userId;
 }
 
+function toIsoStringOrEmpty(value: Date | string | null | undefined): string {
+  if (!value) {
+    return '';
+  }
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+function buildLatestSyncEtag(
+  meta: {
+    id: string;
+    scoreVersion: number;
+    updatedAt?: Date | string;
+    lastMergedAt?: Date | string;
+    scoreUpdatedAt?: Date | string;
+  },
+  proberExportState: unknown,
+): string {
+  const fingerprint = JSON.stringify({
+    id: meta.id,
+    v: meta.scoreVersion,
+    u: toIsoStringOrEmpty(meta.updatedAt),
+    m: toIsoStringOrEmpty(meta.lastMergedAt),
+    s: toIsoStringOrEmpty(meta.scoreUpdatedAt),
+    p: proberExportState ?? null,
+  });
+  const digest = createHash('sha256')
+    .update(fingerprint)
+    .digest('hex')
+    .slice(0, 12);
+  return `W/"sync-${meta.id}-v${meta.scoreVersion}-${digest}"`;
+}
+
+function normalizeWeakEtag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith('W/') ? trimmed.slice(2).trim() : trimmed;
+}
+
+function isIfNoneMatchHit(
+  headerValue: string | string[] | undefined,
+  etag: string,
+): boolean {
+  if (!headerValue) {
+    return false;
+  }
+  const raw = Array.isArray(headerValue) ? headerValue.join(',') : headerValue;
+  const target = normalizeWeakEtag(etag);
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => part === '*' || normalizeWeakEtag(part) === target);
+}
+
 @Controller('me/sync')
 @UseGuards(AuthGuard)
 export class MeSyncController {
@@ -56,12 +110,32 @@ export class MeSyncController {
   ) {}
 
   @Get('latest')
-  async latest(@Req() req: AuthedRequest) {
+  async latest(
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const friendCode = requireFriendCode(req);
-    const [sync, proberExportState] = await Promise.all([
-      this.syncs.getLatestWithScores(friendCode),
+    const [meta, proberExportState] = await Promise.all([
+      this.syncs.getLatestMeta(friendCode),
       this.proberExports.getStateForUser(friendCode),
     ]);
+
+    const etag = buildLatestSyncEtag(meta, proberExportState);
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.vary('Authorization');
+
+    if (isIfNoneMatchHit(req.headers['if-none-match'], etag)) {
+      res.status(304);
+      return undefined;
+    }
+
+    const sync = await this.syncs.getLatestWithScores(friendCode);
+    const finalEtag = buildLatestSyncEtag(sync, proberExportState);
+    if (finalEtag !== etag) {
+      res.setHeader('ETag', finalEtag);
+    }
+
     return {
       ...sync,
       proberExportState,

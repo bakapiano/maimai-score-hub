@@ -462,6 +462,32 @@ export function Best50ExportStyleCardPreview({
   );
 }
 
+const PLACEHOLDER_B15_COUNT = 4;
+const PLACEHOLDER_B35_COUNT = 8;
+
+function PlaceholderCardGrid({
+  count,
+  prefix,
+}: {
+  count: number;
+  prefix: string;
+}) {
+  return (
+    <div className={classes.cardGrid} aria-hidden="true">
+      {Array.from({ length: count }, (_, idx) => (
+        <div key={`${prefix}-placeholder-${idx}`} className={classes.placeholderCard}>
+          <span className={classes.placeholderCover} />
+          <span className={`${classes.placeholderLine} ${classes.placeholderTitle}`} />
+          <span className={`${classes.placeholderLine} ${classes.placeholderScore}`} />
+          <span className={`${classes.placeholderLine} ${classes.placeholderMeta}`} />
+          <span className={`${classes.placeholderBadge} ${classes.placeholderBadgeA}`} />
+          <span className={`${classes.placeholderBadge} ${classes.placeholderBadgeB}`} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Best50ExportStyleView({
   ratingSummary,
   musicMap,
@@ -476,6 +502,7 @@ export function Best50ExportStyleView({
     () => buildCards(ratingSummary.oldTop, false, musicMap, chartMap),
     [chartMap, musicMap, ratingSummary.oldTop],
   );
+  const isEmpty = newCards.length === 0 && oldCards.length === 0;
 
   return (
     <div className={classes.view}>
@@ -486,7 +513,11 @@ export function Best50ExportStyleView({
             Rating: {ratingSummary.newSum.toFixed(0)}
           </div>
         </div>
-        <CardGrid cards={newCards} onScoreClick={onScoreClick} />
+        {isEmpty ? (
+          <PlaceholderCardGrid count={PLACEHOLDER_B15_COUNT} prefix="b15" />
+        ) : (
+          <CardGrid cards={newCards} onScoreClick={onScoreClick} />
+        )}
       </section>
 
       <section className={classes.section}>
@@ -496,7 +527,11 @@ export function Best50ExportStyleView({
             Rating: {ratingSummary.oldSum.toFixed(0)}
           </div>
         </div>
-        <CardGrid cards={oldCards} onScoreClick={onScoreClick} />
+        {isEmpty ? (
+          <PlaceholderCardGrid count={PLACEHOLDER_B35_COUNT} prefix="b35" />
+        ) : (
+          <CardGrid cards={oldCards} onScoreClick={onScoreClick} />
+        )}
       </section>
     </div>
   );

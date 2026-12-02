@@ -32,6 +32,7 @@ import { useNavigate } from "react-router-dom";
 
 import { AppCard } from "../components/AppCard";
 import { AppHeader } from "../components/AppHeader";
+import { IcpFooter } from "../components/IcpFooter";
 import type { MiniProfile } from "../components/MiniProfileCard";
 import { SettingsSectionHeader } from "../components/SettingsSectionHeader";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -175,7 +176,7 @@ function BrandOverviewCard() {
             <Box w={44} h={44} style={{ flexShrink: 0 }}>
               <Image
                 src={cdnUrl("/favicon.webp")}
-                alt="maimai Score Hub"
+                alt="maimai score hub"
                 w={44}
                 h={44}
                 radius="md"
@@ -184,7 +185,7 @@ function BrandOverviewCard() {
             </Box>
             <Stack gap={2} style={{ minWidth: 0 }}>
               <Title order={3} size="h4" lh={1.2}>
-                maimai Score Hub
+                maimai score hub
               </Title>
               <Text size="xs" c="dimmed">
                 舞萌 DX 成绩同步与查询 · Made by Bakapiano
@@ -293,7 +294,7 @@ function CommunityGroupTile({
             <Image
               src={qrSrc}
               radius="sm"
-              alt={`maimai Score Hub ${title}二维码`}
+              alt={`maimai score hub ${title}二维码`}
             />
           </Box>
           <Text size="xs" c="dimmed">
@@ -411,7 +412,7 @@ export default function AboutPage() {
             </Stack>
           </Container>
         </Box>
-
+        <IcpFooter />
       </AppShell.Main>
     </AppShell>
   );

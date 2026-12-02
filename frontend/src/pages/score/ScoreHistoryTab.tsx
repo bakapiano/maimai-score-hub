@@ -3,7 +3,6 @@ import {
   Button,
   Center,
   Group,
-  Loader,
   Stack,
   Text,
   Title,
@@ -23,6 +22,7 @@ import {
 
 import { fetchScoreHistoryFeed } from "../../api/scoreChanges";
 import { apiUrl } from "../../api/baseUrl";
+import { BrandLoader } from "../../components/BrandLoader";
 import {
   DesktopFilterCard,
   MobileFilterModalButton,
@@ -239,8 +239,8 @@ function HistoryResults({
 }) {
   if (loading) {
     return (
-      <Center py="xl">
-        <Loader />
+      <Center mih="30dvh">
+        <BrandLoader compact />
       </Center>
     );
   }
@@ -513,13 +513,8 @@ export function ScoreHistoryTab() {
 
   if (loading && items.length === 0) {
     return (
-      <Center
-        mih={{
-          base: "calc(100dvh - 12rem)",
-          sm: "calc(100dvh - 15rem)",
-        }}
-      >
-        <Loader />
+      <Center mih="30dvh">
+        <BrandLoader compact />
       </Center>
     );
   }

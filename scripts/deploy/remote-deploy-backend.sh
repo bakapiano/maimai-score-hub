@@ -97,9 +97,9 @@ if ! wait_service_healthy redis; then
   exit 1
 fi
 
-sudo $COMPOSE_CMD run --rm --no-deps \
+sudo $COMPOSE_CMD run -T --rm --no-deps \
   -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" backend \
-  npm run migrate:dxnet-routing-indexes
+  npm run migrate:dxnet-routing-indexes </dev/null
 
 wait_until_all_healthy() {
   local target_n="$1"
@@ -162,9 +162,9 @@ roll_one_replica() {
 roll_one_replica
 roll_one_replica
 
-sudo $COMPOSE_CMD run --rm --no-deps \
+sudo $COMPOSE_CMD run -T --rm --no-deps \
   -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" backend \
-  npm run migrate:dxnet-routing-indexes
+  npm run migrate:dxnet-routing-indexes </dev/null
 
 sudo $COMPOSE_CMD up -d nginx
 

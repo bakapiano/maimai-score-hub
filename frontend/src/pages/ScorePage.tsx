@@ -11,33 +11,71 @@ import {
   Box,
   Center,
   Group,
-  Loader,
   Stack,
   Tabs,
   Text,
 } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { AllScoresTab } from "./score/AllScoresTab";
+import { BrandLoader } from "../components/BrandLoader";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { Best50Tab } from "./score/Best50Tab";
-import { LevelScoresTab } from "./score/LevelScoresTab";
-import { ScoreHistoryTab } from "./score/ScoreHistoryTab";
+import type { MusicRow } from "../types/music";
 import type { SyncScore } from "../types/syncScore";
-import { VersionScoresTab } from "./score/VersionScoresTab";
 import { useAuth } from "../providers/AuthContext";
 import { useMusic } from "../providers/MusicContext";
 import {
   cacheSyncLatest,
   getCachedProfile,
   getCachedSyncLatest,
+  type CachedSyncLatest,
 } from "../utils/offlineCache";
-import { fetchLatestSync } from "../api/syncLatest";
-import { runWhenIdle, scheduleIdleTask } from "../utils/idle";
+import { fetchLatestSync, type LatestSyncResult } from "../api/syncLatest";
+import { scheduleIdleTask } from "../utils/idle";
+import {
+  loadAllScoresTab,
+  loadLevelScoresTab,
+  loadScoreHistoryTab,
+  loadVersionScoresTab,
+} from "../utils/prefetchChunks";
 import classes from "./ScorePage.module.css";
+
+const AllScoresTab = lazy(loadAllScoresTab);
+const LevelScoresTab = lazy(loadLevelScoresTab);
+const VersionScoresTab = lazy(loadVersionScoresTab);
+const ScoreHistoryTab = lazy(loadScoreHistoryTab);
 
 const SCORE_TABS = ["best", "levels", "versions", "history", "all"] as const;
 type ScoreTab = (typeof SCORE_TABS)[number];
+
+const VISIBILITY_REFRESH_COOLDOWN_MS = 30_000;
+
+type LatestSyncPayload = {
+  id?: string;
+  scores?: SyncScore[];
+  createdAt?: string;
+  updatedAt?: string;
+  lastMergedAt?: string;
+  scoreUpdatedAt?: string;
+  scoreVersion?: number;
+};
+
+type HydratedScoreCache = {
+  raw: CachedSyncLatest;
+  scores: SyncScore[];
+  lastSyncAt: string | null;
+  scoreVersion: number | null;
+  etag: string | null;
+};
 
 function parseScoreTab(value: string | null): ScoreTab {
   return SCORE_TABS.includes(value as ScoreTab) ? (value as ScoreTab) : "best";
@@ -65,7 +103,10 @@ function isCacheOwnedByCurrentUser(
   );
 }
 
-function readCachedScores(offline: boolean, friendCode?: string | null) {
+function readCachedScores(
+  offline: boolean,
+  friendCode?: string | null,
+): HydratedScoreCache | null {
   if (!isCacheOwnedByCurrentUser(offline, friendCode)) {
     return null;
   }
@@ -75,21 +116,51 @@ function readCachedScores(offline: boolean, friendCode?: string | null) {
   }
 
   return {
+    raw: cached,
     scores: Array.isArray(cached.scores) ? (cached.scores as SyncScore[]) : [],
     lastSyncAt:
       cached.lastMergedAt ?? cached.updatedAt ?? cached.createdAt ?? null,
+    scoreVersion:
+      typeof cached.scoreVersion === "number" ? cached.scoreVersion : null,
+    etag: typeof cached.etag === "string" ? cached.etag : null,
   };
 }
 
-function readCachedScoresWhenIdle(
-  offline: boolean,
-  friendCode?: string | null,
-) {
-  return runWhenIdle(() => readCachedScores(offline, friendCode), 300);
+function resolveLastSyncAt(data: LatestSyncPayload): string | null {
+  return data.lastMergedAt ?? data.updatedAt ?? data.createdAt ?? null;
 }
 
-function cacheSyncLatestWhenIdle(data: Parameters<typeof cacheSyncLatest>[0]) {
+function isSameRenderedSync(
+  hasSync: boolean,
+  res: LatestSyncResult<LatestSyncPayload>,
+  prevVersion: number | null,
+  prevSyncAt: string | null,
+  nextVersion: number | null,
+  nextSyncAt: string | null,
+): boolean {
+  if (!hasSync) {
+    return false;
+  }
+  if (res.notModified) {
+    return true;
+  }
+  return (
+    nextVersion !== null &&
+    prevVersion === nextVersion &&
+    prevSyncAt === nextSyncAt
+  );
+}
+
+function cacheSyncLatestWhenIdle(data: CachedSyncLatest) {
   scheduleIdleTask(() => cacheSyncLatest(data), 1000);
+}
+
+function TabLoadingFallback() {
+  return (
+    <Center mih="30dvh">
+      <BrandLoader compact />
+    </Center>
+  );
 }
 
 function useScoreTab() {
@@ -150,67 +221,279 @@ function EmptySyncOverlay({ offline }: { offline: boolean }) {
   );
 }
 
-export default function ScorePage() {
-  const { token, offline, profile } = useAuth();
-  const { musics, loading: musicLoading } = useMusic();
-  const { activeTab, setActiveTab } = useScoreTab();
-  const [scores, setScores] = useState<SyncScore[]>([]);
-  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
-  const [loading, setLoading] = useState(() => Boolean(token || offline));
+function ScorePageTabs({
+  activeTab,
+  setActiveTab,
+  scores,
+  musics,
+  lastSyncAt,
+  loading,
+  error,
+}: {
+  activeTab: ScoreTab;
+  setActiveTab: (next: string | null) => void;
+  scores: SyncScore[];
+  musics: MusicRow[];
+  lastSyncAt: string | null;
+  loading: boolean;
+  error: string | null;
+}) {
+  return (
+    <Tabs
+      value={activeTab}
+      onChange={(value) => setActiveTab(value ?? "best")}
+      keepMounted={false}
+      classNames={{
+        root: classes.tabsRoot,
+        list: classes.tabsList,
+        tab: classes.tab,
+      }}
+    >
+      <Tabs.List>
+        <Tabs.Tab value="best" leftSection={<IconTrophy size={16} />}>
+          <span className={classes.tabLabelFull}>B50</span>
+          <span className={classes.tabLabelShort}>B50</span>
+        </Tabs.Tab>
+        <Tabs.Tab value="levels" leftSection={<IconChartBar size={16} />}>
+          <span className={classes.tabLabelFull}>按等级</span>
+          <span className={classes.tabLabelShort}>等级</span>
+        </Tabs.Tab>
+        <Tabs.Tab
+          value="versions"
+          leftSection={<IconCalendarStar size={16} />}
+        >
+          <span className={classes.tabLabelFull}>按版本</span>
+          <span className={classes.tabLabelShort}>版本</span>
+        </Tabs.Tab>
+        <Tabs.Tab value="history" leftSection={<IconHistory size={16} />}>
+          <span className={classes.tabLabelFull}>成绩历史</span>
+          <span className={classes.tabLabelShort}>历史</span>
+        </Tabs.Tab>
+        <Tabs.Tab value="all" leftSection={<IconList size={16} />}>
+          <span className={classes.tabLabelFull}>全部成绩</span>
+          <span className={classes.tabLabelShort}>全部</span>
+        </Tabs.Tab>
+      </Tabs.List>
+
+      <Tabs.Panel value="best" pt="md">
+        <Best50Tab scores={scores} loading={loading} />
+      </Tabs.Panel>
+
+      <Tabs.Panel value="levels" pt="md">
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<TabLoadingFallback />}>
+            <LevelScoresTab
+              scores={scores}
+              musics={musics}
+              lastSyncAt={lastSyncAt}
+              loading={loading}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="versions" pt="md">
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<TabLoadingFallback />}>
+            <VersionScoresTab
+              scores={scores}
+              musics={musics}
+              lastSyncAt={lastSyncAt}
+              loading={loading}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="history" pt="md">
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<TabLoadingFallback />}>
+            <ScoreHistoryTab />
+          </Suspense>
+        </ChunkErrorBoundary>
+      </Tabs.Panel>
+
+      <Tabs.Panel value="all" pt="md">
+        <ChunkErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<TabLoadingFallback />}>
+            <AllScoresTab scores={scores} loading={loading} error={error} />
+          </Suspense>
+        </ChunkErrorBoundary>
+      </Tabs.Panel>
+    </Tabs>
+  );
+}
+
+function useVisibilityScoreRefresh(
+  token: string | null,
+  offline: boolean,
+  lastFetchedAtRef: MutableRefObject<number>,
+  loadScores: (options?: { force?: boolean }) => Promise<void>,
+) {
+  useEffect(() => {
+    if (!token || offline) {
+      return;
+    }
+
+    const shouldRefreshNow = () =>
+      Date.now() - lastFetchedAtRef.current >= VISIBILITY_REFRESH_COOLDOWN_MS;
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible" && shouldRefreshNow()) {
+        void loadScores({ force: true });
+      }
+    };
+    const refreshFromPageCache = (event: PageTransitionEvent) => {
+      if (event.persisted && shouldRefreshNow()) {
+        void loadScores({ force: true });
+      }
+    };
+
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("pageshow", refreshFromPageCache);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("pageshow", refreshFromPageCache);
+    };
+  }, [lastFetchedAtRef, loadScores, offline, token]);
+}
+
+function ScorePageLoading() {
+  return (
+    <Center
+      mih={{
+        base: "calc(100dvh - 9rem)",
+        sm: "calc(100dvh - 13rem)",
+      }}
+    >
+      <BrandLoader />
+    </Center>
+  );
+}
+
+function useScoreSyncData(
+  token: string | null,
+  offline: boolean,
+  friendCode: string | null,
+) {
+  const [initialCache] = useState<HydratedScoreCache | null>(() =>
+    readCachedScores(offline, friendCode),
+  );
+  const [scores, setScores] = useState<SyncScore[]>(
+    () => initialCache?.scores ?? [],
+  );
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(
+    () => initialCache?.lastSyncAt ?? null,
+  );
+  const [loading, setLoading] = useState(
+    () => !initialCache && Boolean(token || offline),
+  );
   const [error, setError] = useState<string | null>(null);
+
   const hasSync = Boolean(lastSyncAt) || scores.length > 0;
-  const historyActive = activeTab === "history";
   const hasSyncRef = useRef(hasSync);
-  const friendCode = profile?.friendCode ?? null;
+  const lastFetchedAtRef = useRef<number>(0);
+  const lastVersionRef = useRef<number | null>(
+    initialCache?.scoreVersion ?? null,
+  );
+  const lastSyncAtRef = useRef<string | null>(initialCache?.lastSyncAt ?? null);
+  const cachedEtagRef = useRef<string | null>(initialCache?.etag ?? null);
+  const cachedRawRef = useRef<CachedSyncLatest | null>(
+    initialCache?.raw ?? null,
+  );
 
   useEffect(() => {
     hasSyncRef.current = hasSync;
   }, [hasSync]);
 
-  const applyCachedScores = useCallback(async () => {
-    const cached = await readCachedScoresWhenIdle(offline, friendCode);
+  const applyCachedScores = useCallback(() => {
+    const cached = readCachedScores(offline, friendCode);
     if (!cached) {
       return false;
     }
 
     setScores(cached.scores);
     setLastSyncAt(cached.lastSyncAt);
+    lastVersionRef.current = cached.scoreVersion;
+    lastSyncAtRef.current = cached.lastSyncAt;
+    cachedEtagRef.current = cached.etag;
+    cachedRawRef.current = cached.raw;
     return true;
   }, [friendCode, offline]);
 
-  useEffect(() => {
-    if (!token || offline || hasSyncRef.current) {
-      return;
+  const clearScoresIfEmpty = useCallback(() => {
+    if (!hasSyncRef.current) {
+      setScores([]);
+      setLastSyncAt(null);
     }
-    let cancelled = false;
-    void readCachedScoresWhenIdle(false, friendCode).then((cached) => {
-      if (cancelled || !cached || hasSyncRef.current) {
+  }, []);
+
+  const applyLatestSuccess = useCallback(
+    (res: LatestSyncResult<LatestSyncPayload>) => {
+      if (!res.data) {
+        clearScoresIfEmpty();
         return;
       }
-      setScores(cached.scores);
-      setLastSyncAt(cached.lastSyncAt);
-      setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [friendCode, offline, token]);
 
-  const clearScoresIfEmpty = useCallback(() => {
-    if (hasSyncRef.current) {
-      return;
+      lastFetchedAtRef.current = Date.now();
+      if (res.etag) {
+        cachedEtagRef.current = res.etag;
+      }
+
+      const data = res.data;
+      const nextLastSyncAt = resolveLastSyncAt(data);
+      const nextVersion =
+        typeof data.scoreVersion === "number" ? data.scoreVersion : null;
+
+      if (
+        isSameRenderedSync(
+          hasSyncRef.current,
+          res,
+          lastVersionRef.current,
+          lastSyncAtRef.current,
+          nextVersion,
+          nextLastSyncAt,
+        )
+      ) {
+        return;
+      }
+
+      if (Array.isArray(data.scores)) {
+        setScores(data.scores);
+        const nextCached: CachedSyncLatest = {
+          id: data.id,
+          etag: res.etag ?? cachedEtagRef.current,
+          scores: data.scores,
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+          lastMergedAt: data.lastMergedAt,
+          scoreUpdatedAt: data.scoreUpdatedAt,
+          scoreVersion: data.scoreVersion,
+        };
+        cachedRawRef.current = nextCached;
+        cacheSyncLatestWhenIdle(nextCached);
+      } else {
+        setScores([]);
+      }
+
+      setLastSyncAt(nextLastSyncAt);
+      lastVersionRef.current = nextVersion;
+      lastSyncAtRef.current = nextLastSyncAt;
+    },
+    [clearScoresIfEmpty],
+  );
+
+  const fallbackToCacheOrClear = useCallback(() => {
+    if (!applyCachedScores()) {
+      clearScoresIfEmpty();
     }
-    setScores([]);
-    setLastSyncAt(null);
-  }, []);
+  }, [applyCachedScores, clearScoresIfEmpty]);
 
   const loadScores = useCallback(
     async (options: { force?: boolean } = {}) => {
-      // Offline mode: load from cache
       if (offline) {
-        setLoading(!hasSyncRef.current);
-        if (!(await applyCachedScores())) {
-          clearScoresIfEmpty();
+        if (!hasSyncRef.current) {
+          fallbackToCacheOrClear();
         }
         setLoading(false);
         return;
@@ -225,123 +508,63 @@ export default function ScorePage() {
       setError(null);
 
       try {
-        const latestRes = await fetchLatestSync<{
-          id?: string;
-          scores?: SyncScore[];
-          createdAt?: string;
-          updatedAt?: string;
-          lastMergedAt?: string;
-          scoreUpdatedAt?: string;
-          scoreVersion?: number;
-        }>(token, options);
+        const latestRes = await fetchLatestSync<LatestSyncPayload>(token, {
+          force: options.force,
+          ifNoneMatch: cachedEtagRef.current,
+          fallbackData: cachedRawRef.current,
+        });
 
-        if (latestRes.status !== 200) {
-          if (latestRes.status === 404) {
-            setError(null);
-            if (!(await applyCachedScores())) {
-              clearScoresIfEmpty();
-            }
-            return;
-          }
-          if (!hasSyncRef.current) {
-            setError(`获取成绩失败 (HTTP ${latestRes.status})`);
-          }
-          if (!(await applyCachedScores())) {
-            clearScoresIfEmpty();
-          }
-        } else if (latestRes.data) {
-          const {
-            id,
-            scores: syncScores,
-            createdAt,
-            updatedAt,
-            lastMergedAt,
-            scoreUpdatedAt,
-            scoreVersion,
-          } = latestRes.data;
-          if (Array.isArray(syncScores)) {
-            setScores(syncScores);
-            cacheSyncLatestWhenIdle({
-              id,
-              scores: syncScores,
-              createdAt,
-              updatedAt,
-              lastMergedAt,
-              scoreUpdatedAt,
-              scoreVersion,
-            });
-          } else {
-            setScores([]);
-          }
-          setLastSyncAt(lastMergedAt ?? updatedAt ?? createdAt ?? null);
-        } else {
-          clearScoresIfEmpty();
+        if (latestRes.status === 200) {
+          applyLatestSuccess(latestRes);
+          return;
         }
+        if (latestRes.status !== 404 && !hasSyncRef.current) {
+          setError(`获取成绩失败 (HTTP ${latestRes.status})`);
+        }
+        fallbackToCacheOrClear();
       } catch (err) {
         if (!hasSyncRef.current) {
           setError((err as Error)?.message ?? "请求失败");
         }
-        if (!(await applyCachedScores())) {
-          clearScoresIfEmpty();
-        }
+        fallbackToCacheOrClear();
       } finally {
         setLoading(false);
       }
     },
-    [applyCachedScores, clearScoresIfEmpty, offline, token],
+    [applyLatestSuccess, fallbackToCacheOrClear, offline, token],
   );
 
   useEffect(() => {
     void loadScores();
   }, [loadScores]);
 
+  useVisibilityScoreRefresh(token, offline, lastFetchedAtRef, loadScores);
+
+  return { scores, lastSyncAt, loading, error, hasSync };
+}
+
+export default function ScorePage() {
+  const { token, offline, profile } = useAuth();
+  const { musics, loading: musicLoading, ensureAliasesLoaded } = useMusic();
+  const { activeTab, setActiveTab } = useScoreTab();
+  const { scores, lastSyncAt, loading, error, hasSync } = useScoreSyncData(
+    token,
+    offline,
+    profile?.friendCode ?? null,
+  );
+
   useEffect(() => {
-    if (!token || offline) {
-      return;
+    if (!offline) {
+      void ensureAliasesLoaded();
     }
-
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") {
-        void loadScores({ force: true });
-      }
-    };
-    const refreshFromPageCache = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        void loadScores({ force: true });
-      }
-    };
-
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-    window.addEventListener("pageshow", refreshFromPageCache);
-    return () => {
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-      window.removeEventListener("pageshow", refreshFromPageCache);
-    };
-  }, [loadScores, offline, token]);
+  }, [ensureAliasesLoaded, offline]);
 
   const initialMusicLoading = musicLoading && musics.length === 0;
-
   if (loading || initialMusicLoading) {
-    return (
-      <Center
-        mih={{
-          base: "calc(100dvh - 9rem)",
-          sm: "calc(100dvh - 13rem)",
-        }}
-      >
-        <Stack align="center" gap="sm">
-          <Loader size="lg" />
-          <Text c="dimmed">
-            {initialMusicLoading && !loading
-              ? "正在加载乐曲信息..."
-              : "加载中..."}
-          </Text>
-        </Stack>
-      </Center>
-    );
+    return <ScorePageLoading />;
   }
 
-  const showEmptyOverlay = !historyActive && !hasSync && !error;
+  const showEmptyOverlay = activeTab !== "history" && !hasSync && !error;
 
   return (
     <Stack gap="md">
@@ -354,72 +577,15 @@ export default function ScorePage() {
             transition: "filter 120ms ease, opacity 120ms ease",
           }}
         >
-          <Tabs
-            value={activeTab}
-            onChange={(value) => setActiveTab(value ?? "best")}
-            keepMounted={false}
-            classNames={{
-              root: classes.tabsRoot,
-              list: classes.tabsList,
-              tab: classes.tab,
-            }}
-          >
-            <Tabs.List>
-              <Tabs.Tab value="best" leftSection={<IconTrophy size={16} />}>
-                <span className={classes.tabLabelFull}>B50</span>
-                <span className={classes.tabLabelShort}>B50</span>
-              </Tabs.Tab>
-              <Tabs.Tab value="levels" leftSection={<IconChartBar size={16} />}>
-                <span className={classes.tabLabelFull}>按等级</span>
-                <span className={classes.tabLabelShort}>等级</span>
-              </Tabs.Tab>
-              <Tabs.Tab
-                value="versions"
-                leftSection={<IconCalendarStar size={16} />}
-              >
-                <span className={classes.tabLabelFull}>按版本</span>
-                <span className={classes.tabLabelShort}>版本</span>
-              </Tabs.Tab>
-              <Tabs.Tab value="history" leftSection={<IconHistory size={16} />}>
-                <span className={classes.tabLabelFull}>成绩历史</span>
-                <span className={classes.tabLabelShort}>历史</span>
-              </Tabs.Tab>
-              <Tabs.Tab value="all" leftSection={<IconList size={16} />}>
-                <span className={classes.tabLabelFull}>全部成绩</span>
-                <span className={classes.tabLabelShort}>全部</span>
-              </Tabs.Tab>
-            </Tabs.List>
-
-            <Tabs.Panel value="best" pt="md">
-              <Best50Tab scores={scores} loading={loading} />
-            </Tabs.Panel>
-
-            <Tabs.Panel value="levels" pt="md">
-              <LevelScoresTab
-                scores={scores}
-                musics={musics}
-                lastSyncAt={lastSyncAt}
-                loading={loading}
-              />
-            </Tabs.Panel>
-
-            <Tabs.Panel value="versions" pt="md">
-              <VersionScoresTab
-                scores={scores}
-                musics={musics}
-                lastSyncAt={lastSyncAt}
-                loading={loading}
-              />
-            </Tabs.Panel>
-
-            <Tabs.Panel value="history" pt="md">
-              <ScoreHistoryTab />
-            </Tabs.Panel>
-
-            <Tabs.Panel value="all" pt="md">
-              <AllScoresTab scores={scores} loading={loading} error={error} />
-            </Tabs.Panel>
-          </Tabs>
+          <ScorePageTabs
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            scores={scores}
+            musics={musics}
+            lastSyncAt={lastSyncAt}
+            loading={loading}
+            error={error}
+          />
         </Box>
 
         {showEmptyOverlay && <EmptySyncOverlay offline={offline} />}

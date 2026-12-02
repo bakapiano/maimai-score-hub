@@ -1,6 +1,6 @@
 {
-  "name": "maimai Score Hub",
-  "short_name": "Score Hub",
+  "name": "maimai score hub",
+  "short_name": "score hub",
   "description": "maimai DX NET 成绩同步与查询工具",
   "start_url": "/app",
   "scope": "/",

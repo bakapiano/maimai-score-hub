@@ -10,6 +10,7 @@ const KEYS = {
   syncLatest: `${CACHE_PREFIX}sync_latest`,
   syncLatestSummary: `${CACHE_PREFIX}sync_latest_summary`,
   musicList: `${CACHE_PREFIX}music_list`,
+  musicAliases: `${CACHE_PREFIX}music_aliases`,
 } as const;
 
 function safeGet<T>(key: string): T | null {
@@ -52,6 +53,7 @@ export function getCachedProfile(): CachedProfile | null {
 
 export type CachedSyncLatest = {
   id?: string;
+  etag?: string | null;
   scores: unknown[];
   createdAt?: string;
   updatedAt?: string;
@@ -115,6 +117,33 @@ export function cacheMusicList<T>(items: T[]): void {
 
 export function getCachedMusicList<T = unknown>(): T[] | null {
   const cached = safeGet<CachedMusicList<T> | T[]>(KEYS.musicList);
+  if (Array.isArray(cached)) {
+    return cached;
+  }
+  if (cached && Array.isArray(cached.items)) {
+    return cached.items;
+  }
+  return null;
+}
+
+// ── Music aliases cache ──
+
+export type CachedMusicAliases<T = unknown> = {
+  version: 1;
+  cachedAt: string;
+  items: T[];
+};
+
+export function cacheMusicAliases<T>(items: T[]): void {
+  safeSet(KEYS.musicAliases, {
+    version: 1,
+    cachedAt: new Date().toISOString(),
+    items,
+  } satisfies CachedMusicAliases<T>);
+}
+
+export function getCachedMusicAliases<T = unknown>(): T[] | null {
+  const cached = safeGet<CachedMusicAliases<T> | T[]>(KEYS.musicAliases);
   if (Array.isArray(cached)) {
     return cached;
   }

@@ -110,11 +110,6 @@
     light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-4));
 }
 
-@media (min-width: 48.01em) {
-  html {
-    scrollbar-gutter: stable;
-  }
-}
 
 @supports not selector(::-webkit-scrollbar) {
   html,

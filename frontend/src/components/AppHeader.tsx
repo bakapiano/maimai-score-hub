@@ -97,7 +97,7 @@ export function AppHeader({
             />
           </Box>
           <Text fw={700} lineClamp={1} style={{ minWidth: 0 }}>
-            maimai Score Hub
+            maimai score hub
           </Text>
         </Group>
         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
@@ -151,7 +151,7 @@ export function AppHeader({
                   />
                 </Box>
                 <Text fw={700} lineClamp={1} style={{ minWidth: 0 }}>
-                  maimai Score Hub
+                  maimai score hub
                 </Text>
               </Group>
             ))}

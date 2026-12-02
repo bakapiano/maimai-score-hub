@@ -47,6 +47,7 @@ import {
 import { copyTextToClipboard } from "../utils/clipboard";
 import { formatFriendRequestSentAt } from "../utils/formatDate";
 import { AppHeader } from "../components/AppHeader";
+import { IcpFooter } from "../components/IcpFooter";
 import { PageHeader } from "../components/PageHeader";
 import { authApi, getHealthStatus } from "../api/appClient";
 import { notifications } from "@mantine/notifications";
@@ -507,7 +508,7 @@ export default function LoginPage() {
           clearPendingFriendLogin();
           notifications.show({
             title: "登录成功",
-            message: "欢迎使用 maimai Score Hub！",
+            message: "欢迎使用 maimai score hub！",
             color: "green",
           });
           navigate("/app", { replace: true });
@@ -688,7 +689,7 @@ export default function LoginPage() {
         setPasswordLoginPassword("");
         notifications.show({
           title: "登录成功",
-          message: "欢迎使用 maimai Score Hub！",
+          message: "欢迎使用 maimai score hub！",
           color: "green",
         });
         navigate("/app", { replace: true });
@@ -768,7 +769,7 @@ export default function LoginPage() {
       recordAnalyticsEvent("login_success", { method: "passkey" });
       notifications.show({
         title: "登录成功",
-        message: "欢迎使用 maimai Score Hub！",
+        message: "欢迎使用 maimai score hub！",
         color: "green",
       });
       navigate("/app", { replace: true });
@@ -1290,7 +1291,7 @@ export default function LoginPage() {
             </Stack>
           </Container>
         </Box>
-
+        <IcpFooter />
       </AppShell.Main>
     </AppShell>
   );

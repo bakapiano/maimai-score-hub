@@ -13,12 +13,76 @@
     />
     <meta name="theme-color" content="#228be6" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="maimai Score Hub" />
+    <meta name="apple-mobile-web-app-title" content="maimai score hub" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <title>maimai Score Hub</title>
+    <title>maimai score hub</title>
+    <style>
+      #msh-boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        margin: 0;
+        background: #ffffff;
+        animation: msh-boot-fade 0.18s ease 0.12s both;
+      }
+      .msh-boot-logo {
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        display: block;
+      }
+      .msh-boot-bars {
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        gap: 5px;
+        height: 22px;
+      }
+      .msh-boot-bars span {
+        width: 3.5px;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(180deg, #339af0 0%, #22b8cf 100%);
+        transform-origin: bottom;
+        animation: msh-boot-bar 1.1s ease-in-out infinite;
+      }
+      .msh-boot-bars span:nth-child(1) { animation-delay: 0s; }
+      .msh-boot-bars span:nth-child(2) { animation-delay: 0.15s; }
+      .msh-boot-bars span:nth-child(3) { animation-delay: 0.30s; }
+      .msh-boot-bars span:nth-child(4) { animation-delay: 0.45s; }
+      @keyframes msh-boot-bar {
+        0%, 100% { transform: scaleY(0.28); opacity: 0.5; }
+        45% { transform: scaleY(1); opacity: 1; }
+        75% { transform: scaleY(0.45); opacity: 0.72; }
+      }
+      @keyframes msh-boot-fade {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @media (prefers-color-scheme: dark) {
+        #msh-boot-splash {
+          background: #1a1b1e;
+        }
+      }
+    </style>
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="margin: 0">
+    <div id="root">
+      <div id="msh-boot-splash" role="status" aria-label="Loading">
+        <img class="msh-boot-logo" src="data:image/webp;base64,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" alt="" />
+        <div class="msh-boot-bars" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <footer style="padding: 1rem; text-align: center; font-size: 0.75rem">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">黑ICP备2026002273号-1</a>
+      </footer>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

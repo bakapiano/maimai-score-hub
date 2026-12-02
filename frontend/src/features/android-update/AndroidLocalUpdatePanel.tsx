@@ -150,15 +150,18 @@ export function AndroidLocalUpdatePanel({
         state={presentation.state}
         action={
           <Button
-            loading={running}
             disabled={running}
             variant="light"
-            leftSection={<IconRefresh size={16} />}
+            leftSection={running ? undefined : <IconRefresh size={16} />}
             onClick={startUpdate}
             w={{ base: "100%", xs: "auto" }}
             styles={{ root: { flexShrink: 0 } }}
           >
-            {mode === "recent" ? "更新最近游玩" : "更新全部成绩"}
+            {running
+              ? "更新中"
+              : mode === "recent"
+                ? "更新最近游玩"
+                : "更新全部成绩"}
           </Button>
         }
       />

@@ -1,5 +1,6 @@
-import { Card, Paper, createTheme } from "@mantine/core";
+import { ActionIcon, Button, Card, Loader, Paper, createTheme } from "@mantine/core";
 import { PROFILE_CARD_FONT } from "@maimai-score-hub/shared";
+import { MshBarsLoader } from "./components/BrandLoader";
 
 export const CARD_RADIUS = "md" as const;
 
@@ -14,5 +15,20 @@ export const appTheme = createTheme({
       styles: { root: { boxShadow: "none" } },
     }),
     Paper: Paper.extend({ defaultProps: { radius: CARD_RADIUS } }),
+    Button: Button.extend({
+      defaultProps: { loaderProps: { type: "oval" } },
+    }),
+    ActionIcon: ActionIcon.extend({
+      defaultProps: { loaderProps: { type: "oval" } },
+    }),
+    Loader: Loader.extend({
+      defaultProps: {
+        loaders: {
+          ...Loader.defaultLoaders,
+          "msh-bars": MshBarsLoader,
+        },
+        type: "msh-bars",
+      },
+    }),
   },
 });

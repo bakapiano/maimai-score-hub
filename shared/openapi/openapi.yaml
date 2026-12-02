@@ -2400,6 +2400,8 @@ paths:
                   - updatedAt
                 additionalProperties: true
                 nullable: true
+        "304":
+          description: "304"
   /me/sync/scores:
     post:
       tags: *a6

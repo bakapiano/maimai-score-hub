@@ -26,6 +26,7 @@ import { useMemo } from "react";
 
 import { type MiniProfile } from "../components/MiniProfileCard";
 import { AppHeader } from "../components/AppHeader";
+import { IcpFooter } from "../components/IcpFooter";
 import { PageHeader } from "../components/PageHeader";
 import { useAuth } from "../providers/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -414,7 +415,7 @@ export default function AuthedLayout() {
             <Outlet />
           </div>
         </Box>
-
+        <IcpFooter />
       </AppShell.Main>
       <MobileBottomNav
         pathname={location.pathname}

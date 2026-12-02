@@ -34,8 +34,14 @@ export default defineConfig(({ command }) => ({
       "@maimai-score-hub/shared": fileURLToPath(
         new URL("../shared/src/index.ts", import.meta.url),
       ),
-      // Avoid loading thousands of icon chunk files in Vite dev mode
-      "@tabler/icons-react": "@tabler/icons-react/dist/esm/icons/index.mjs",
+      // Avoid loading thousands of icon chunk files in Vite dev mode; let
+      // Rollup tree-shake individual icon modules during production builds.
+      ...(command === "serve"
+        ? {
+            "@tabler/icons-react":
+              "@tabler/icons-react/dist/esm/icons/index.mjs",
+          }
+        : {}),
     },
   },
   build: {
@@ -44,6 +50,31 @@ export default defineConfig(({ command }) => ({
     // blank screen before React and frontend observability can start.
     target: "chrome77",
     cssCodeSplit: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) {
+            return undefined;
+          }
+          // Keep React + Mantine + Emotion + Router together in one stable
+          // vendor chunk so Rollup never creates a circular init-order edge
+          // between React CJS wrappers and Mantine hooks (e.g. useLayoutEffect).
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/react-router") ||
+            id.includes("node_modules/scheduler/") ||
+            id.includes("node_modules/@mantine/") ||
+            id.includes("node_modules/@emotion/") ||
+            id.includes("node_modules/@floating-ui/") ||
+            id.includes("node_modules/@tabler/icons-react/")
+          ) {
+            return "vendor-ui";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 3001,

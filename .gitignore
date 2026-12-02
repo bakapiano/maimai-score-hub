@@ -135,6 +135,15 @@ ocr/scripts/training/
 # Cloud AccessKey credentials (never commit)
 AccessKey.csv
 *AccessKey*.csv
+*accesskey*.csv
+*access_key*.csv
+*access-key*.csv
+SecretKey.csv
+*SecretKey*.csv
+*secretkey*.csv
+*secret_key*.csv
+*secret-key*.csv
+*.pem
 
 # Local direct-deploy host settings (never commit)
 .env.deploy.local

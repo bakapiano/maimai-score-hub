@@ -300,3 +300,74 @@
     grid-template-columns: 1fr;
   }
 }
+
+.placeholderCard {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 264 / 109;
+  border-radius: 6px;
+  background: linear-gradient(
+    180deg,
+    light-dark(#e9ecef, var(--mantine-color-dark-5)) 0,
+    light-dark(#e9ecef, var(--mantine-color-dark-5)) 70.6%,
+    light-dark(#f8f9fa, var(--mantine-color-dark-7)) 70.6%,
+    light-dark(#f8f9fa, var(--mantine-color-dark-7)) 100%
+  );
+  box-shadow: 0 0 0 1px light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.placeholderCover {
+  position: absolute;
+  left: 4.545%;
+  top: 11.009%;
+  width: 28.409%;
+  height: 68.807%;
+  border-radius: 4px;
+  background: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.08));
+}
+
+.placeholderLine {
+  position: absolute;
+  left: 36%;
+  border-radius: 4px;
+  background: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.09));
+}
+
+.placeholderTitle {
+  top: 12%;
+  width: 52%;
+  height: 12%;
+}
+
+.placeholderScore {
+  top: 32%;
+  width: 44%;
+  height: 18%;
+}
+
+.placeholderMeta {
+  top: 56%;
+  width: 34%;
+  height: 11%;
+}
+
+.placeholderBadge {
+  position: absolute;
+  top: 76%;
+  height: 15%;
+  border-radius: 3px;
+  background: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.07));
+}
+
+.placeholderBadgeA {
+  left: 36%;
+  width: 18%;
+}
+
+.placeholderBadgeB {
+  left: 58%;
+  width: 12%;
+}

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-const APP_TITLE = "maimai Score Hub";
+const APP_TITLE = "maimai score hub";
 
 export function useDocumentTitle(pageTitle?: string | null) {
   useEffect(() => {

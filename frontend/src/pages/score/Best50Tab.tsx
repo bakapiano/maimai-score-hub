@@ -308,9 +308,12 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
                       </div>
                     );
                   })}
-                  {ratingSummary.newTop.length === 0 && (
-                    <Text c="dimmed">暂无新曲</Text>
-                  )}
+                  {ratingSummary.newTop.length === 0 &&
+                    (ratingSummary.oldTop.length === 0 ? (
+                      <CompactPlaceholderCards count={4} prefix="new" />
+                    ) : (
+                      <Text c="dimmed">暂无新曲</Text>
+                    ))}
                 </div>
               </Stack>
 
@@ -352,9 +355,12 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
                       </div>
                     );
                   })}
-                  {ratingSummary.oldTop.length === 0 && (
-                    <Text c="dimmed">暂无旧曲</Text>
-                  )}
+                  {ratingSummary.oldTop.length === 0 &&
+                    (ratingSummary.newTop.length === 0 ? (
+                      <CompactPlaceholderCards count={8} prefix="old" />
+                    ) : (
+                      <Text c="dimmed">暂无旧曲</Text>
+                    ))}
                 </div>
               </Stack>
             </>
@@ -373,6 +379,23 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
   );
 }
 
+function CompactPlaceholderCards({ count, prefix }: { count: number; prefix: string }) {
+  return (
+    <>
+      {Array.from({ length: count }, (_, idx) => (
+        <div
+          key={`${prefix}-placeholder-${idx}`}
+          className={classes.placeholderCompactCard}
+          aria-hidden="true"
+        >
+          <div className={classes.placeholderCompactCover} />
+          <div className={classes.placeholderCompactLine} />
+          <div className={classes.placeholderCompactLineShort} />
+        </div>
+      ))}
+    </>
+  );
+}
 function Best50RatingCard({
   ratingSummary,
 }: {

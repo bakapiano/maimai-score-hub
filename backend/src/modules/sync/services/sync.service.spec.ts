@@ -61,6 +61,100 @@ function query<T>(value: () => T | Promise<T>) {
   };
 }
 
+describe('SyncService.getLatestMeta', () => {
+  const createdAt = new Date('2026-12-01T03:00:00.000Z');
+  const updatedAt = new Date('2026-12-02T03:00:00.000Z');
+  const current = {
+    id: 'sync-meta',
+    createdAt,
+    updatedAt,
+    lastMergedAt: new Date('2026-12-02T02:00:00.000Z'),
+    scoreUpdatedAt: new Date('2026-12-02T01:00:00.000Z'),
+    __v: 7,
+  };
+
+  function makeSubject(row: Record<string, unknown> | null = current) {
+    const result = {
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(row),
+    };
+    const syncModel = { findOne: jest.fn().mockReturnValue(result) };
+    const service = new SyncService(
+      syncModel as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    return { service, syncModel, result };
+  }
+
+  it('projects only ETag metadata and uses the same values as the full response', async () => {
+    const { service, syncModel, result } = makeSubject();
+
+    const meta = await service.getLatestMeta('123456789012345');
+    const { scores, ...fullMeta } =
+      await service.getLatestWithScores('123456789012345');
+
+    expect(syncModel.findOne).toHaveBeenCalledWith({
+      friendCode: '123456789012345',
+    });
+    expect(result.select).toHaveBeenCalledWith({
+      _id: 0,
+      id: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      lastMergedAt: 1,
+      scoreUpdatedAt: 1,
+      __v: 1,
+    });
+    expect(meta).toEqual({
+      id: current.id,
+      createdAt,
+      updatedAt,
+      lastMergedAt: current.lastMergedAt,
+      scoreUpdatedAt: current.scoreUpdatedAt,
+      scoreVersion: 7,
+    });
+    expect(meta).toEqual(fullMeta);
+    expect(scores).toEqual([]);
+    expect(meta).not.toHaveProperty('scores');
+  });
+
+  it.each([updatedAt, undefined])(
+    'uses legacy timestamp and score version fallbacks (updatedAt=%s)',
+    async (legacyUpdatedAt) => {
+      const { service } = makeSubject({
+        id: current.id,
+        createdAt,
+        updatedAt: legacyUpdatedAt,
+        lastMergedAt: null,
+        scoreUpdatedAt: null,
+      });
+
+      await expect(service.getLatestMeta('123456789012345')).resolves.toEqual({
+        id: current.id,
+        createdAt,
+        updatedAt: legacyUpdatedAt,
+        lastMergedAt: legacyUpdatedAt ?? createdAt,
+        scoreUpdatedAt: legacyUpdatedAt ?? createdAt,
+        scoreVersion: 0,
+      });
+    },
+  );
+
+  it('returns the existing 404 error when the user has no sync', async () => {
+    const { service } = makeSubject(null);
+
+    await expect(
+      service.getLatestMeta('123456789012345'),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'No sync found',
+    });
+  });
+});
+
 // The in-memory Mongoose harness intentionally keeps all state transitions in
 // one closure so concurrency tests exercise the same CAS document.
 // eslint-disable-next-line max-lines-per-function

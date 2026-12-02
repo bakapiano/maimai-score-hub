@@ -2,7 +2,7 @@ import { JobService } from './job.service';
 import type { JobEntity } from '../schemas/job.schema';
 import type { JobPatchBody } from '@maimai-score-hub/shared';
 
-function makeService(input: {
+function makeStatsSubject(input: {
   totalCount: number;
   completedCount: number;
   failedCount: number;
@@ -22,14 +22,12 @@ function makeService(input: {
       }),
     aggregate: jest
       .fn()
-      .mockResolvedValue(
-        input.avgDuration === undefined
-          ? []
-          : [{ avgDuration: input.avgDuration }],
-      ),
+      .mockResolvedValue([
+        { ...input, avgDuration: input.avgDuration ?? null },
+      ]),
   };
 
-  return new JobService(
+  const service = new JobService(
     jobModel as never,
     null as never,
     null as never,
@@ -42,6 +40,22 @@ function makeService(input: {
     null as never,
     null as never,
   );
+  return { service, jobModel };
+}
+
+function makeService(input: Parameters<typeof makeStatsSubject>[0]) {
+  return makeStatsSubject(input).service;
+}
+
+function useRecentStatsClock() {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-02T03:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
 }
 
 const execution = {
@@ -241,12 +255,13 @@ describe('JobService score result metadata preservation', () => {
 });
 
 describe('JobService.getRecentStats', () => {
+  const counts = { totalCount: 108, completedCount: 6, failedCount: 91 };
+  useRecentStatsClock();
+
   it('calculates success rate using only completed and failed jobs', async () => {
-    const service = makeService({
-      totalCount: 108,
-      completedCount: 6,
-      failedCount: 91,
-      avgDuration: 1_042_486,
+    const { service, jobModel } = makeStatsSubject({
+      ...counts,
+      avgDuration: 1_042_485.6,
     });
 
     await expect(service.getRecentStats()).resolves.toEqual({
@@ -256,6 +271,42 @@ describe('JobService.getRecentStats', () => {
       successRate: 6.19,
       avgDuration: 1_042_486,
     });
+    expect(jobModel.countDocuments).not.toHaveBeenCalled();
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+    expect(jobModel.aggregate).toHaveBeenCalledWith([
+      {
+        $match: {
+          jobType: 'update_score',
+          createdAt: { $gte: new Date('2026-12-02T02:00:00.000Z') },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalCount: { $sum: 1 },
+          completedCount: {
+            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
+          },
+          failedCount: {
+            $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] },
+          },
+          avgDuration: {
+            $avg: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$status', 'completed'] },
+                    { $gt: ['$updateScoreDuration', 0] },
+                  ],
+                },
+                '$updateScoreDuration',
+                null,
+              ],
+            },
+          },
+        },
+      },
+    ]);
   });
 
   it('returns zero when there are no terminal jobs', async () => {
@@ -268,7 +319,136 @@ describe('JobService.getRecentStats', () => {
     await expect(service.getRecentStats()).resolves.toMatchObject({
       totalCount: 11,
       successRate: 0,
+      avgDuration: null,
     });
+  });
+});
+
+describe('JobService.getRecentStats caching', () => {
+  const counts = { totalCount: 108, completedCount: 6, failedCount: 91 };
+  useRecentStatsClock();
+
+  it('caches the result for 60 seconds and refreshes at the expiry boundary', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    const first = await service.getRecentStats();
+
+    await expect(service.getRecentStats()).resolves.toBe(first);
+    jest.advanceTimersByTime(59_999);
+    await expect(service.getRecentStats()).resolves.toBe(first);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+
+    jobModel.aggregate.mockResolvedValueOnce([
+      { ...counts, completedCount: 7, avgDuration: 100 },
+    ]);
+    jest.advanceTimersByTime(1);
+
+    await expect(service.getRecentStats()).resolves.toMatchObject({
+      completedCount: 7,
+      avgDuration: 100,
+    });
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates concurrent requests and starts the TTL after completion', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    let resolveAggregate!: (rows: Array<typeof counts>) => void;
+    jobModel.aggregate.mockReturnValueOnce(
+      new Promise<Array<typeof counts>>((resolve) => {
+        resolveAggregate = resolve;
+      }),
+    );
+
+    const first = service.getRecentStats();
+    const second = service.getRecentStats();
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(10_000);
+    resolveAggregate([counts]);
+
+    const results = await Promise.all([first, second]);
+    expect(results[0]).toBe(results[1]);
+    jest.advanceTimersByTime(59_999);
+    await expect(service.getRecentStats()).resolves.toBe(results[0]);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(1);
+    await service.getRecentStats();
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns and caches zero counts with a null duration for an empty collection', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    jobModel.aggregate.mockResolvedValueOnce([]);
+
+    const empty = await service.getRecentStats();
+    expect(empty).toEqual({
+      totalCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+      successRate: 0,
+      avgDuration: null,
+    });
+    await expect(service.getRecentStats()).resolves.toBe(empty);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('JobService.getRecentStats recovery', () => {
+  const counts = { totalCount: 108, completedCount: 6, failedCount: 91 };
+  useRecentStatsClock();
+
+  it.each([null, undefined, NaN, Infinity, -Infinity])(
+    'normalizes an unavailable or non-finite average (%s) to null',
+    async (avgDuration) => {
+      const { service, jobModel } = makeStatsSubject(counts);
+      jobModel.aggregate.mockResolvedValueOnce([{ ...counts, avgDuration }]);
+
+      await expect(service.getRecentStats()).resolves.toMatchObject({
+        ...counts,
+        avgDuration: null,
+      });
+    },
+  );
+
+  it('clears a rejected in-flight request so concurrent callers can retry', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    const error = new Error('aggregation failed');
+    jobModel.aggregate.mockRejectedValueOnce(error);
+
+    const results = await Promise.allSettled([
+      service.getRecentStats(),
+      service.getRecentStats(),
+    ]);
+    expect(results).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(1);
+
+    await expect(service.getRecentStats()).resolves.toMatchObject(counts);
+    await expect(service.getRecentStats()).resolves.toMatchObject(counts);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed refresh after an earlier cache entry expires', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    await service.getRecentStats();
+    jest.advanceTimersByTime(60_000);
+    jobModel.aggregate.mockRejectedValueOnce(new Error('refresh failed'));
+
+    await expect(service.getRecentStats()).rejects.toThrow('refresh failed');
+    await expect(service.getRecentStats()).resolves.toMatchObject(counts);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears the in-flight request after a synchronous aggregation error', async () => {
+    const { service, jobModel } = makeStatsSubject(counts);
+    jobModel.aggregate.mockImplementationOnce(() => {
+      throw new Error('invalid pipeline');
+    });
+
+    await expect(service.getRecentStats()).rejects.toThrow('invalid pipeline');
+    await expect(service.getRecentStats()).resolves.toMatchObject(counts);
+    expect(jobModel.aggregate).toHaveBeenCalledTimes(2);
   });
 });
 

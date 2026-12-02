@@ -49,8 +49,11 @@ export const syncContract = c.router({
   latest: {
     method: "GET",
     path: "/me/sync/latest",
-    headers: c.type<{ authorization: string }>(),
-    responses: { 200: LastSyncSchema.nullable() },
+    headers: c.type<{ authorization: string; "if-none-match"?: string }>(),
+    responses: {
+      200: LastSyncSchema.nullable(),
+      304: c.noBody(),
+    },
   },
   updateScores: {
     method: "POST",

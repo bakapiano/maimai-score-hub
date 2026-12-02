@@ -1,8 +1,5 @@
 import { musicApi } from "../api/appClient";
-import {
-  MusicAliasListResponseSchema,
-  type MusicAliasEntry,
-} from "@maimai-score-hub/shared";
+import type { MusicAliasEntry } from "@maimai-score-hub/shared";
 import type { MusicChartPayload, MusicRow } from "../types/music";
 import {
   useCallback,
@@ -11,12 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { useAuth } from "./AuthContext";
 import { MusicContext } from "./MusicContext";
 import {
+  cacheMusicAliases,
   cacheMusicList,
+  getCachedMusicAliases,
   getCachedMusicList,
 } from "../utils/offlineCache";
-import { runWhenIdle, scheduleIdleTask } from "../utils/idle";
+import { scheduleIdleTask } from "../utils/idle";
 
 let musicListRequest: Promise<MusicRow[]> | null = null;
 let musicAliasListRequest: Promise<MusicAliasEntry[]> | null = null;
@@ -32,8 +32,12 @@ function areMusicRowsEqual(a: MusicRow | undefined, b: MusicRow | undefined) {
 }
 
 function areMusicListsEqual(a: MusicRow[], b: MusicRow[]) {
-  if (a === b) {return true;}
-  if (a.length !== b.length) {return false;}
+  if (a === b) {
+    return true;
+  }
+  if (a.length !== b.length) {
+    return false;
+  }
 
   for (let i = 0; i < a.length; i += 1) {
     if (!areMusicRowsEqual(a[i], b[i])) {
@@ -43,12 +47,21 @@ function areMusicListsEqual(a: MusicRow[], b: MusicRow[]) {
   return true;
 }
 
-function readCachedMusicListWhenIdle() {
-  return runWhenIdle(() => getCachedMusicList<MusicRow>(), 300);
-}
-
 function cacheMusicListWhenIdle(musics: MusicRow[]) {
   scheduleIdleTask(() => cacheMusicList(musics), 1000);
+}
+
+function cacheMusicAliasesWhenIdle(aliases: MusicAliasEntry[]) {
+  scheduleIdleTask(() => cacheMusicAliases(aliases), 1200);
+}
+
+function isValidAliasEntry(entry: unknown): entry is MusicAliasEntry {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    typeof (entry as { musicId?: unknown }).musicId === "string" &&
+    Array.isArray((entry as { aliases?: unknown }).aliases)
+  );
 }
 
 async function requestMusicList() {
@@ -81,7 +94,11 @@ async function requestMusicAliasList() {
         if (res.status !== 200 || !res.body || typeof res.body !== "object") {
           throw new Error(`获取曲目别名失败 (HTTP ${res.status})`);
         }
-        return MusicAliasListResponseSchema.parse(res.body).aliases;
+        const rawAliases = (res.body as { aliases?: unknown }).aliases;
+        if (!Array.isArray(rawAliases)) {
+          throw new Error("曲目别名格式异常");
+        }
+        return rawAliases.filter(isValidAliasEntry);
       })
       .finally(() => {
         if (musicAliasListRequest === nextRequest) {
@@ -96,13 +113,23 @@ async function requestMusicAliasList() {
 }
 
 export function MusicProvider({ children }: { children: React.ReactNode }) {
-  const [musics, setMusics] = useState<MusicRow[]>([]);
-  const [aliases, setAliases] = useState<MusicAliasEntry[]>([]);
-  const musicsRef = useRef<MusicRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { offline } = useAuth();
+  const [musics, setMusics] = useState<MusicRow[]>(
+    () => getCachedMusicList<MusicRow>() ?? [],
+  );
+  const [aliases, setAliases] = useState<MusicAliasEntry[]>(
+    () => getCachedMusicAliases<MusicAliasEntry>() ?? [],
+  );
+  const musicsRef = useRef<MusicRow[]>(musics);
+  const aliasesFetchedRef = useRef(false);
+  const [loading, setLoading] = useState(() => musics.length === 0 && !offline);
   const [error, setError] = useState<string | null>(null);
 
   const loadMusics = useCallback(async () => {
+    if (offline) {
+      setLoading(false);
+      return;
+    }
     if (musicsRef.current.length === 0) {
       setLoading(true);
     }
@@ -115,52 +142,43 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
         areMusicListsEqual(current, nextMusics) ? current : nextMusics,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "获取曲库失败");
+      if (musicsRef.current.length === 0) {
+        setError(err instanceof Error ? err.message : "获取曲库失败");
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [offline]);
 
   useEffect(() => {
     musicsRef.current = musics;
   }, [musics]);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    readCachedMusicListWhenIdle().then((cachedMusics) => {
-      if (cancelled || !cachedMusics || cachedMusics.length === 0) {
-        return;
-      }
-
-      setMusics((current) =>
-        current.length === 0 ? cachedMusics : current,
-      );
-      setLoading(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const loadAliases = useCallback(async () => {
+    if (offline) {
+      return;
+    }
     try {
-      setAliases(await requestMusicAliasList());
+      const nextAliases = await requestMusicAliasList();
+      aliasesFetchedRef.current = true;
+      cacheMusicAliasesWhenIdle(nextAliases);
+      setAliases(nextAliases);
     } catch {
       return;
     }
-  }, []);
+  }, [offline]);
+
+  const ensureAliasesLoaded = useCallback(async () => {
+    if (offline || aliasesFetchedRef.current) {
+      return;
+    }
+    await loadAliases();
+  }, [loadAliases, offline]);
 
   useEffect(() => {
-    loadMusics();
+    void loadMusics();
   }, [loadMusics]);
 
-  useEffect(() => {
-    loadAliases();
-  }, [loadAliases]);
-
-  // Build lookup maps
   const { musicMap, chartMap } = useMemo(() => {
     const mMap = new Map<string, MusicRow>();
     const cMap = new Map<
@@ -172,7 +190,6 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       mMap.set(music.id, music);
       if (Array.isArray(music.charts)) {
         music.charts.forEach((chart, idx) => {
-          // Key by cid (chart ID)
           if (chart.cid !== null && chart.cid !== undefined) {
             cMap.set(chart.cid, {
               ...chart,
@@ -190,10 +207,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
   const aliasMap = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const entry of aliases) {
-      map.set(
-        entry.musicId,
-        entry.aliases,
-      );
+      map.set(entry.musicId, entry.aliases);
     }
     return map;
   }, [aliases]);
@@ -212,8 +226,19 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
       loading,
       error,
       reload,
+      ensureAliasesLoaded,
     }),
-    [musics, musicMap, aliases, aliasMap, chartMap, loading, error, reload],
+    [
+      musics,
+      musicMap,
+      aliases,
+      aliasMap,
+      chartMap,
+      loading,
+      error,
+      reload,
+      ensureAliasesLoaded,
+    ],
   );
 
   return (

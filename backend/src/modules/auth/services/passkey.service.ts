@@ -78,7 +78,7 @@ export class PasskeyService {
     const production = config.get<string>('NODE_ENV') === 'production';
     this.rpName = config.get<string>(
       'WEBAUTHN_RP_NAME',
-      production ? 'maimai Score Hub' : 'maimai Score Hub (Local)',
+      production ? 'maimai score hub' : 'maimai score hub (Local)',
     );
     this.rpID = config.get<string>(
       'WEBAUTHN_RP_ID',

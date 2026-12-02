@@ -536,6 +536,42 @@ export class SyncService {
     });
   }
 
+  async getLatestMeta(friendCode: string) {
+    const sync = await this.syncModel
+      .findOne({ friendCode })
+      .select({
+        _id: 0,
+        id: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        lastMergedAt: 1,
+        scoreUpdatedAt: 1,
+        __v: 1,
+      })
+      .lean<Pick<
+        CurrentSync,
+        | 'id'
+        | 'createdAt'
+        | 'updatedAt'
+        | 'lastMergedAt'
+        | 'scoreUpdatedAt'
+        | '__v'
+      > | null>();
+
+    if (!sync) {
+      throw new NotFoundException('No sync found');
+    }
+
+    return {
+      id: sync.id,
+      createdAt: sync.createdAt,
+      updatedAt: sync.updatedAt,
+      lastMergedAt: sync.lastMergedAt ?? sync.updatedAt ?? sync.createdAt,
+      scoreUpdatedAt: sync.scoreUpdatedAt ?? sync.updatedAt ?? sync.createdAt,
+      scoreVersion: sync.__v ?? 0,
+    };
+  }
+
   async getLatestWithScores(friendCode: string) {
     const sync = await this.syncModel
       .findOne({ friendCode })

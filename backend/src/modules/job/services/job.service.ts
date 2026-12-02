@@ -81,6 +81,7 @@ type V2Assignment = {
 };
 
 const COMPLETION_GRACE_MS = 5 * 60_000;
+const RECENT_STATS_CACHE_TTL_MS = 60_000;
 
 export interface RecentJobStats {
   totalCount: number;
@@ -122,6 +123,11 @@ function getDxnetTimelineEventName(input: {
 @Injectable()
 export class JobService {
   private readonly logger = new Logger(JobService.name);
+  private recentStatsCache: {
+    value: RecentJobStats;
+    expiresAt: number;
+  } | null = null;
+  private recentStatsInflight: Promise<RecentJobStats> | null = null;
 
   constructor(
     @InjectModel(JobEntity.name)
@@ -1556,41 +1562,83 @@ export class JobService {
   }
 
   async getRecentStats(): Promise<RecentJobStats> {
+    const now = Date.now();
+    if (this.recentStatsCache && this.recentStatsCache.expiresAt > now) {
+      return this.recentStatsCache.value;
+    }
+    if (this.recentStatsInflight) {
+      return this.recentStatsInflight;
+    }
+
+    const request = this.computeRecentStats()
+      .then((value) => {
+        this.recentStatsCache = {
+          value,
+          expiresAt: Date.now() + RECENT_STATS_CACHE_TTL_MS,
+        };
+        return value;
+      })
+      .finally(() => {
+        if (this.recentStatsInflight === request) {
+          this.recentStatsInflight = null;
+        }
+      });
+
+    this.recentStatsInflight = request;
+    return request;
+  }
+
+  private async computeRecentStats(): Promise<RecentJobStats> {
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
-    const filter = {
-      jobType: 'update_score',
-      createdAt: { $gte: oneHourAgo },
-    };
-
-    const [totalCount, completedCount, failedCount] = await Promise.all([
-      this.jobModel.countDocuments(filter),
-      this.jobModel.countDocuments({ ...filter, status: 'completed' }),
-      this.jobModel.countDocuments({ ...filter, status: 'failed' }),
-    ]);
-
-    // 获取有 updateScoreDuration 的已完成任务的平均时长
-    const durationStats = await this.jobModel.aggregate<{
-      avgDuration: number;
+    const rows = await this.jobModel.aggregate<{
+      totalCount: number;
+      completedCount: number;
+      failedCount: number;
+      avgDuration: number | null;
     }>([
       {
         $match: {
-          ...filter,
-          status: 'completed',
-          updateScoreDuration: { $ne: null, $gt: 0 },
+          jobType: 'update_score',
+          createdAt: { $gte: oneHourAgo },
         },
       },
       {
         $group: {
           _id: null,
-          avgDuration: { $avg: '$updateScoreDuration' },
+          totalCount: { $sum: 1 },
+          completedCount: {
+            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
+          },
+          failedCount: {
+            $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] },
+          },
+          avgDuration: {
+            $avg: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$status', 'completed'] },
+                    { $gt: ['$updateScoreDuration', 0] },
+                  ],
+                },
+                '$updateScoreDuration',
+                null,
+              ],
+            },
+          },
         },
       },
     ]);
 
-    const avgDuration = durationStats[0]
-      ? Math.round(durationStats[0].avgDuration)
-      : null;
+    const row = rows[0];
+    const totalCount = row?.totalCount ?? 0;
+    const completedCount = row?.completedCount ?? 0;
+    const failedCount = row?.failedCount ?? 0;
+    const avgDuration =
+      typeof row?.avgDuration === 'number' && Number.isFinite(row.avgDuration)
+        ? Math.round(row.avgDuration)
+        : null;
     const terminalCount = completedCount + failedCount;
 
     return {
