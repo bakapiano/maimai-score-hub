@@ -1,0 +1,170 @@
+.card {
+  padding: 10px 12px;
+  border-radius: var(--mantine-radius-md);
+  background: light-dark(
+    var(--mantine-color-body),
+    var(--mantine-color-dark-7)
+  );
+  border: 1px solid
+    light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4));
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.titleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.rightGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--mantine-color-dimmed);
+}
+
+.legendSq {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.body {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.weekdayAxis {
+  display: grid;
+  grid-template-rows: 16px repeat(7, var(--hm-cell, 11px));
+  row-gap: 3px;
+  flex: 0 0 auto;
+  width: 12px;
+  padding-top: 2px;
+}
+
+.weekdayLabel {
+  font-size: 10px;
+  line-height: var(--hm-cell, 11px);
+  color: var(--mantine-color-dimmed);
+  text-align: right;
+  user-select: none;
+}
+
+.gridHost {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 1px;
+  overflow: hidden;
+}
+
+.monthsRow {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--hm-cell, 11px);
+  column-gap: 3px;
+  height: 16px;
+  margin-bottom: 3px;
+  width: max-content;
+}
+
+.monthLabel {
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--mantine-color-dimmed);
+  white-space: nowrap;
+  user-select: none;
+  overflow: visible;
+}
+
+.grid {
+  display: grid;
+  grid-template-rows: repeat(7, var(--hm-cell, 11px));
+  grid-auto-flow: column;
+  grid-auto-columns: var(--hm-cell, 11px);
+  gap: 3px;
+  width: max-content;
+}
+
+.cell {
+  width: var(--hm-cell, 11px);
+  height: var(--hm-cell, 11px);
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: light-dark(#ebedf0, #25262b);
+  cursor: default;
+  transition: transform 100ms ease;
+}
+
+.cellOutside {
+  background: transparent;
+  pointer-events: none;
+}
+
+.cellPlayable {
+  cursor: pointer;
+}
+
+.cellPlayable:hover {
+  transform: scale(1.18);
+}
+
+.cellPlayable:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-6);
+  outline-offset: 1px;
+}
+
+.heat0 {
+  background: light-dark(#ebedf0, #25262b);
+}
+
+.heat1 {
+  background: light-dark(#d0ebff, #17344d);
+}
+
+.heat2 {
+  background: light-dark(#74c0fc, #1c5b91);
+}
+
+.heat3 {
+  background: light-dark(#228be6, #228be6);
+}
+
+.heat4 {
+  background: light-dark(#1864ab, #74c0fc);
+}
+
+.cellSelected {
+  outline: 2px solid light-dark(#212529, #f8f9fa);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 2;
+}
+
+@media (max-width: 520px) {
+  .card {
+    padding: 8px 10px;
+  }
+
+  .legend {
+    display: none;
+  }
+}

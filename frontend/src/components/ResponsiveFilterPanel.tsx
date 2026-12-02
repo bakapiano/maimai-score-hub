@@ -11,20 +11,20 @@ type MobileFilterModalButtonProps = {
   children: ReactNode;
   active?: boolean;
   title?: string;
+  label?: string;
+  icon?: ReactNode;
 };
 
 export function DesktopFilterCard({ children }: FilterCardProps) {
-  return (
-    <AppCard visibleFrom="sm">
-      {children}
-    </AppCard>
-  );
+  return <AppCard visibleFrom="sm">{children}</AppCard>;
 }
 
 export function MobileFilterModalButton({
   children,
   active = false,
   title = "筛选",
+  label = "筛选",
+  icon,
 }: MobileFilterModalButtonProps) {
   const [opened, setOpened] = useState(false);
 
@@ -34,10 +34,10 @@ export function MobileFilterModalButton({
         hiddenFrom="sm"
         variant={active ? "filled" : "light"}
         size="xs"
-        leftSection={<IconFilter size={16} />}
+        leftSection={icon ?? <IconFilter size={16} />}
         onClick={() => setOpened(true)}
       >
-        筛选
+        {label}
       </Button>
       <Modal
         opened={opened}

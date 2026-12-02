@@ -319,7 +319,19 @@
   font-size: 2.619cqw;
 }
 
+.toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 @media (max-width: 520px) {
+  .toolbar {
+    gap: 6px;
+  }
+
   .cardGrid {
     grid-template-columns: 1fr;
   }

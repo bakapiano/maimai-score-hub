@@ -1,69 +1,176 @@
 .root {
-  width: 100%;
-}
-
-.loadMore {
-  flex: 0 0 auto;
-}
-
-.selectorWrap {
-  flex: 1;
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
 }
 
-.scroller {
-  overflow-x: auto;
-  padding-inline: 36px;
-  cursor: grab;
-  scrollbar-width: none;
-  touch-action: pan-x;
-  user-select: none;
-  -ms-overflow-style: none;
-  -webkit-overflow-scrolling: touch;
+.trigger {
+  height: 30px;
+  padding-inline: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
 }
 
-.scroller::-webkit-scrollbar {
-  display: none;
+.triggerLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.selector {
-  width: max-content;
+.popoverContent {
+  width: 296px;
 }
 
-.selector :global(.mantine-SegmentedControl-label) {
-  min-width: 64px;
+.calHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.calTitleWrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.calWeekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   text-align: center;
-  color: var(--mantine-color-blue-6);
+  margin-bottom: 4px;
 }
 
-.selector :global(.mantine-SegmentedControl-label[data-active]) {
-  color: white;
+.calWeekday {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mantine-color-dimmed);
+  line-height: 20px;
 }
 
-.scrollButton {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: 10;
-  margin-block: auto;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+.calGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
 }
 
-.scrollLeft {
-  left: 0;
+.calCell {
+  height: 36px;
+  border-radius: var(--mantine-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mantine-color-dimmed);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: default;
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
 }
 
-.scrollRight {
-  right: 0;
+.calCellEmpty {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.calCellMuted {
+  opacity: 0.36;
+}
+
+.calCellPlayable {
+  cursor: pointer;
+  color: var(--mantine-color-text);
+}
+
+.calCellPlayable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(34, 139, 230, 0.25);
+}
+
+.calCellPlayable:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-6);
+  outline-offset: 1px;
+}
+
+.heat1 {
+  background: light-dark(#d0ebff, #1b3650);
+  color: light-dark(#1864ab, #a5d8ff);
+}
+
+.heat2 {
+  background: light-dark(#74c0fc, #1c5b91);
+  color: light-dark(#0b2239, #e7f5ff);
+}
+
+.heat3 {
+  background: light-dark(#228be6, #228be6);
+  color: #fff;
+}
+
+.calCellSelected {
+  outline: 2px solid light-dark(#212529, #f1f3f5);
+  outline-offset: 1px;
+  font-weight: 800;
+}
+
+.calCellCount {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.85;
+  margin-top: 1px;
+}
+
+.quickRecent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid
+    light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+}
+
+.calFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid
+    light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--mantine-color-dimmed);
+}
+
+.legendSq {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
 }
 
 @media (max-width: 520px) {
   .root {
-    align-items: stretch;
-    flex-direction: column;
+    flex: 1;
+    min-width: 0;
   }
 
-  .loadMore {
-    align-self: flex-start;
+  .trigger {
+    width: 100%;
+    padding-inline: 8px;
   }
 }
