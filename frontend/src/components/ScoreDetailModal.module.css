@@ -56,8 +56,11 @@
   flex: 0 0 auto;
   width: 96px;
   height: 96px;
+  max-width: 136px;
+  max-height: 136px;
   min-width: 0;
   overflow: hidden;
+  border-radius: var(--mantine-radius-md);
 }
 
 .cover {
@@ -485,8 +488,10 @@
   }
 
   .coverFrame {
-    width: 82px;
-    height: 82px;
+    width: 84px;
+    height: 84px;
+    max-width: 112px;
+    max-height: 112px;
   }
 
   .songTitle {

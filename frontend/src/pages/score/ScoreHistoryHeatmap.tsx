@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
 } from "react";
 
 import type { ScoreHistoryDayOption } from "./ScoreHistoryDateSelector";
@@ -14,13 +15,16 @@ import { currentBusinessDayKey } from "./scoreHistoryTime";
 
 type ScoreHistoryHeatmapProps = {
   days: ScoreHistoryDayOption[];
-  selectedDay: string | null;
+  selectedDay?: string | null;
   dayStartHour: number;
   loadedFromTimestamp: number;
-  hasEarlier: boolean;
-  loadingMore: boolean;
-  onSelectDay: (day: string) => void;
-  onLoadMore: () => Promise<ScoreHistoryDayOption[] | null>;
+  hasEarlier?: boolean;
+  loadingMore?: boolean;
+  embedded?: boolean;
+  readOnly?: boolean;
+  onSelectDay?: (day: string) => void;
+  onLoadMore?: () => Promise<ScoreHistoryDayOption[] | null>;
+  onNavigate?: () => void;
 };
 
 type HeatmapCell = {
@@ -182,15 +186,157 @@ function computeLayout(hostWidth: number, totalWeeks: number) {
   return { visibleCount, cellSize };
 }
 
+function renderGridCell(
+  cell: HeatmapCell,
+  selectedDay: string | null,
+  readOnly: boolean,
+  onSelectDay?: (day: string) => void,
+) {
+  if (cell.outside) {
+    return (
+      <span
+        key={cell.key}
+        className={`${classes.cell} ${classes.cellOutside}`}
+      />
+    );
+  }
+  if (readOnly) {
+    return (
+      <span
+        key={cell.key}
+        title={
+          cell.count > 0
+            ? `${cell.key} · ${cell.count} 条推分记录`
+            : `${cell.key} · 无记录`
+        }
+        className={`${classes.cell} ${heatClass(cell.count)}`}
+      />
+    );
+  }
+  if (cell.count <= 0) {
+    return (
+      <span
+        key={cell.key}
+        title={`${cell.key} · 无记录`}
+        className={`${classes.cell} ${classes.heat0}`}
+      />
+    );
+  }
+  const isSelected = cell.key === selectedDay;
+  const cls = [
+    classes.cell,
+    heatClass(cell.count),
+    classes.cellPlayable,
+    isSelected ? classes.cellSelected : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <Tooltip
+      key={cell.key}
+      label={`${cell.key} · ${cell.count} 条推分记录`}
+      openDelay={120}
+      withArrow
+    >
+      <button
+        type="button"
+        data-day={cell.key}
+        className={cls}
+        aria-label={`${cell.key}，${cell.count} 条推分记录`}
+        onClick={() => onSelectDay?.(cell.key)}
+      />
+    </Tooltip>
+  );
+}
+
+function HeatmapFooter({
+  activeDays,
+  totalChanges,
+  showPager,
+  canPageEarlier,
+  canPageNewer,
+  loadingMore,
+  onPageEarlier,
+  onPageNewer,
+}: {
+  activeDays: number;
+  totalChanges: number;
+  showPager: boolean;
+  canPageEarlier: boolean;
+  canPageNewer: boolean;
+  loadingMore: boolean;
+  onPageEarlier: () => void;
+  onPageNewer: () => void;
+}) {
+  return (
+    <div className={classes.footer}>
+      <div className={classes.titleGroup}>
+        <Text size="xs" fw={600}>
+          出勤 {activeDays} 天
+        </Text>
+        <Text size="xs" c="dimmed">
+          {totalChanges} 条推分记录
+        </Text>
+      </div>
+
+      <div className={classes.rightGroup}>
+        <span className={classes.legend}>
+          少
+          <span className={`${classes.legendSq} ${classes.heat0}`} />
+          <span className={`${classes.legendSq} ${classes.heat1}`} />
+          <span className={`${classes.legendSq} ${classes.heat2}`} />
+          <span className={`${classes.legendSq} ${classes.heat3}`} />
+          <span className={`${classes.legendSq} ${classes.heat4}`} />
+          多
+        </span>
+
+        {showPager ? (
+          <Group gap={4} wrap="nowrap">
+            <Tooltip label="查看更早" openDelay={300}>
+              <ActionIcon
+                size="xs"
+                variant="default"
+                radius="sm"
+                aria-label="查看更早热力图"
+                disabled={!canPageEarlier}
+                loading={loadingMore}
+                onClick={onPageEarlier}
+              >
+                <IconChevronLeft size={12} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label="查看较新" openDelay={300}>
+              <ActionIcon
+                size="xs"
+                variant="default"
+                radius="sm"
+                aria-label="查看较新热力图"
+                disabled={!canPageNewer}
+                onClick={onPageNewer}
+              >
+                <IconChevronRight size={12} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function ScoreHistoryHeatmap({
   days,
-  selectedDay,
+  selectedDay = null,
   dayStartHour,
   loadedFromTimestamp,
-  hasEarlier,
-  loadingMore,
+  hasEarlier = false,
+  loadingMore = false,
+  embedded = false,
+  readOnly = false,
   onSelectDay,
   onLoadMore,
+  onNavigate,
 }: ScoreHistoryHeatmapProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [hostWidth, setHostWidth] = useState(760);
@@ -230,24 +376,21 @@ export function ScoreHistoryHeatmap({
 
   const defaultEndWeek = useMemo(() => {
     const maxEnd = Math.max(0, totalWeeks - 1);
-    if (!selectedDay) {
+    if (readOnly || !selectedDay) {
       return maxEnd;
     }
     const selectedWeek = data.dayToWeek.get(selectedDay);
-    if (selectedWeek === undefined) {
-      return maxEnd;
-    }
-    if (selectedWeek >= totalWeeks - visibleCount) {
+    if (selectedWeek === undefined || selectedWeek >= totalWeeks - visibleCount) {
       return maxEnd;
     }
     return Math.min(
       maxEnd,
       Math.max(visibleCount - 1, selectedWeek + Math.floor(visibleCount / 2)),
     );
-  }, [data.dayToWeek, selectedDay, totalWeeks, visibleCount]);
+  }, [data.dayToWeek, readOnly, selectedDay, totalWeeks, visibleCount]);
 
   const rawEndWeek =
-    manualAnchor && manualAnchor.forDay === selectedDay
+    !readOnly && manualAnchor && manualAnchor.forDay === selectedDay
       ? manualAnchor.endWeek
       : defaultEndWeek;
   const endWeek = Math.max(
@@ -267,7 +410,7 @@ export function ScoreHistoryHeatmap({
 
   const canPageEarlier = startWeek > 0 || hasEarlier;
   const canPageNewer = endWeek < totalWeeks - 1;
-  const showPager = totalWeeks > visibleCount || hasEarlier;
+  const showPager = !readOnly && (totalWeeks > visibleCount || hasEarlier);
 
   const handlePageEarlier = async () => {
     const step = Math.max(4, Math.floor(visibleCount * 0.75));
@@ -278,12 +421,15 @@ export function ScoreHistoryHeatmap({
       });
       return;
     }
-    if (hasEarlier && !loadingMore) {
+    if (hasEarlier && !loadingMore && onLoadMore) {
       const prevTotal = totalWeeks;
       await onLoadMore();
       setManualAnchor({
         forDay: selectedDay,
-        endWeek: Math.max(visibleCount - 1, prevTotal > 0 ? 52 : visibleCount - 1),
+        endWeek: Math.max(
+          visibleCount - 1,
+          prevTotal > 0 ? 52 : visibleCount - 1,
+        ),
       });
     }
   };
@@ -296,61 +442,26 @@ export function ScoreHistoryHeatmap({
     });
   };
 
+  const handleEmbeddedKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onNavigate) {
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      onNavigate();
+    }
+  };
+
+  const isClickableRoot = readOnly && Boolean(onNavigate);
+
   return (
-    <div className={classes.card}>
-      <div className={classes.header}>
-        <div className={classes.titleGroup}>
-          <Text size="xs" fw={600}>
-            出勤 {data.activeDays} 天
-          </Text>
-          <Text size="xs" c="dimmed">
-            {data.totalChanges} 条推分记录
-          </Text>
-        </div>
-
-        <div className={classes.rightGroup}>
-          {showPager ? (
-            <Group gap={4} wrap="nowrap">
-              <Tooltip label="查看更早" openDelay={300}>
-                <ActionIcon
-                  size="xs"
-                  variant="default"
-                  radius="sm"
-                  aria-label="查看更早热力图"
-                  disabled={!canPageEarlier}
-                  loading={loadingMore}
-                  onClick={() => void handlePageEarlier()}
-                >
-                  <IconChevronLeft size={12} />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label="查看较新" openDelay={300}>
-                <ActionIcon
-                  size="xs"
-                  variant="default"
-                  radius="sm"
-                  aria-label="查看较新热力图"
-                  disabled={!canPageNewer}
-                  onClick={handlePageNewer}
-                >
-                  <IconChevronRight size={12} />
-                </ActionIcon>
-              </Tooltip>
-            </Group>
-          ) : null}
-
-          <span className={classes.legend}>
-            少
-            <span className={`${classes.legendSq} ${classes.heat0}`} />
-            <span className={`${classes.legendSq} ${classes.heat1}`} />
-            <span className={`${classes.legendSq} ${classes.heat2}`} />
-            <span className={`${classes.legendSq} ${classes.heat3}`} />
-            <span className={`${classes.legendSq} ${classes.heat4}`} />
-            多
-          </span>
-        </div>
-      </div>
-
+    <div
+      className={embedded ? classes.embedded : classes.card}
+      role={isClickableRoot ? "button" : undefined}
+      tabIndex={isClickableRoot ? 0 : undefined}
+      onClick={isClickableRoot ? onNavigate : undefined}
+      onKeyDown={isClickableRoot ? handleEmbeddedKeyDown : undefined}
+    >
       <div
         className={classes.body}
         style={{ "--hm-cell": `${cellSize}px` } as CSSProperties}
@@ -377,55 +488,24 @@ export function ScoreHistoryHeatmap({
 
           <div className={classes.grid}>
             {visibleWeeks.flatMap((week) =>
-              week.cells.map((cell) => {
-                if (cell.outside) {
-                  return (
-                    <span
-                      key={cell.key}
-                      className={`${classes.cell} ${classes.cellOutside}`}
-                    />
-                  );
-                }
-                if (cell.count <= 0) {
-                  return (
-                    <span
-                      key={cell.key}
-                      title={`${cell.key} · 无记录`}
-                      className={`${classes.cell} ${classes.heat0}`}
-                    />
-                  );
-                }
-                const isSelected = cell.key === selectedDay;
-                const cls = [
-                  classes.cell,
-                  heatClass(cell.count),
-                  classes.cellPlayable,
-                  isSelected ? classes.cellSelected : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-
-                return (
-                  <Tooltip
-                    key={cell.key}
-                    label={`${cell.key} · ${cell.count} 条推分记录`}
-                    openDelay={120}
-                    withArrow
-                  >
-                    <button
-                      type="button"
-                      data-day={cell.key}
-                      className={cls}
-                      aria-label={`${cell.key}，${cell.count} 条推分记录`}
-                      onClick={() => onSelectDay(cell.key)}
-                    />
-                  </Tooltip>
-                );
-              }),
+              week.cells.map((cell) =>
+                renderGridCell(cell, selectedDay, readOnly, onSelectDay),
+              ),
             )}
           </div>
         </div>
       </div>
+
+      <HeatmapFooter
+        activeDays={data.activeDays}
+        totalChanges={data.totalChanges}
+        showPager={showPager}
+        canPageEarlier={canPageEarlier}
+        canPageNewer={canPageNewer}
+        loadingMore={loadingMore}
+        onPageEarlier={() => void handlePageEarlier()}
+        onPageNewer={handlePageNewer}
+      />
     </div>
   );
 }

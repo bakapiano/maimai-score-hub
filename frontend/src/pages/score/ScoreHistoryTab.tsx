@@ -4,7 +4,7 @@ import {
   type ScoreChange,
 } from "@maimai-score-hub/shared";
 import { IconDownload, IconSettings } from "@tabler/icons-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { apiUrl } from "../../api/baseUrl";
 import {
@@ -32,6 +32,13 @@ import {
 } from "./ScoreHistoryDateSelector";
 import { ScoreHistoryFilterPanel } from "./ScoreHistoryFilterPanel";
 import { ScoreHistoryHeatmap } from "./ScoreHistoryHeatmap";
+import {
+  readCachedScoreHistoryCalendar,
+  readScoreHistorySettings,
+  resolveScoreHistoryTimeZone,
+  saveScoreHistorySettings,
+  writeCachedScoreHistoryCalendar,
+} from "./scoreHistoryCalendarCache";
 import classes from "./ScoreHistoryTab.module.css";
 import {
   DEFAULT_SCORE_HISTORY_SETTINGS,
@@ -44,48 +51,7 @@ import {
   type ScoreHistorySettings,
 } from "./scoreHistoryTime";
 
-const SETTINGS_KEY = "score_history_settings_v2";
 const MAX_AUTO_CALENDAR_BACKFILL = 2;
-const TIME_ZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
-
-function resolveTimeZone() {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return tz && TIME_ZONE_PATTERN.test(tz) ? tz : "Etc/UTC";
-}
-
-function readSettings(): ScoreHistorySettings {
-  try {
-    const value = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null") as
-      | Partial<ScoreHistorySettings>
-      | null;
-    return {
-      dayStartHour:
-        typeof value?.dayStartHour === "number" &&
-        value.dayStartHour >= 0 &&
-        value.dayStartHour <= 23
-          ? Math.floor(value.dayStartHour)
-          : 6,
-      mergeSameChart:
-        typeof value?.mergeSameChart === "boolean"
-          ? value.mergeSameChart
-          : DEFAULT_SCORE_HISTORY_SETTINGS.mergeSameChart,
-      keyChangesOnly:
-        typeof value?.keyChangesOnly === "boolean"
-          ? value.keyChangesOnly
-          : DEFAULT_SCORE_HISTORY_SETTINGS.keyChangesOnly,
-    };
-  } catch {
-    return DEFAULT_SCORE_HISTORY_SETTINGS;
-  }
-}
-
-function saveSettings(settings: ScoreHistorySettings) {
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  } catch {
-    // Ignore unavailable local storage.
-  }
-}
 
 function mergeCalendarDays(
   current: ScoreHistoryDayOption[],
@@ -227,23 +193,133 @@ function HistoryResults({
   );
 }
 
-export function ScoreHistoryTab() {
-  const { token, offline } = useAuth();
-  const { musicMap } = useMusic();
-  const timeZone = useMemo(resolveTimeZone, []);
-
-  const [settings, setSettings] = useState(readSettings);
-  const [calendarDays, setCalendarDays] = useState<ScoreHistoryDayOption[]>([]);
-  const [calendarFrom, setCalendarFrom] = useState(
-    () => initialCalendarRange(settings.dayStartHour).from,
+async function downloadDayHistoryImage(input: {
+  token: string;
+  selectedDay: string;
+  dayStartHour: number;
+  timeZone: string;
+  keyChangesOnly: boolean;
+}) {
+  const { from: start, to: end } = businessDayRange(
+    input.selectedDay,
+    input.dayStartHour,
   );
-  const [calendarHasEarlier, setCalendarHasEarlier] = useState(false);
+  const params = new URLSearchParams({
+    date: input.selectedDay,
+    start: String(start),
+    end: String(end),
+    timeZone: input.timeZone,
+    dayStartHour: String(input.dayStartHour),
+    keyChangesOnly: String(input.keyChangesOnly),
+  });
+  const response = await fetch(apiUrl(`/me/score-exports/history?${params}`), {
+    headers: { Authorization: `Bearer ${input.token}` },
+  });
+  if (!response.ok) {
+    throw new Error(`导出失败 (HTTP ${response.status})`);
+  }
+  await downloadBlob(
+    await response.blob(),
+    `score-history-${input.selectedDay}.png`,
+  );
+}
+
+function ScoreHistoryToolbar({
+  calendarDays,
+  selectedDay,
+  calendarHasEarlier,
+  loadingMoreCalendar,
+  calendarFrom,
+  filterActive,
+  exporting,
+  exportDisabled,
+  filterPanel,
+  onSelectDay,
+  onLoadMore,
+  onExport,
+}: {
+  calendarDays: ScoreHistoryDayOption[];
+  selectedDay: string | null;
+  calendarHasEarlier: boolean;
+  loadingMoreCalendar: boolean;
+  calendarFrom: number;
+  filterActive: boolean;
+  exporting: boolean;
+  exportDisabled: boolean;
+  filterPanel: ReactNode;
+  onSelectDay: (day: string) => void;
+  onLoadMore: () => Promise<ScoreHistoryDayOption[] | null>;
+  onExport: () => void;
+}) {
+  return (
+    <div className={classes.toolbar}>
+      <ScoreHistoryDateSelector
+        days={calendarDays}
+        selectedDay={selectedDay}
+        onChange={onSelectDay}
+        hasEarlier={calendarHasEarlier}
+        loadingMore={loadingMoreCalendar}
+        loadedFromTimestamp={calendarFrom}
+        onLoadMore={onLoadMore}
+      />
+      <Group gap={6} wrap="nowrap" style={{ flex: "0 0 auto" }}>
+        <MobileFilterModalButton
+          active={filterActive}
+          title="成绩历史设置"
+          label="设置"
+          icon={<IconSettings size={15} />}
+        >
+          {filterPanel}
+        </MobileFilterModalButton>
+        <Button
+          size="xs"
+          variant="default"
+          leftSection={<IconDownload size={14} />}
+          loading={exporting}
+          disabled={exportDisabled}
+          onClick={onExport}
+        >
+          导出图片
+        </Button>
+      </Group>
+    </div>
+  );
+}
+
+export function ScoreHistoryTab() {
+  const { token, offline, profile } = useAuth();
+  const { musicMap } = useMusic();
+  const timeZone = useMemo(() => resolveScoreHistoryTimeZone(), []);
+
+  const [settings, setSettings] = useState(readScoreHistorySettings);
+  const initialCache = useMemo(
+    () =>
+      readCachedScoreHistoryCalendar(
+        profile?.friendCode,
+        settings.dayStartHour,
+        timeZone,
+      ),
+    [profile?.friendCode, settings.dayStartHour, timeZone],
+  );
+  const [calendarDays, setCalendarDays] = useState<ScoreHistoryDayOption[]>(
+    () => initialCache?.days ?? [],
+  );
+  const [calendarFrom, setCalendarFrom] = useState(
+    () => initialCache?.from ?? initialCalendarRange(settings.dayStartHour).from,
+  );
+  const [calendarHasEarlier, setCalendarHasEarlier] = useState(
+    () => initialCache?.hasEarlier ?? false,
+  );
   const [loadingCalendar, setLoadingCalendar] = useState(() =>
-    Boolean(token && !offline),
+    Boolean(token && !offline && !initialCache),
   );
   const [loadingMoreCalendar, setLoadingMoreCalendar] = useState(false);
 
-  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string | null>(() =>
+    initialCache
+      ? pickDefaultDay(initialCache.days, settings.dayStartHour)
+      : null,
+  );
   const [dayItemsCache, setDayItemsCache] = useState<
     Record<string, ScoreChange[]>
   >({});
@@ -255,23 +331,42 @@ export function ScoreHistoryTab() {
   const dayRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    saveSettings(settings);
+    saveScoreHistorySettings(settings);
   }, [settings]);
 
-  // 1. Load initial 1-year calendar window (and reset when dayStartHour changes)
+  // 1. Load initial 1-year calendar window (hydrating immediately from shared cache if fresh)
   useEffect(() => {
     calendarRequest.current?.abort();
-    setCalendarDays([]);
-    setCalendarHasEarlier(false);
-    setSelectedDay(null);
     setError(null);
     if (!token || offline) {
       setLoadingCalendar(false);
       return;
     }
+    const cached = readCachedScoreHistoryCalendar(
+      profile?.friendCode,
+      settings.dayStartHour,
+      timeZone,
+    );
+    if (cached && cached.days.length > 0 && Date.now() - cached.updatedAt < 30_000) {
+      setCalendarDays(cached.days);
+      setCalendarFrom(cached.from);
+      setCalendarHasEarlier(cached.hasEarlier);
+      setSelectedDay((current) =>
+        current && cached.days.some((d) => d.day === current)
+          ? current
+          : pickDefaultDay(cached.days, settings.dayStartHour),
+      );
+      setLoadingCalendar(false);
+      return;
+    }
+    if (!cached) {
+      setCalendarDays([]);
+      setCalendarHasEarlier(false);
+      setSelectedDay(null);
+      setLoadingCalendar(true);
+    }
     const controller = new AbortController();
     calendarRequest.current = controller;
-    setLoadingCalendar(true);
     void fetchInitialCalendarWithBackfill({
       token,
       dayStartHour: settings.dayStartHour,
@@ -282,7 +377,22 @@ export function ScoreHistoryTab() {
         setCalendarDays(result.days);
         setCalendarFrom(result.from);
         setCalendarHasEarlier(result.hasEarlier);
-        setSelectedDay(pickDefaultDay(result.days, settings.dayStartHour));
+        setSelectedDay((current) =>
+          current && result.days.some((d) => d.day === current)
+            ? current
+            : pickDefaultDay(result.days, settings.dayStartHour),
+        );
+        if (profile?.friendCode) {
+          writeCachedScoreHistoryCalendar({
+            friendCode: profile.friendCode,
+            dayStartHour: settings.dayStartHour,
+            timeZone,
+            from: result.from,
+            days: result.days,
+            hasEarlier: result.hasEarlier,
+            updatedAt: Date.now(),
+          });
+        }
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
@@ -295,7 +405,7 @@ export function ScoreHistoryTab() {
         }
       });
     return () => controller.abort();
-  }, [offline, settings.dayStartHour, timeZone, token]);
+  }, [offline, profile?.friendCode, settings.dayStartHour, timeZone, token]);
 
   const cacheKey = selectedDay
     ? `${settings.dayStartHour}:${selectedDay}`
@@ -400,32 +510,16 @@ export function ScoreHistoryTab() {
     if (!token || !selectedDay || exporting) {
       return;
     }
-    const { from: start, to: end } = businessDayRange(
-      selectedDay,
-      settings.dayStartHour,
-    );
-    const params = new URLSearchParams({
-      date: selectedDay,
-      start: String(start),
-      end: String(end),
-      timeZone,
-      dayStartHour: String(settings.dayStartHour),
-      keyChangesOnly: String(settings.keyChangesOnly),
-    });
     setExporting(true);
     setError(null);
     try {
-      const response = await fetch(
-        apiUrl(`/me/score-exports/history?${params}`),
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      if (!response.ok) {
-        throw new Error(`导出失败 (HTTP ${response.status})`);
-      }
-      await downloadBlob(
-        await response.blob(),
-        `score-history-${selectedDay}.png`,
-      );
+      await downloadDayHistoryImage({
+        token,
+        selectedDay,
+        dayStartHour: settings.dayStartHour,
+        timeZone,
+        keyChangesOnly: settings.keyChangesOnly,
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "导出失败");
     } finally {
@@ -459,38 +553,20 @@ export function ScoreHistoryTab() {
 
   return (
     <Stack gap="md">
-      <div className={classes.toolbar}>
-        <ScoreHistoryDateSelector
-          days={calendarDays}
-          selectedDay={selectedDay}
-          onChange={setSelectedDay}
-          hasEarlier={calendarHasEarlier}
-          loadingMore={loadingMoreCalendar}
-          loadedFromTimestamp={calendarFrom}
-          onLoadMore={loadEarlierCalendar}
-        />
-
-        <Group gap={6} wrap="nowrap" style={{ flex: "0 0 auto" }}>
-          <MobileFilterModalButton
-            active={filterActive}
-            title="成绩历史设置"
-            label="设置"
-            icon={<IconSettings size={15} />}
-          >
-            {filterPanel}
-          </MobileFilterModalButton>
-          <Button
-            size="xs"
-            variant="default"
-            leftSection={<IconDownload size={14} />}
-            loading={exporting}
-            disabled={!selectedDay || displayItems.length === 0}
-            onClick={() => void exportSelectedDay()}
-          >
-            导出图片
-          </Button>
-        </Group>
-      </div>
+      <ScoreHistoryToolbar
+        calendarDays={calendarDays}
+        selectedDay={selectedDay}
+        calendarHasEarlier={calendarHasEarlier}
+        loadingMoreCalendar={loadingMoreCalendar}
+        calendarFrom={calendarFrom}
+        filterActive={filterActive}
+        exporting={exporting}
+        exportDisabled={!selectedDay || displayItems.length === 0}
+        filterPanel={filterPanel}
+        onSelectDay={setSelectedDay}
+        onLoadMore={loadEarlierCalendar}
+        onExport={() => void exportSelectedDay()}
+      />
 
       {calendarDays.length > 0 || calendarHasEarlier ? (
         <ScoreHistoryHeatmap

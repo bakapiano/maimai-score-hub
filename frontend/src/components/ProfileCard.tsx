@@ -3,7 +3,7 @@ import {
   getProfileRatingGradient,
 } from "@maimai-score-hub/shared";
 import { Badge, Box, Divider, Group, Image, Stack, Text } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { normalizeMaimaiImgUrl } from "../utils/maimaiImages";
 import { cdnUrl } from "../api/cdnUrl";
 import { AppCard } from "./AppCard";
@@ -23,6 +23,7 @@ export type UserProfile = {
 
 type Props = {
   profile: UserProfile;
+  footer?: ReactNode;
 };
 
 const AVATAR_PLACEHOLDER = "/avatar-placeholder.svg";
@@ -132,7 +133,7 @@ function TitleBadge({
   );
 }
 
-export function ProfileCard({ profile }: Props) {
+export function ProfileCard({ profile, footer }: Props) {
   const trophyColor = getTrophyColor(profile.titleColor);
   const title = profile.title ? decodeHtmlEntities(profile.title) : null;
   const username = profile.username
@@ -230,6 +231,12 @@ export function ProfileCard({ profile }: Props) {
           </Stack>
         </Group>
       </Box>
+      {footer ? (
+        <>
+          <Divider variant="dashed" my="sm" />
+          {footer}
+        </>
+      ) : null}
     </AppCard>
   );
 }

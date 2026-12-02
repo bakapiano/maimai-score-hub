@@ -9,40 +9,26 @@
     light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4));
 }
 
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
-  margin-bottom: 8px;
+.embedded {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: var(--mantine-radius-sm);
+  cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.titleGroup {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+.embedded:hover {
+  background: light-dark(
+    var(--mantine-color-gray-0),
+    var(--mantine-color-dark-6)
+  );
 }
 
-.rightGroup {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 11px;
-  color: var(--mantine-color-dimmed);
-}
-
-.legendSq {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
+.embedded:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-6);
+  outline-offset: 2px;
 }
 
 .body {
@@ -128,7 +114,7 @@
 }
 
 .cellPlayable:focus-visible {
-  outline: 2px solid var(--mantine-color-blue-6);
+  outline: 2px solid var(--mantine-color-green-6);
   outline-offset: 1px;
 }
 
@@ -137,19 +123,19 @@
 }
 
 .heat1 {
-  background: light-dark(#d0ebff, #17344d);
+  background: light-dark(#9be9a8, #0e4429);
 }
 
 .heat2 {
-  background: light-dark(#74c0fc, #1c5b91);
+  background: light-dark(#40c463, #006d32);
 }
 
 .heat3 {
-  background: light-dark(#228be6, #228be6);
+  background: light-dark(#30a14e, #26a641);
 }
 
 .heat4 {
-  background: light-dark(#1864ab, #74c0fc);
+  background: light-dark(#216e39, #39d353);
 }
 
 .cellSelected {
@@ -157,6 +143,43 @@
   outline-offset: 1px;
   position: relative;
   z-index: 2;
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+}
+
+.titleGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.rightGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--mantine-color-dimmed);
+}
+
+.legendSq {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
 }
 
 @media (max-width: 520px) {

@@ -101,17 +101,17 @@
 }
 
 .heat1 {
-  background: light-dark(#d0ebff, #1b3650);
-  color: light-dark(#1864ab, #a5d8ff);
+  background: light-dark(#9be9a8, #0e4429);
+  color: light-dark(#1b4332, #b2f2bb);
 }
 
 .heat2 {
-  background: light-dark(#74c0fc, #1c5b91);
-  color: light-dark(#0b2239, #e7f5ff);
+  background: light-dark(#40c463, #006d32);
+  color: light-dark(#082414, #d3f9d8);
 }
 
 .heat3 {
-  background: light-dark(#228be6, #228be6);
+  background: light-dark(#216e39, #26a641);
   color: #fff;
 }
 

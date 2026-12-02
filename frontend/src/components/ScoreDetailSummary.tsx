@@ -188,14 +188,25 @@ function useMeasuredCoverSize(deps: unknown[]) {
 
     const updateSize = () => {
       const height = Math.round(element.getBoundingClientRect().height);
+      const headerWidth = Math.round(
+        element.parentElement?.getBoundingClientRect().width ?? 0,
+      );
       if (height > 0) {
-        setCoverSize((current) => (current === height ? current : height));
+        const widthCap =
+          headerWidth > 0 ? Math.floor(headerWidth * 0.34) : 136;
+        const maxSize = Math.max(84, Math.min(136, widthCap));
+        const minSize = headerWidth > 0 && headerWidth < 420 ? 84 : 96;
+        const clamped = Math.max(minSize, Math.min(height, maxSize));
+        setCoverSize((current) => (current === clamped ? current : clamped));
       }
     };
 
     updateSize();
     const observer = new ResizeObserver(updateSize);
     observer.observe(element);
+    if (element.parentElement) {
+      observer.observe(element.parentElement);
+    }
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);

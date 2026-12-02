@@ -77,6 +77,8 @@ import {
   useCabinetJobPolling,
   useDxnetJobPolling,
 } from "../hooks/useSyncJobPolling";
+import { useAttendanceCalendar } from "../hooks/useAttendanceCalendar";
+import { ScoreHistoryHeatmap } from "./score/ScoreHistoryHeatmap";
 
 type UserProfileResponse = AuthProfile;
 
@@ -559,6 +561,11 @@ export default function SyncPage() {
   } = useMusic();
   const navigate = useNavigate();
   const androidUpdateAvailable = useAndroidUpdateAvailability();
+  const attendance = useAttendanceCalendar({
+    token,
+    offline,
+    friendCode: profile?.friendCode,
+  });
 
   // Profile state
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -915,6 +922,7 @@ export default function SyncPage() {
       });
       void loadProfile();
       void loadLastSync({ force: true });
+      attendance.refresh();
       window.setTimeout(
         () => void loadLastSync({ force: true }).catch(() => undefined),
         3_000,
@@ -944,6 +952,7 @@ export default function SyncPage() {
       });
       void loadProfile();
       void loadLastSync({ force: true });
+      attendance.refresh();
     },
     failed: (job) => {
       recordAnalyticsEvent("sync_failed", {
@@ -1037,7 +1046,23 @@ export default function SyncPage() {
           </AppCard>
         )}
 
-        {profile?.profile && <ProfileCard profile={profile.profile} />}
+        {profile?.profile && (
+          <ProfileCard
+            profile={profile.profile}
+            footer={
+              attendance.days.length > 0 ? (
+                <ScoreHistoryHeatmap
+                  days={attendance.days}
+                  dayStartHour={attendance.dayStartHour}
+                  loadedFromTimestamp={attendance.from}
+                  embedded
+                  readOnly
+                  onNavigate={() => navigate("/app/scores?tab=history")}
+                />
+              ) : null
+            }
+          />
+        )}
 
         {/* Sync Section */}
         <Stack gap="md">
@@ -1053,7 +1078,10 @@ export default function SyncPage() {
                   androidAvailable={androidUpdateAvailable}
                   androidPanel={
                     <AndroidLocalUpdatePanel
-                      onCompleted={() => loadLastSync({ force: true })}
+                      onCompleted={() => {
+                        void loadLastSync({ force: true });
+                        attendance.refresh();
+                      }}
                     />
                   }
                   onChange={(value) => {
@@ -1117,7 +1145,10 @@ export default function SyncPage() {
                         disabled={
                           pageLoading || musicLoading || musics.length === 0
                         }
-                        onImported={() => loadLastSync({ force: true })}
+                        onImported={() => {
+                          void loadLastSync({ force: true });
+                          attendance.refresh();
+                        }}
                       />
                     )}
                     {musicLoading && musics.length === 0 && (

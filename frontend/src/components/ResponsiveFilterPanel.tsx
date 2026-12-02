@@ -21,7 +21,6 @@ export function DesktopFilterCard({ children }: FilterCardProps) {
 
 export function MobileFilterModalButton({
   children,
-  active = false,
   title = "筛选",
   label = "筛选",
   icon,
@@ -32,7 +31,7 @@ export function MobileFilterModalButton({
     <>
       <Button
         hiddenFrom="sm"
-        variant={active ? "filled" : "light"}
+        variant="light"
         size="xs"
         leftSection={icon ?? <IconFilter size={16} />}
         onClick={() => setOpened(true)}
