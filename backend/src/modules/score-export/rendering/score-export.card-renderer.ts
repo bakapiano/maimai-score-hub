@@ -21,6 +21,35 @@ import {
   truncateText,
 } from './score-export.render-utils';
 
+const COVER_PRELOAD_CONCURRENCY = 16;
+
+async function preloadCoverImages(
+  cards: CompactCard[],
+  loadCoverImage: LoadCoverImage,
+): Promise<Map<string, CanvasImage | null>> {
+  const uniqueIds = [...new Set(cards.map((card) => card.musicId))];
+  const loaded = new Map<string, CanvasImage | null>();
+  if (uniqueIds.length === 0) {
+    return loaded;
+  }
+
+  let cursor = 0;
+  const workerCount = Math.min(COVER_PRELOAD_CONCURRENCY, uniqueIds.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < uniqueIds.length) {
+        const musicId = uniqueIds[cursor++];
+        try {
+          loaded.set(musicId, await loadCoverImage(musicId));
+        } catch {
+          loaded.set(musicId, null);
+        }
+      }
+    }),
+  );
+  return loaded;
+}
+
 export async function drawCardGrid(
   ctx: CanvasContext,
   cards: CompactCard[],
@@ -29,12 +58,20 @@ export async function drawCardGrid(
   diffCards: (CanvasImage | null)[],
   loadCoverImage: LoadCoverImage,
 ) {
+  const preloadedCovers = await preloadCoverImages(cards, loadCoverImage);
   for (let idx = 0; idx < cards.length; idx++) {
     const row = Math.floor(idx / COLUMNS);
     const col = idx % COLUMNS;
     const x = startX + col * CARD_STEP_X;
     const y = startY + row * CARD_STEP_Y;
-    await drawCard(ctx, x, y, cards[idx], diffCards, loadCoverImage);
+    await drawCard(
+      ctx,
+      x,
+      y,
+      cards[idx],
+      diffCards,
+      preloadedCovers.get(cards[idx].musicId) ?? null,
+    );
   }
 }
 
@@ -46,7 +83,7 @@ async function drawCard(
   y: number,
   card: CompactCard,
   diffCards: (CanvasImage | null)[],
-  loadCoverImage: LoadCoverImage,
+  coverImage: CanvasImage | null,
 ) {
   const diffBg = diffCards[card.chartIndex];
   const color = LEVEL_COLORS[card.chartIndex] ?? '#888';
@@ -64,7 +101,6 @@ async function drawCard(
   const coverX = x + 12;
   const coverY = y + 12;
 
-  const coverImage = await loadCoverImage(card.musicId);
   if (coverImage) {
     ctx.drawImage(coverImage, coverX, coverY, coverSize, coverSize);
   } else {

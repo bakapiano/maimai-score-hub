@@ -34,6 +34,8 @@ declare module '@napi-rs/canvas' {
   export interface Canvas {
     getContext(type: '2d'): CanvasRenderingContext2D;
     toBuffer(type?: string): Buffer;
+    encode(format: 'png'): Promise<Buffer>;
+    encode(format: 'jpeg' | 'webp', quality?: number): Promise<Buffer>;
   }
 
   export function createCanvas(width: number, height: number): Canvas;

@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadImage } from '@napi-rs/canvas';
 
 import { ScoreExportService } from './score-export.service';
@@ -106,4 +109,215 @@ describe('ScoreExportService bounded bitmap caches', () => {
       expect(loadImage).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+function createServiceWithDiskCache(
+  tempDir: string,
+  overrides?: Partial<{
+    syncModel: unknown;
+    musicModel: unknown;
+    musicService: unknown;
+  }>,
+) {
+  const covers = {
+    getRemoteCacheDir: () => tempDir,
+  };
+  const service = new ScoreExportService(
+    (overrides?.syncModel ?? {}) as never,
+    (overrides?.musicModel ?? {}) as never,
+    {} as never,
+    covers as never,
+    {} as never,
+    overrides?.musicService as never,
+  );
+  const subject = service as unknown as {
+    loadRemoteImage(url: string): Promise<CachedImage>;
+    loadData(
+      friendCode: string,
+      includeMusics?: boolean,
+    ): Promise<{
+      scores: unknown[];
+      musics: unknown[];
+    }>;
+    remoteImageCache: { clear(): void; size: number };
+  };
+  return { service, subject };
+}
+
+describe('ScoreExportService L2 disk cache', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'score-export-remote-cache-'));
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.mocked(loadImage).mockReset();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('persists remote images to L2 disk cache and reloads across instances without refetching', async () => {
+    const payload = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const imageA = { id: 'a' } as unknown as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    const imageB = { id: 'b' } as unknown as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    jest
+      .mocked(loadImage)
+      .mockResolvedValueOnce(imageA)
+      .mockResolvedValueOnce(imageB);
+
+    const fetchImage = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(payload.buffer.slice(0)),
+    } as Response);
+
+    const url = 'https://maimai.wahlap.com/maimai-mobile/img/Icon/avatar.png';
+    const first = createServiceWithDiskCache(tempDir);
+    await expect(first.subject.loadRemoteImage(url)).resolves.toBe(imageA);
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+
+    const files = await readdir(tempDir);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^[a-f0-9]{64}\.bin$/);
+
+    // Simulate second replica / post-restart instance with empty L1 cache.
+    const second = createServiceWithDiskCache(tempDir);
+    await expect(second.subject.loadRemoteImage(url)).resolves.toBe(imageB);
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    expect(loadImage).toHaveBeenCalledTimes(2);
+    expect(Buffer.isBuffer(jest.mocked(loadImage).mock.calls[1][0])).toBe(true);
+  });
+
+  it('recovers from corrupt L2 disk cache files by re-fetching from origin', async () => {
+    const validImg = { ok: true } as unknown as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    const fetchImage = jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      arrayBuffer: () =>
+        Promise.resolve(Uint8Array.from([10, 20, 30, 40]).buffer),
+    } as Response);
+
+    const url = 'https://maimai.wahlap.com/maimai-mobile/img/course_01.png';
+    const first = createServiceWithDiskCache(tempDir);
+    jest.mocked(loadImage).mockResolvedValueOnce(validImg);
+    await first.subject.loadRemoteImage(url);
+
+    const [cacheFile] = await readdir(tempDir);
+    await writeFile(join(tempDir, cacheFile), Buffer.from('corrupt'));
+
+    // Next instance fails to decode the corrupt disk file, then succeeds on network bytes.
+    jest
+      .mocked(loadImage)
+      .mockRejectedValueOnce(new Error('corrupt image'))
+      .mockResolvedValueOnce(validImg);
+    const second = createServiceWithDiskCache(tempDir);
+    await expect(second.subject.loadRemoteImage(url)).resolves.toBe(validImg);
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not write failed HTTP responses or undecodable images to L2 disk cache', async () => {
+    const fetchImage = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({ ok: false } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        arrayBuffer: () => Promise.resolve(Uint8Array.from([1, 2, 3]).buffer),
+      } as Response);
+    jest.mocked(loadImage).mockRejectedValueOnce(new Error('bad png'));
+
+    const { subject } = createServiceWithDiskCache(tempDir);
+    await expect(
+      subject.loadRemoteImage('https://maimai.wahlap.com/404.png'),
+    ).resolves.toBeNull();
+    await expect(
+      subject.loadRemoteImage('https://maimai.wahlap.com/bad.png'),
+    ).resolves.toBeNull();
+
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+    expect(await readdir(tempDir)).toHaveLength(0);
+  });
+});
+
+describe('ScoreExportService in-flight dedup and MusicService reuse', () => {
+  let tempDir: string;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'score-export-remote-dedup-'));
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.mocked(loadImage).mockReset();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('deduplicates concurrent in-flight remote image requests for the same URL', async () => {
+    const image = { dedup: true } as unknown as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const fetchImage = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => {
+        await fetchGate;
+        return {
+          ok: true,
+          arrayBuffer: () =>
+            Promise.resolve(Uint8Array.from([1, 2, 3, 4]).buffer),
+        } as Response;
+      });
+    jest.mocked(loadImage).mockResolvedValue(image);
+
+    const { subject } = createServiceWithDiskCache(tempDir);
+    const url = 'https://maimai.wahlap.com/maimai-mobile/img/class_05.png';
+    const pending = Promise.all([
+      subject.loadRemoteImage(url),
+      subject.loadRemoteImage(url),
+      subject.loadRemoteImage(url),
+    ]);
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseFetch();
+
+    await expect(pending).resolves.toEqual([image, image, image]);
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    expect(loadImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses MusicService.findAll() in loadData when MusicService is injected', async () => {
+    const syncModel = {
+      findOne: jest.fn().mockReturnValue({
+        sort: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            scores: [{ musicId: '100', chartIndex: 3, type: 'dx' }],
+          }),
+        }),
+      }),
+    };
+    const musicModel = {
+      find: jest.fn(),
+    };
+    const musicService = {
+      findAll: jest
+        .fn()
+        .mockResolvedValue([{ id: '100', title: 'Cached Song', charts: [] }]),
+    };
+
+    const { subject } = createServiceWithDiskCache(tempDir, {
+      syncModel,
+      musicModel,
+      musicService,
+    });
+    const result = await subject.loadData('123456', true);
+    expect(musicService.findAll).toHaveBeenCalledTimes(1);
+    expect(musicModel.find).not.toHaveBeenCalled();
+    expect(result.musics).toHaveLength(1);
+  });
 });

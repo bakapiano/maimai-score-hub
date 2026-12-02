@@ -137,7 +137,7 @@ export async function renderBest50Image(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.toBuffer('image/png');
+  return canvas.encode('png');
 }
 
 // ─── Level scores image ────────────────────────────────────────────────
@@ -226,7 +226,7 @@ export async function renderLevelScoresImage(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.toBuffer('image/png');
+  return canvas.encode('png');
 }
 
 // ─── Version scores image ──────────────────────────────────────────────
@@ -324,5 +324,5 @@ export async function renderVersionScoresImage(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.toBuffer('image/png');
+  return canvas.encode('png');
 }

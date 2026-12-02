@@ -139,7 +139,7 @@ export async function renderScoreHistoryImage(
     );
   }
   await drawFooter(ctx, WIDTH, height - footerHeight);
-  return canvas.toBuffer('image/png');
+  return canvas.encode('png');
 }
 
 function drawSectionTitle(

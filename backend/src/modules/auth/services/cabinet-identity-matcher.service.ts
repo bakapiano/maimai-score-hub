@@ -3,7 +3,9 @@ import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 
 import {
+  buildB50RatingSummary,
   DXNET_PRIORITY,
+  type B50ScoreLike,
   type SdgbWorkerMusicEntry,
 } from '@maimai-score-hub/shared';
 
@@ -316,33 +318,21 @@ export class CabinetIdentityMatcherService {
     return matches[0].friendCode;
   }
 
-  /** Standard maimai B50: top 15 new + top 35 old. */
+  /** Map cabinet observations to the shared current-catalog B50 calculation. */
   private async computeB50(
     music: SdgbWorkerMusicEntry[],
   ): Promise<number | null> {
     const allMusic = (await this.musicModel.find().lean()) as Array<{
       id: string;
+      type?: string;
       isNew?: boolean | null;
       charts?: ChartPayload[];
     }>;
-    const byNumericId = new Map<
-      number,
-      { isNew: boolean | null; charts: ChartPayload[] }
-    >();
-    for (const item of allMusic) {
-      const numericId = Number(item.id);
-      if (!Number.isFinite(numericId)) {
-        continue;
-      }
-      byNumericId.set(numericId, {
-        isNew: item.isNew ?? null,
-        charts: item.charts ?? [],
-      });
-    }
+    const byId = new Map(allMusic.map((item) => [item.id, item]));
 
-    const rows: Array<{ isNew: boolean | null; rating: number }> = [];
+    const rows: B50ScoreLike[] = [];
     for (const entry of music) {
-      const metadata = byNumericId.get(entry.musicId);
+      const metadata = byId.get(String(entry.musicId));
       if (!metadata) {
         continue;
       }
@@ -350,7 +340,8 @@ export class CabinetIdentityMatcherService {
         if (detail.level === 10) {
           continue;
         }
-        const detailLevel = metadata.charts[detail.level]?.detailLevel ?? null;
+        const detailLevel =
+          metadata.charts?.[detail.level]?.detailLevel ?? null;
         if (detailLevel === null) {
           continue;
         }
@@ -358,21 +349,18 @@ export class CabinetIdentityMatcherService {
         if (!Number.isFinite(rowRating) || rowRating <= 0) {
           continue;
         }
-        rows.push({ isNew: metadata.isNew, rating: rowRating });
+        rows.push({
+          musicId: metadata.id,
+          type: metadata.type,
+          isNew: metadata.isNew ?? null,
+          rating: rowRating,
+        });
       }
     }
     if (!rows.length) {
       return null;
     }
 
-    const news = rows
-      .filter((row) => row.isNew === true)
-      .sort((a, b) => b.rating - a.rating)
-      .slice(0, 15);
-    const olds = rows
-      .filter((row) => row.isNew === false)
-      .sort((a, b) => b.rating - a.rating)
-      .slice(0, 35);
-    return [...news, ...olds].reduce((sum, row) => sum + row.rating, 0);
+    return buildB50RatingSummary(rows, byId).totalSum;
   }
 }

@@ -8,6 +8,7 @@ import {
 
 import { AuthModule } from '../auth/auth.module';
 import { CoverModule } from '../cover/cover.module';
+import { MusicModule } from '../music/music.module';
 import { UsersModule } from '../users/users.module';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ScoreExportService } from './services/score-export.service';
@@ -16,6 +17,7 @@ import { ScoreExportService } from './services/score-export.service';
   imports: [
     forwardRef(() => AuthModule),
     CoverModule,
+    MusicModule,
     forwardRef(() => UsersModule),
     MongooseModule.forFeature([
       { name: SyncEntity.name, schema: SyncSchema },

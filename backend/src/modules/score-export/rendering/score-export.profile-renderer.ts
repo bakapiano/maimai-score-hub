@@ -1,12 +1,18 @@
 import { decodeHtmlEntities } from '@maimai-score-hub/shared';
 import { FONT_FAMILY } from './score-export.constants';
-import { loadAsset } from './score-export.assets';
+import { type CanvasImage, loadAsset } from './score-export.assets';
 import type { UserNetProfile } from '../../users/user.types';
 import type {
   CanvasContext,
   LoadRemoteImage,
 } from './score-export.render-utils';
 import { findRaPic } from './score-export.render-utils';
+
+type PreloadedProfileImages = {
+  avatarImg: CanvasImage | null;
+  courseRankImg: CanvasImage | null;
+  classRankImg: CanvasImage | null;
+};
 
 /**
  * Draw the profile header (plate, avatar, rating, name, title).
@@ -20,10 +26,28 @@ export async function drawProfileHeader(
   loadRemoteImage: LoadRemoteImage,
 ): Promise<number> {
   const PX = 14;
+  // Fetch all remote profile images concurrently instead of 3 serial roundtrips.
+  const [avatarImg, courseRankImg, classRankImg] = await Promise.all([
+    profile?.avatarUrl
+      ? loadRemoteImage(profile.avatarUrl)
+      : Promise.resolve(null),
+    profile?.courseRankUrl
+      ? loadRemoteImage(profile.courseRankUrl)
+      : Promise.resolve(null),
+    profile?.classRankUrl
+      ? loadRemoteImage(profile.classRankUrl)
+      : Promise.resolve(null),
+  ]);
+  const preloaded: PreloadedProfileImages = {
+    avatarImg,
+    courseRankImg,
+    classRankImg,
+  };
+
   await drawPlateAndIcon(ctx, PX);
-  await drawAvatar(ctx, PX, profile, loadRemoteImage);
+  drawAvatar(ctx, PX, preloaded.avatarImg);
   await drawRating(ctx, PX, rating);
-  await drawNameAndRanks(ctx, PX, profile, loadRemoteImage);
+  await drawNameAndRanks(ctx, PX, profile, preloaded);
   drawTitle(ctx, PX, profile);
   return 200;
 }
@@ -40,17 +64,13 @@ async function drawPlateAndIcon(ctx: CanvasContext, PX: number): Promise<void> {
   }
 }
 
-async function drawAvatar(
+function drawAvatar(
   ctx: CanvasContext,
   PX: number,
-  profile: UserNetProfile | null,
-  loadRemoteImage: LoadRemoteImage,
-): Promise<void> {
-  if (profile?.avatarUrl) {
-    const avatarImg = await loadRemoteImage(profile.avatarUrl);
-    if (avatarImg) {
-      ctx.drawImage(avatarImg, PX + 5, 65, 120, 120);
-    }
+  avatarImg: CanvasImage | null,
+): void {
+  if (avatarImg) {
+    ctx.drawImage(avatarImg, PX + 5, 65, 120, 120);
   }
 }
 
@@ -77,26 +97,20 @@ async function drawNameAndRanks(
   ctx: CanvasContext,
   PX: number,
   profile: UserNetProfile | null,
-  loadRemoteImage: LoadRemoteImage,
+  preloaded: PreloadedProfileImages,
 ): Promise<void> {
   const nameBg = await loadAsset('Name.png');
   if (nameBg) {
     ctx.drawImage(nameBg, PX + 135, 115);
   }
 
-  if (profile?.courseRankUrl) {
-    const matchImg = await loadRemoteImage(profile.courseRankUrl);
-    if (matchImg) {
-      ctx.drawImage(matchImg, PX + 325, 120, 80, 32);
-    }
+  if (preloaded.courseRankImg) {
+    ctx.drawImage(preloaded.courseRankImg, PX + 325, 120, 80, 32);
   }
 
-  if (profile?.classRankUrl) {
-    const classImg = await loadRemoteImage(profile.classRankUrl);
-    if (classImg) {
-      ctx.drawImage(classImg, PX + 320, 60, 90, 54);
-    }
-  } else {
+  if (preloaded.classRankImg) {
+    ctx.drawImage(preloaded.classRankImg, PX + 320, 60, 90, 54);
+  } else if (!profile?.classRankUrl) {
     const defaultClass = await loadAsset('UI_FBR_Class_00.png');
     if (defaultClass) {
       ctx.drawImage(defaultClass, PX + 320, 60, 90, 54);

@@ -8,8 +8,16 @@
 import jsQR from 'jsqr';
 import sharp from 'sharp';
 
+const MAX_QR_DECODE_DIMENSION = 1200;
+
 export async function decodeQrImage(buf: Buffer): Promise<string | null> {
   const { data, info } = await sharp(buf, { limitInputPixels: 40_000_000 })
+    .resize({
+      width: MAX_QR_DECODE_DIMENSION,
+      height: MAX_QR_DECODE_DIMENSION,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });

@@ -67,6 +67,10 @@ export class CoverService {
     return join(this.baseDir, `${padded}.thumb.webp`);
   }
 
+  getRemoteCacheDir(): string {
+    return join(this.baseDir, 'remote-cache');
+  }
+
   private async pathExists(path: string): Promise<boolean> {
     try {
       await stat(path);

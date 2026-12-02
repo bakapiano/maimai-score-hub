@@ -2,12 +2,14 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { loadImage } from '@napi-rs/canvas';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import {
   hasScoreHistoryKeyChange,
   type ScoreHistoryExportQuery,
@@ -19,6 +21,7 @@ import type {
   ChartPayload,
   MusicDocument,
 } from '../../music/schemas/music.schema';
+import { MusicService } from '../../music/services/music.service';
 import { SyncEntity } from '../../sync/schemas/sync.schema';
 import type { SyncDocument, SyncScore } from '../../sync/schemas/sync.schema';
 import {
@@ -87,6 +90,7 @@ export class ScoreExportService {
     private readonly scoreChangeModel: Model<ScoreChangeDocument>,
     private readonly covers: CoverService,
     private readonly users: UsersService,
+    @Optional() private readonly musicService?: MusicService,
   ) {}
 
   async generateBest50Image(friendCode: string): Promise<Buffer> {
@@ -216,7 +220,7 @@ export class ScoreExportService {
       throw new NotFoundException('No score history for selected day');
     }
 
-    const musics = (await this.musicModel.find().lean()) as MusicRow[];
+    const musics = await this.loadAllMusics();
     const musicMap = new Map(musics.map((music) => [music.id, music]));
     const mergedCards = this.mergeHistoryCards(rows, musicMap);
     const cards = query.keyChangesOnly
@@ -528,7 +532,7 @@ export class ScoreExportService {
     }
 
     const musics = includeMusics
-      ? ((await this.musicModel.find().lean()) as MusicRow[])
+      ? await this.loadAllMusics()
       : ([] as MusicRow[]);
 
     const musicMap = new Map<string, MusicRow>();
@@ -544,6 +548,13 @@ export class ScoreExportService {
     }
 
     return { scores, musics, musicMap, chartMap };
+  }
+
+  private async loadAllMusics(): Promise<MusicRow[]> {
+    if (this.musicService) {
+      return (await this.musicService.findAll()) as MusicRow[];
+    }
+    return (await this.musicModel.find().lean()) as MusicRow[];
   }
 
   private buildCompactCard(
@@ -678,14 +689,71 @@ export class ScoreExportService {
   /** Timeout for remote image fetches (ms) */
   private static readonly REMOTE_IMAGE_TIMEOUT_MS = 3_000;
 
-  /** Cache for remote images (avatar, rank icons, etc.) */
+  /** L1 in-memory cache for decoded remote images (avatar, rank icons, etc.) */
   private readonly remoteImageCache = new LruCache<
     string,
     Awaited<ReturnType<typeof loadImage>> | null
   >(100);
 
+  /** Deduplicate concurrent remote image fetches/decodes for the same URL */
+  private readonly remoteImageInFlight = new Map<
+    string,
+    Promise<Awaited<ReturnType<typeof loadImage>> | null>
+  >();
+
+  private remoteCacheDirReady = false;
+
+  private getRemoteDiskCachePath(url: string): string | null {
+    if (typeof this.covers?.getRemoteCacheDir !== 'function') {
+      return null;
+    }
+    const dir = this.covers.getRemoteCacheDir();
+    if (!dir) {
+      return null;
+    }
+    const hash = createHash('sha256').update(url).digest('hex');
+    return join(dir, `${hash}.bin`);
+  }
+
+  private async tryReadRemoteDiskCache(
+    diskPath: string,
+  ): Promise<Awaited<ReturnType<typeof loadImage>> | null> {
+    try {
+      const buf = await readFile(diskPath);
+      if (buf.length === 0) {
+        await unlink(diskPath).catch(() => {});
+        return null;
+      }
+      return await loadImage(buf);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        await unlink(diskPath).catch(() => {});
+      }
+      return null;
+    }
+  }
+
+  private async persistRemoteDiskCache(
+    diskPath: string,
+    buf: Buffer,
+  ): Promise<void> {
+    const tmpPath = `${diskPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+    try {
+      const dir = this.covers.getRemoteCacheDir();
+      if (!this.remoteCacheDirReady) {
+        await mkdir(dir, { recursive: true });
+        this.remoteCacheDirReady = true;
+      }
+      await writeFile(tmpPath, buf);
+      await rename(tmpPath, diskPath);
+    } catch {
+      await unlink(tmpPath).catch(() => {});
+      // Disk cache persistence is best-effort; never fail image export on I/O errors.
+    }
+  }
+
   /**
-   * Load a remote image by URL.
+   * Load a remote image by URL with L1 LRU + L2 shared disk cache.
    *
    * We intentionally avoid passing the URL directly to `loadImage()` because
    * its internal HTTP client (Rust/napi) bypasses Node.js DNS resolution,
@@ -693,8 +761,9 @@ export class ScoreExportService {
    * (e.g. maimai.wahlap.com), causing ~5 s hangs per request.
    *
    * Instead we use Node.js `fetch` (which honours our dns.lookup monkey-patch
-   * for IPv4-only resolution) to download the image bytes, then decode them
-   * with `loadImage(Buffer)`.
+   * for IPv4-only resolution) to download the image bytes, persist valid bytes
+   * to the shared disk cache under `covers/remote-cache/`, and decode them with
+   * `loadImage(Buffer)`.
    */
   private async loadRemoteImage(
     url: string,
@@ -703,6 +772,33 @@ export class ScoreExportService {
     if (cached !== undefined) {
       return cached;
     }
+
+    const existing = this.remoteImageInFlight.get(url);
+    if (existing) {
+      return existing;
+    }
+
+    const task = this.resolveRemoteImage(url).finally(() => {
+      if (this.remoteImageInFlight.get(url) === task) {
+        this.remoteImageInFlight.delete(url);
+      }
+    });
+    this.remoteImageInFlight.set(url, task);
+    return task;
+  }
+
+  private async resolveRemoteImage(
+    url: string,
+  ): Promise<Awaited<ReturnType<typeof loadImage>> | null> {
+    const diskPath = this.getRemoteDiskCachePath(url);
+    if (diskPath) {
+      const diskImg = await this.tryReadRemoteDiskCache(diskPath);
+      if (diskImg) {
+        this.remoteImageCache.set(url, diskImg);
+        return diskImg;
+      }
+    }
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(
@@ -729,6 +825,9 @@ export class ScoreExportService {
 
       const buf = Buffer.from(await res.arrayBuffer());
       const img = await loadImage(buf);
+      if (diskPath && buf.length > 0) {
+        await this.persistRemoteDiskCache(diskPath, buf);
+      }
       this.remoteImageCache.set(url, img);
       return img;
     } catch {
