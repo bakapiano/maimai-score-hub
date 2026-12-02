@@ -2,7 +2,6 @@ import { scheduleIdleTask } from "./idle";
 
 // Route chunk loaders
 export const loadLoginPage = () => import("../pages/LoginPage");
-export const loadHomePage = () => import("../pages/HomePage");
 export const loadSyncPage = () => import("../pages/SyncPage");
 export const loadScorePage = () => import("../pages/ScorePage");
 export const loadSettingsPage = () => import("../pages/SettingsPage");
@@ -58,7 +57,6 @@ export function prewarmOfflineUsableChunks(offline: boolean): () => void {
       }
       offlineChunksPrewarmed = true;
       const loaders: Array<() => Promise<unknown>> = [
-        loadHomePage,
         loadScorePage,
         loadSettingsPage,
         loadAboutPage,

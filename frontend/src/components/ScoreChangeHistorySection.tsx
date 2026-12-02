@@ -333,7 +333,7 @@ export function ScoreChangeHistorySection({
             </Text>
             <Button
               size="xs"
-              variant="light"
+              variant="outline"
               onClick={() => setReloadKey((v) => v + 1)}
             >
               重试

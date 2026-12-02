@@ -247,7 +247,7 @@ export function CabinetBindingCard({
     setBusy("toggle");
     try {
       const res = await fetch(apiUrl("/me"), {
-        method: "PATCH",
+        method: "PUT",
         headers: {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
@@ -333,7 +333,7 @@ export function CabinetBindingCard({
                 </Badge>
               </Group>
               <Button
-                variant="light"
+                variant="outline"
                 color="red"
                 size="sm"
                 leftSection={<IconLinkOff size={16} />}

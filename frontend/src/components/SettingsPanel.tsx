@@ -1,60 +1,31 @@
 import {
   Box,
   Button,
+  Divider,
   Group,
   SegmentedControl,
   Stack,
-  Text,
   useMantineColorScheme,
 } from "@mantine/core";
 import {
   IconDeviceDesktop,
-  IconDownload,
-  IconDatabase,
   IconMoon,
-  IconPalette,
+  IconSettings,
   IconSun,
-  IconTrash,
 } from "@tabler/icons-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { AccountSettingsSection } from "./SettingsPanelAccountSection";
 import { AppCard } from "./AppCard";
 import { StatsCardSettingsSection } from "./StatsCardSettingsSection";
 import { InstallAppButton } from "./InstallAppButton";
-import { SettingsSectionHeader } from "./SettingsSectionHeader";
+import { SettingRow, SettingsSectionHeader } from "./SettingsSectionHeader";
 import { usePwaInstall } from "../hooks/usePwaInstall";
 import { AndroidAppUpdatePanel } from "../features/android-update/AndroidAppUpdatePanel";
 import { useAndroidAppUpdate } from "../features/android-update/AndroidAppUpdateContext";
 
-function InstallAppSettingsSection() {
-  const { status } = usePwaInstall();
-
-  if (status !== "prompt" && status !== "ios") {
-    return null;
-  }
-
-  return (
-    <AppCard compact>
-      <Stack gap="md">
-        <SettingsSectionHeader
-          icon={<IconDownload size={16} />}
-          title="安装应用"
-        />
-        {status === "prompt" && (
-          <InstallAppButton fullWidth variant="filled" />
-        )}
-        {status === "ios" && (
-          <Text size="sm" c="dimmed">
-            在 Safari 点击底部分享按钮，选择“添加到主屏幕”。
-          </Text>
-        )}
-      </Stack>
-    </AppCard>
-  );
-}
-
-function AppearanceSettingsSection({
+function AppearanceControl({
   colorScheme,
   onChange,
 }: {
@@ -62,77 +33,68 @@ function AppearanceSettingsSection({
   onChange: (value: "light" | "dark" | "auto") => void;
 }) {
   return (
-    <AppCard compact>
-      <Stack gap="md">
-        <SettingsSectionHeader
-          icon={<IconPalette size={16} />}
-          title="外观"
-        />
-      <SegmentedControl
-        fullWidth
-        value={colorScheme}
-        onChange={(value) => onChange(value as "light" | "dark" | "auto")}
-        data={[
-          {
-            value: "light",
-            label: (
-              <Group gap={6} justify="center" wrap="nowrap">
-                <IconSun size={16} />
-                <span style={{ whiteSpace: "nowrap" }}>浅色</span>
-              </Group>
-            ),
-          },
-          {
-            value: "dark",
-            label: (
-              <Group gap={6} justify="center" wrap="nowrap">
-                <IconMoon size={16} />
-                <span style={{ whiteSpace: "nowrap" }}>深色</span>
-              </Group>
-            ),
-          },
-          {
-            value: "auto",
-            label: (
-              <Group gap={6} justify="center" wrap="nowrap">
-                <IconDeviceDesktop size={16} />
-                <span style={{ whiteSpace: "nowrap" }}>跟随系统</span>
-              </Group>
-            ),
-          },
-        ]}
-      />
-      </Stack>
-    </AppCard>
+    <SegmentedControl
+      size="xs"
+      w={{ base: "100%", sm: 248 }}
+      value={colorScheme}
+      onChange={(value) => onChange(value as "light" | "dark" | "auto")}
+      data={[
+        {
+          value: "light",
+          label: (
+            <Group gap={5} justify="center" wrap="nowrap">
+              <IconSun size={14} />
+              <span style={{ whiteSpace: "nowrap" }}>浅色</span>
+            </Group>
+          ),
+        },
+        {
+          value: "dark",
+          label: (
+            <Group gap={5} justify="center" wrap="nowrap">
+              <IconMoon size={14} />
+              <span style={{ whiteSpace: "nowrap" }}>深色</span>
+            </Group>
+          ),
+        },
+        {
+          value: "auto",
+          label: (
+            <Group gap={5} justify="center" wrap="nowrap">
+              <IconDeviceDesktop size={14} />
+              <span style={{ whiteSpace: "nowrap" }}>跟随系统</span>
+            </Group>
+          ),
+        },
+      ]}
+    />
   );
 }
 
-function CacheSettingsSection({
-  clearing,
-  onClearCache,
-}: {
-  clearing: boolean;
-  onClearCache: () => void;
-}) {
+function InstallAppSettingRow() {
+  const { status } = usePwaInstall();
+
+  if (status !== "prompt" && status !== "ios") {
+    return null;
+  }
+
   return (
-    <AppCard compact>
-      <Stack gap="md">
-        <SettingsSectionHeader
-          icon={<IconDatabase size={16} />}
-          title="缓存"
-        />
-        <Button
-          variant="light"
-          color="red"
-          fullWidth
-          leftSection={<IconTrash size={16} />}
-          onClick={onClearCache}
-          loading={clearing}
-        >
-          清除本地缓存
-        </Button>
-      </Stack>
-    </AppCard>
+    <>
+      <Divider />
+      <SettingRow
+        title="安装到桌面 / 主屏幕"
+        description={
+          status === "ios"
+            ? "在 Safari 点击底部分享按钮，选择“添加到主屏幕”"
+            : "以独立应用窗口运行，支持离线查看已缓存成绩"
+        }
+        action={
+          status === "prompt" ? (
+            <InstallAppButton size="xs" variant="outline" hideIcon />
+          ) : null
+        }
+      />
+    </>
   );
 }
 
@@ -161,7 +123,11 @@ function preserveSessionCache() {
   }
 }
 
-export function SettingsContent({ onClose = () => {} }: { onClose?: () => void }) {
+export function SettingsContent({
+  onClose = () => {},
+}: {
+  onClose?: () => void;
+}) {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const [clearing, setClearing] = useState(false);
   const { available: androidAppUpdateAvailable } = useAndroidAppUpdate();
@@ -179,21 +145,69 @@ export function SettingsContent({ onClose = () => {} }: { onClose?: () => void }
 
   return (
     <Box style={{ height: "100%" }}>
-      <Stack gap="xl" mx="auto" w="100%">
-        <StatsCardSettingsSection />
-        <AppearanceSettingsSection
-          colorScheme={colorScheme}
-          onChange={setColorScheme}
-        />
-        {androidAppUpdateAvailable ? (
-          <AndroidAppUpdatePanel />
-        ) : (
-          <InstallAppSettingsSection />
-        )}
-        <CacheSettingsSection
-          clearing={clearing}
-          onClearCache={handleClearCache}
-        />
+      <Stack gap="lg" mx="auto" w="100%">
+        <AppCard compact>
+          <Stack gap="md">
+            <SettingsSectionHeader
+              icon={<IconSettings size={16} />}
+              title="通用与应用"
+            />
+
+            <SettingRow
+              title="外观主题"
+              description="切换浅色、深色或跟随系统外观"
+              action={
+                <AppearanceControl
+                  colorScheme={colorScheme}
+                  onChange={setColorScheme}
+                />
+              }
+            />
+
+            <Divider />
+
+            <StatsCardSettingsSection />
+
+            {!androidAppUpdateAvailable ? <InstallAppSettingRow /> : null}
+
+            <Divider />
+
+            <SettingRow
+              title="本地缓存"
+              description="清除曲库别名与页面缓存，不会退出当前登录状态"
+              action={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={handleClearCache}
+                  loading={clearing}
+                >
+                  清除缓存
+                </Button>
+              }
+            />
+
+            <Divider />
+
+            <SettingRow
+              title="关于网站"
+              description="项目说明、常见问题与更新日志"
+              action={
+                <Button
+                  size="xs"
+                  variant="outline"
+                  component={Link}
+                  to="/app/about"
+                >
+                  查看详情
+                </Button>
+              }
+            />
+          </Stack>
+        </AppCard>
+
+        {androidAppUpdateAvailable ? <AndroidAppUpdatePanel /> : null}
+
         <AccountSettingsSection onClose={onClose} />
       </Stack>
     </Box>

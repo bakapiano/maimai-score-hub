@@ -52,7 +52,7 @@ export class ChunkErrorBoundary extends Component<Props, State> {
           </Text>
           <Button
             size="sm"
-            variant="light"
+            variant="outline"
             onClick={() => window.location.reload()}
           >
             重新加载

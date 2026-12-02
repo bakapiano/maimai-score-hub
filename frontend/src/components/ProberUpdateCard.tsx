@@ -236,7 +236,7 @@ function DivingFishPanel({
               onClick={onExportWithToken}
               loading={exportLoading === "diving-fish"}
               disabled={interactionDisabled}
-              variant="light"
+              variant="outline"
               size="sm"
             >
               更新成绩
@@ -297,7 +297,7 @@ function DivingFishPanel({
                     onClick={onExportWithToken}
                     loading={exportLoading === "diving-fish"}
                     disabled={!importToken || interactionDisabled}
-                    variant="light"
+                    variant="outline"
                     size="sm"
                   >
                     保存并更新
@@ -351,7 +351,7 @@ function DivingFishPanel({
                     onClick={onExportWithLogin}
                     loading={fetchingToken}
                     disabled={loginDisabled}
-                    variant="light"
+                    variant="outline"
                     size="sm"
                   >
                     获取 Token 并更新
@@ -413,7 +413,7 @@ function LxnsPanel({
               onClick={onExport}
               loading={exportLoading === "lxns"}
               disabled={interactionDisabled}
-              variant="light"
+              variant="outline"
               size="sm"
             >
               更新成绩
@@ -457,7 +457,7 @@ function LxnsPanel({
                 onClick={onExport}
                 loading={exportLoading === "lxns"}
                 disabled={!importToken || interactionDisabled}
-                variant="light"
+                variant="outline"
                 size="sm"
               >
                 保存并更新
@@ -537,7 +537,7 @@ export function ProberUpdateCard({
 
     const body = { [EXPORT_PROVIDERS[target].tokenField]: tokenValue };
     const res = await fetchSyncPageJson<unknown>("/api/v1/me", {
-      method: "PATCH",
+      method: "PUT",
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",

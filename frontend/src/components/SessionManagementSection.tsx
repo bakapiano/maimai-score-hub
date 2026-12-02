@@ -14,7 +14,6 @@ import {
   IconDeviceDesktop,
   IconDeviceMobile,
   IconDevices,
-  IconLogout,
 } from "@tabler/icons-react";
 import type { AuthSessionSummary } from "@maimai-score-hub/shared";
 import { useCallback, useEffect, useState } from "react";
@@ -258,7 +257,6 @@ export function SessionManagementSection({
               variant="subtle"
               color="red"
               size="compact-xs"
-              leftSection={<IconLogout size={13} />}
               loading={revokingOthers}
               onClick={() => void handleRevokeOthers()}
             >

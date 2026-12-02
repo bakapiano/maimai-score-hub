@@ -233,7 +233,7 @@ export function ProfileCard({ profile, footer }: Props) {
       </Box>
       {footer ? (
         <>
-          <Divider variant="dashed" my="sm" />
+          <Divider my="md" />
           {footer}
         </>
       ) : null}

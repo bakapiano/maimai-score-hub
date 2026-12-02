@@ -884,7 +884,7 @@ export default function LoginPage() {
                         {assignedBotFriendCode && (
                           <Button
                             size="xs"
-                            variant="light"
+                            variant="outline"
                             onClick={() =>
                               copyWithToast(
                                 assignedBotFriendCode,
@@ -1024,7 +1024,7 @@ export default function LoginPage() {
                             {quickLoginUrl && !polling && (
                               <Tooltip label="复制快速登录链接" withArrow>
                                 <Button
-                                  variant="light"
+                                  variant="outline"
                                   aria-label="复制快速登录链接"
                                   onClick={() =>
                                     copyWithToast(

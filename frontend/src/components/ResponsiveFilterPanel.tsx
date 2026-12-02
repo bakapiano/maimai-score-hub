@@ -31,7 +31,7 @@ export function MobileFilterModalButton({
     <>
       <Button
         hiddenFrom="sm"
-        variant="light"
+        variant="outline"
         size="xs"
         leftSection={icon ?? <IconFilter size={16} />}
         onClick={() => setOpened(true)}

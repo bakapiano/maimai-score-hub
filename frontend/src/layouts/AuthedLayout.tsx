@@ -15,7 +15,6 @@ import {
 } from "@mantine/core";
 import {
   IconBug,
-  IconHome,
   IconInfoCircle,
   IconMusic,
   IconRefresh,
@@ -24,7 +23,7 @@ import {
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMemo } from "react";
 
-import { type MiniProfile } from "../components/MiniProfileCard";
+import { HeaderProfileCard, type MiniProfile } from "../components/MiniProfileCard";
 import { AppHeader } from "../components/AppHeader";
 import { IcpFooter } from "../components/IcpFooter";
 import { PageHeader } from "../components/PageHeader";
@@ -44,14 +43,6 @@ type PageMeta = {
 };
 
 const pages: PageMeta[] = [
-  {
-    label: "网站首页",
-    to: "/app",
-    title: "网站首页",
-    description: "舞萌 DX 成绩同步与查询",
-    icon: <IconHome size={18} />,
-    color: "teal",
-  },
   {
     label: "同步数据",
     to: "/app/sync",
@@ -75,6 +66,14 @@ const pages: PageMeta[] = [
     description: "名片外链、外观、账号与缓存",
     icon: <IconSettings size={18} />,
     color: "gray",
+  },
+  {
+    label: "关于网站",
+    to: "/app/about",
+    title: "关于网站",
+    description: "项目说明、交流群与帮助",
+    icon: <IconInfoCircle size={18} />,
+    color: "blue",
   },
   {
     label: "Debug",
@@ -293,59 +292,71 @@ export default function AuthedLayout() {
           profile={profile}
           onLogout={handleLogout}
           offline={offline}
+          hideDesktopProfile
           profileMenuItems={mobileProfileMenuItems}
         />
       </AppShell.Header>
 
-      <AppShell.Navbar p="md" withBorder>
-        <Stack h="100%">
+      <AppShell.Navbar p={0} withBorder>
+        <Stack h="100%" gap={0}>
           {/* Top: Navigation links */}
-          <Group gap={4}>
-            {pages
-              .filter((page) => !page.hidden)
-              .map((page) => {
-                const isDisabled = offline && page.to === "/app/sync";
-                const showUpdateDot =
-                  updateAvailable && page.to === "/app/settings";
-                return (
-                  <NavLink
-                    key={page.to}
-                    component={Link}
-                    to={page.to}
-                    label={page.label}
-                    aria-label={
-                      showUpdateDot ? `${page.label}，有新版本` : page.label
-                    }
-                    leftSection={
-                      <Indicator
-                        inline
-                        color="red"
-                        size={8}
-                        offset={2}
-                        disabled={!showUpdateDot}
-                      >
-                        <ThemeIcon size={28} radius="md" color={page.color}>
-                          {page.icon}
-                        </ThemeIcon>
-                      </Indicator>
-                    }
-                    active={location.pathname === page.to}
-                    style={isDisabled ? { opacity: 0.5 } : undefined}
-                  />
-                );
-              })}
+          <Box p="md" style={{ flex: 1, overflowY: "auto" }}>
+            <Group gap={4}>
+              {pages
+                .filter((page) => !page.hidden)
+                .map((page) => {
+                  const isDisabled = offline && page.to === "/app/sync";
+                  const showUpdateDot =
+                    updateAvailable && page.to === "/app/settings";
+                  return (
+                    <NavLink
+                      key={page.to}
+                      component={Link}
+                      to={page.to}
+                      label={page.label}
+                      aria-label={
+                        showUpdateDot ? `${page.label}，有新版本` : page.label
+                      }
+                      leftSection={
+                        <Indicator
+                          inline
+                          color="red"
+                          size={8}
+                          offset={2}
+                          disabled={!showUpdateDot}
+                        >
+                          <ThemeIcon size={28} radius="md" color={page.color}>
+                            {page.icon}
+                          </ThemeIcon>
+                        </Indicator>
+                      }
+                      active={location.pathname === page.to}
+                      style={isDisabled ? { opacity: 0.5 } : undefined}
+                    />
+                  );
+                })}
+            </Group>
+          </Box>
 
-            <NavLink
-              component={Link}
-              to="/about"
-              label="关于网站"
-              leftSection={
-                <ThemeIcon size={28} radius="md" color="blue">
-                  <IconInfoCircle size={18} />
-                </ThemeIcon>
-              }
+          <Box
+            h="var(--msh-mobile-header-height)"
+            px="md"
+            style={{
+              flexShrink: 0,
+              display: "flex",
+              alignItems: "center",
+              borderTop:
+                "1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4))",
+            }}
+          >
+            <HeaderProfileCard
+              profile={profile}
+              onLogout={handleLogout}
+              offline={offline}
+              menuPosition="top-start"
+              fullWidth
             />
-          </Group>
+          </Box>
         </Stack>
       </AppShell.Navbar>
 

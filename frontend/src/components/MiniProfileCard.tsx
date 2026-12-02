@@ -20,8 +20,9 @@ type HeaderProps = Props & {
   onLogout?: () => void;
   offline?: boolean;
   menuItems?: ReactNode;
-  menuPosition?: "bottom-end" | "bottom-start";
+  menuPosition?: "bottom-end" | "bottom-start" | "top-start";
   showUsernameOnMobile?: boolean;
+  fullWidth?: boolean;
 };
 
 const AVATAR_PLACEHOLDER_SRC = "/avatar-placeholder.svg";
@@ -41,7 +42,72 @@ function handleAvatarImageError(event: SyntheticEvent<HTMLImageElement>) {
   }
 }
 
-// Compact version for header with dropdown menu
+function copyQuickLoginLink() {
+  const friendCode = localStorage.getItem("lastFriendCode");
+  if (!friendCode) {
+    notifications.show({
+      title: "无法生成链接",
+      message: "未找到好友码信息",
+      color: "red",
+    });
+    return;
+  }
+  const url = `${window.location.origin}/login?friendCode=${friendCode}`;
+  void copyTextToClipboard(url).then((copied) => {
+    notifications.show(
+      copied
+        ? {
+            title: "链接已复制",
+            message: "从此链接进入可自动填写好友码",
+            color: "teal",
+          }
+        : {
+            title: "复制失败",
+            message: "当前浏览器不支持自动复制",
+            color: "red",
+          },
+    );
+  });
+}
+
+function ProfileTriggerContent({
+  profile,
+  fallbackName,
+  showUsernameOnMobile,
+  fullWidth,
+}: {
+  profile: MiniProfile | null;
+  fallbackName: string;
+  showUsernameOnMobile: boolean;
+  fullWidth: boolean;
+}) {
+  return (
+    <Group gap="xs" wrap="nowrap">
+      <Avatar
+        src={getAvatarSrc(profile)}
+        alt={profile?.username ?? "avatar"}
+        size={36}
+        radius="0"
+        imageProps={{
+          referrerPolicy: "no-referrer",
+          onError: handleAvatarImageError,
+          style: { transformOrigin: "center" },
+        }}
+      />
+      <Text
+        size="sm"
+        fw={500}
+        lineClamp={1}
+        style={{ maxWidth: fullWidth ? undefined : 120, minWidth: 0 }}
+        visibleFrom={showUsernameOnMobile ? undefined : "sm"}
+      >
+        {profile?.username ?? fallbackName}
+      </Text>
+    </Group>
+  );
+}
+
+// Compact version for header / sidebar with dropdown menu
 export function HeaderProfileCard({
   profile,
   onLogout,
@@ -49,37 +115,33 @@ export function HeaderProfileCard({
   menuItems,
   menuPosition = "bottom-end",
   showUsernameOnMobile = false,
+  fullWidth = false,
 }: HeaderProps) {
   const navigate = useNavigate();
+  const triggerStyle = fullWidth
+    ? {
+        display: "flex",
+        alignItems: "center",
+        width: "100%",
+        padding: "0 12px",
+        borderRadius: 8,
+      }
+    : {
+        display: "flex",
+        alignItems: "center",
+      };
 
-  // In offline mode, show menu with login option
   if (offline) {
     return (
       <Menu shadow="md" width={190} position={menuPosition}>
         <Menu.Target>
-          <UnstyledButton>
-            <Group gap="xs" wrap="nowrap">
-              <Avatar
-                src={getAvatarSrc(profile)}
-                alt={profile?.username ?? "avatar"}
-                size={36}
-                radius="0"
-                imageProps={{
-                  referrerPolicy: "no-referrer",
-                  onError: handleAvatarImageError,
-                  style: { transformOrigin: "center" },
-                }}
-              />
-              <Text
-                size="sm"
-                fw={500}
-                lineClamp={1}
-                style={{ maxWidth: 120 }}
-                visibleFrom={showUsernameOnMobile ? undefined : "sm"}
-              >
-                {profile?.username ?? "离线模式"}
-              </Text>
-            </Group>
+          <UnstyledButton style={triggerStyle}>
+            <ProfileTriggerContent
+              profile={profile}
+              fallbackName="离线模式"
+              showUsernameOnMobile={showUsernameOnMobile}
+              fullWidth={fullWidth}
+            />
           </UnstyledButton>
         </Menu.Target>
 
@@ -100,36 +162,16 @@ export function HeaderProfileCard({
     );
   }
 
-  // No profile yet (e.g. brand-new user that hasn't run a sync) — still
-  // render the menu so the user has a way to log out / get to settings.
-  // The label falls back to "我的账号"; avatar falls back to the same
-  // placeholder ProfileCard uses.
   return (
     <Menu shadow="md" width={190} position={menuPosition}>
       <Menu.Target>
-        <UnstyledButton>
-          <Group gap="xs" wrap="nowrap">
-            <Avatar
-              src={getAvatarSrc(profile)}
-              alt={profile?.username ?? "avatar"}
-              size={36}
-              radius="0"
-              imageProps={{
-                referrerPolicy: "no-referrer",
-                onError: handleAvatarImageError,
-                style: { transformOrigin: "center" },
-              }}
-            />
-            <Text
-              size="sm"
-              fw={500}
-              lineClamp={1}
-              style={{ maxWidth: 120 }}
-              visibleFrom={showUsernameOnMobile ? undefined : "sm"}
-            >
-              {profile?.username ?? "我的账号"}
-            </Text>
-          </Group>
+        <UnstyledButton style={triggerStyle}>
+          <ProfileTriggerContent
+            profile={profile}
+            fallbackName="我的账号"
+            showUsernameOnMobile={showUsernameOnMobile}
+            fullWidth={fullWidth}
+          />
         </UnstyledButton>
       </Menu.Target>
 
@@ -139,33 +181,7 @@ export function HeaderProfileCard({
         {!menuItems && (
           <Menu.Item
             leftSection={<IconCopy size={16} />}
-            onClick={() => {
-              const friendCode = localStorage.getItem("lastFriendCode");
-              if (friendCode) {
-                const url = `${window.location.origin}/login?friendCode=${friendCode}`;
-                void copyTextToClipboard(url).then((copied) => {
-                  notifications.show(
-                    copied
-                      ? {
-                          title: "链接已复制",
-                          message: "从此链接进入可自动填写好友码",
-                          color: "teal",
-                        }
-                      : {
-                          title: "复制失败",
-                          message: "当前浏览器不支持自动复制",
-                          color: "red",
-                        },
-                  );
-                });
-              } else {
-                notifications.show({
-                  title: "无法生成链接",
-                  message: "未找到好友码信息",
-                  color: "red",
-                });
-              }
-            }}
+            onClick={copyQuickLoginLink}
           >
             快速登录链接
           </Menu.Item>

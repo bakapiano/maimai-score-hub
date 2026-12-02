@@ -26,6 +26,7 @@ import {
 } from "../../api/scoreOcr";
 import { useAuth } from "../../providers/AuthContext";
 import type { MusicRow } from "../../types/music";
+import { SyncStatusSummary } from "../../components/SyncStatusSummary";
 import { ScoreOcrResultEditor } from "./ScoreOcrResultEditor";
 import {
   buildManualScoreUpdates,
@@ -315,25 +316,33 @@ export function ScoreOcrImport({
 
   return (
     <>
-      <FileButton
-        onChange={(selected) => void beginRecognition(selected)}
-        accept={ACCEPTED_IMAGES}
-        multiple
-        resetRef={imageResetRef}
-      >
-        {(props) => (
-          <Button
-            {...props}
-            variant="light"
-            leftSection={<IconPhoto size={16} />}
-            disabled={unavailable}
-            w={{ base: "100%", xs: "auto" }}
-            styles={{ root: { flexShrink: 0 } }}
+      <SyncStatusSummary
+        color={recognizing ? "blue" : "gray"}
+        label={recognizing ? "识别中" : "等待上传"}
+        text={recognizing ? `正在识别 ${files.length} 张结算截图` : null}
+        state={recognizing ? "loading" : "idle"}
+        idleIcon={<IconPhoto size={22} />}
+        action={
+          <FileButton
+            onChange={(selected) => void beginRecognition(selected)}
+            accept={ACCEPTED_IMAGES}
+            multiple
+            resetRef={imageResetRef}
           >
-            选择成绩图
-          </Button>
-        )}
-      </FileButton>
+            {(props) => (
+              <Button
+                {...props}
+                variant="outline"
+                disabled={unavailable}
+                w={{ base: "100%", xs: "auto" }}
+                styles={{ root: { flexShrink: 0 } }}
+              >
+                选择成绩图
+              </Button>
+            )}
+          </FileButton>
+        }
+      />
 
       <Modal.Root
         opened={opened}

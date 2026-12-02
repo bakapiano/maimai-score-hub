@@ -10,6 +10,7 @@ export function SyncStatusSummary({
   text,
   badge,
   state,
+  idleIcon,
   action,
 }: {
   color: string;
@@ -17,6 +18,7 @@ export function SyncStatusSummary({
   text?: string | null;
   badge?: string | null;
   state: SyncStatusVisualState;
+  idleIcon?: ReactNode;
   action?: ReactNode;
 }) {
   return (
@@ -47,7 +49,7 @@ export function SyncStatusSummary({
           ) : state === "completed" ? (
             <IconCheck size={22} />
           ) : (
-            <IconRefresh size={22} />
+            idleIcon ?? <IconRefresh size={22} />
           )}
         </Box>
         <Stack gap={1} style={{ minWidth: 0 }}>

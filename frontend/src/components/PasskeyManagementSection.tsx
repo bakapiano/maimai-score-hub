@@ -16,7 +16,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconKey, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconKey, IconPencil, IconTrash } from "@tabler/icons-react";
 import {
   browserSupportsWebAuthn,
   startRegistration,
@@ -621,8 +621,7 @@ export function PasskeyManagementSection({
         </Group>
         <Button
           size="xs"
-          variant="light"
-          leftSection={<IconPlus size={14} />}
+          variant="outline"
           disabled={!hasPassword || !supported || passkeys.length >= 10}
           onClick={() => {
             void getSuggestedPasskeyName(passkeys).then((name) => {

@@ -22,6 +22,7 @@ type ScoreHistoryHeatmapProps = {
   loadingMore?: boolean;
   embedded?: boolean;
   readOnly?: boolean;
+  hideFooter?: boolean;
   onSelectDay?: (day: string) => void;
   onLoadMore?: () => Promise<ScoreHistoryDayOption[] | null>;
   onNavigate?: () => void;
@@ -166,24 +167,32 @@ function buildMonthLabels(visibleWeeks: WeekColumn[]) {
   return labels;
 }
 
-function computeLayout(hostWidth: number, totalWeeks: number) {
+function computeLayout(
+  hostWidth: number,
+  totalWeeks: number,
+  embedded: boolean,
+) {
+  const gap = embedded ? 2 : CELL_GAP;
+  const maxCell = embedded ? (hostWidth < 400 ? 8 : 10) : 13;
+  const minCell = embedded ? 7 : 9;
+  const pitch = embedded ? maxCell + gap : TARGET_PITCH;
   const usableWidth = Math.max(hostWidth - 2, 180);
   const fitWeeks = Math.max(
     MIN_WEEKS,
-    Math.min(MAX_WEEKS, Math.floor((usableWidth + CELL_GAP) / TARGET_PITCH)),
+    Math.min(MAX_WEEKS, Math.floor((usableWidth + gap) / pitch)),
   );
   const visibleCount = Math.min(totalWeeks, fitWeeks);
   const cellSize = Math.max(
-    9,
+    minCell,
     Math.min(
-      13,
+      maxCell,
       Math.floor(
-        (usableWidth - (Math.max(visibleCount, 1) - 1) * CELL_GAP) /
+        (usableWidth - (Math.max(visibleCount, 1) - 1) * gap) /
           Math.max(visibleCount, 1),
       ),
     ),
   );
-  return { visibleCount, cellSize };
+  return { visibleCount, cellSize, gap };
 }
 
 function renderGridCell(
@@ -334,6 +343,7 @@ export function ScoreHistoryHeatmap({
   loadingMore = false,
   embedded = false,
   readOnly = false,
+  hideFooter = false,
   onSelectDay,
   onLoadMore,
   onNavigate,
@@ -372,7 +382,11 @@ export function ScoreHistoryHeatmap({
   );
 
   const totalWeeks = data.weeks.length;
-  const { visibleCount, cellSize } = computeLayout(hostWidth, totalWeeks);
+  const { visibleCount, cellSize, gap } = computeLayout(
+    hostWidth,
+    totalWeeks,
+    embedded,
+  );
 
   const defaultEndWeek = useMemo(() => {
     const maxEnd = Math.max(0, totalWeeks - 1);
@@ -464,7 +478,12 @@ export function ScoreHistoryHeatmap({
     >
       <div
         className={classes.body}
-        style={{ "--hm-cell": `${cellSize}px` } as CSSProperties}
+        style={
+          {
+            "--hm-cell": `${cellSize}px`,
+            "--hm-gap": `${gap}px`,
+          } as CSSProperties
+        }
       >
         <div className={classes.weekdayAxis} aria-hidden="true">
           <span />
@@ -496,16 +515,18 @@ export function ScoreHistoryHeatmap({
         </div>
       </div>
 
-      <HeatmapFooter
-        activeDays={data.activeDays}
-        totalChanges={data.totalChanges}
-        showPager={showPager}
-        canPageEarlier={canPageEarlier}
-        canPageNewer={canPageNewer}
-        loadingMore={loadingMore}
-        onPageEarlier={() => void handlePageEarlier()}
-        onPageNewer={handlePageNewer}
-      />
+      {!hideFooter ? (
+        <HeatmapFooter
+          activeDays={data.activeDays}
+          totalChanges={data.totalChanges}
+          showPager={showPager}
+          canPageEarlier={canPageEarlier}
+          canPageNewer={canPageNewer}
+          loadingMore={loadingMore}
+          onPageEarlier={() => void handlePageEarlier()}
+          onPageNewer={handlePageNewer}
+        />
+      ) : null}
     </div>
   );
 }

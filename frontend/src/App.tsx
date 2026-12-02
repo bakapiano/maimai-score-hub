@@ -17,7 +17,6 @@ import { PwaInstallProvider } from "./providers/PwaInstallProvider";
 import { appTheme } from "./theme";
 import {
   loadAboutPage,
-  loadHomePage,
   loadLoginPage,
   loadScorePage,
   loadSettingsPage,
@@ -26,7 +25,6 @@ import {
 } from "./utils/prefetchChunks";
 
 const LoginPage = lazy(loadLoginPage);
-const HomePage = lazy(loadHomePage);
 const SyncPage = lazy(loadSyncPage);
 const ScorePage = lazy(loadScorePage);
 const SettingsPage = lazy(loadSettingsPage);
@@ -61,13 +59,30 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function LoginRoute() {
   const { token } = useAuth();
-  return token ? <Navigate to="/app" replace /> : <LoginPage />;
+  return token ? <Navigate to="/app/sync" replace /> : <LoginPage />;
 }
 
-/** Redirect to /app if logged in, otherwise to /login */
+/** Redirect /app index directly to the primary workspace */
+function AppIndexRedirect() {
+  const { offline } = useAuth();
+  return <Navigate to={offline ? "/app/scores" : "/app/sync"} replace />;
+}
+
+/** Redirect logged-in / offline users from /about into AuthedLayout (/app/about) */
+function PublicAboutRoute() {
+  const { token, offline } = useAuth();
+  return token || offline ? (
+    <Navigate to="/app/about" replace />
+  ) : (
+    <AboutPage standalone />
+  );
+}
+
+/** Redirect to workspace if logged in/offline, otherwise to /login */
 function DefaultRedirect() {
   const { token, offline } = useAuth();
-  return <Navigate to={token || offline ? "/app" : "/login"} replace />;
+  const target = offline ? "/app/scores" : token ? "/app/sync" : "/login";
+  return <Navigate to={target} replace />;
 }
 
 function AppRoutes() {
@@ -87,12 +102,13 @@ function AppRoutes() {
               </RequireAuth>
             }
           >
-            <Route path="/app" element={<HomePage />} />
+            <Route path="/app" element={<AppIndexRedirect />} />
             <Route path="/app/sync" element={<SyncPage />} />
             <Route path="/app/scores" element={<ScorePage />} />
             <Route path="/app/settings" element={<SettingsPage />} />
+            <Route path="/app/about" element={<AboutPage />} />
           </Route>
-          <Route path="/about" element={<AboutPage />} />
+          <Route path="/about" element={<PublicAboutRoute />} />
           <Route path="*" element={<DefaultRedirect />} />
         </Routes>
       </Suspense>

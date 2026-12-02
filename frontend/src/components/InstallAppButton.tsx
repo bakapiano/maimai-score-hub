@@ -9,17 +9,21 @@ type InstallAppButtonProps = {
   fullWidth?: boolean;
   size?: ButtonProps["size"];
   variant?: ButtonProps["variant"];
+  hideIcon?: boolean;
 };
 
 export function InstallAppButton({
   fullWidth,
   size = "sm",
-  variant = "light",
+  variant = "outline",
+  hideIcon = false,
 }: InstallAppButtonProps) {
   const { status, install } = usePwaInstall();
   const [installing, setInstalling] = useState(false);
 
-  if (status === "installed" || status === "unavailable") {return null;}
+  if (status === "installed" || status === "unavailable") {
+    return null;
+  }
 
   const handleInstall = async () => {
     if (status === "ios") {
@@ -55,7 +59,7 @@ export function InstallAppButton({
       variant={variant}
       size={size}
       fullWidth={fullWidth}
-      leftSection={<IconDownload size={16} />}
+      leftSection={hideIcon ? undefined : <IconDownload size={16} />}
       loading={installing}
       onClick={handleInstall}
     >

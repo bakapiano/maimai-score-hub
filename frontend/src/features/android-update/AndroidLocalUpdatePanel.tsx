@@ -151,7 +151,7 @@ export function AndroidLocalUpdatePanel({
         action={
           <Button
             disabled={running}
-            variant="light"
+            variant="outline"
             leftSection={running ? undefined : <IconRefresh size={16} />}
             onClick={startUpdate}
             w={{ base: "100%", xs: "auto" }}

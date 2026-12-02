@@ -10,10 +10,12 @@
 }
 
 .embedded {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   width: 100%;
+  min-height: 108px;
   padding: 4px 6px;
-  margin: -4px -6px;
   border-radius: var(--mantine-radius-sm);
   cursor: pointer;
   transition: background-color 140ms ease;
@@ -39,8 +41,8 @@
 
 .weekdayAxis {
   display: grid;
-  grid-template-rows: 16px repeat(7, var(--hm-cell, 11px));
-  row-gap: 3px;
+  grid-template-rows: 14px repeat(7, var(--hm-cell, 11px));
+  row-gap: var(--hm-gap, 3px);
   flex: 0 0 auto;
   width: 12px;
   padding-top: 2px;
@@ -65,15 +67,15 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: var(--hm-cell, 11px);
-  column-gap: 3px;
-  height: 16px;
-  margin-bottom: 3px;
+  column-gap: var(--hm-gap, 3px);
+  height: 14px;
+  margin-bottom: var(--hm-gap, 3px);
   width: max-content;
 }
 
 .monthLabel {
   font-size: 10px;
-  line-height: 14px;
+  line-height: 13px;
   color: var(--mantine-color-dimmed);
   white-space: nowrap;
   user-select: none;
@@ -85,7 +87,7 @@
   grid-template-rows: repeat(7, var(--hm-cell, 11px));
   grid-auto-flow: column;
   grid-auto-columns: var(--hm-cell, 11px);
-  gap: 3px;
+  gap: var(--hm-gap, 3px);
   width: max-content;
 }
 
@@ -185,6 +187,11 @@
 @media (max-width: 520px) {
   .card {
     padding: 8px 10px;
+  }
+
+  .embedded {
+    min-height: 82px;
+    padding: 4px 8px;
   }
 
   .legend {

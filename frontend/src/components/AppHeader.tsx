@@ -19,6 +19,7 @@ type AppHeaderProps = {
   profile?: MiniProfile | null;
   onLogout?: () => void;
   showProfile?: boolean;
+  hideDesktopProfile?: boolean;
   rightSection?: ReactNode;
   profileMenuItems?: ReactNode;
   offline?: boolean;
@@ -28,13 +29,14 @@ export function AppHeader({
   profile,
   onLogout,
   showProfile = true,
+  hideDesktopProfile = false,
   rightSection,
   profileMenuItems,
   offline,
 }: AppHeaderProps) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const isAboutPage = pathname === "/about";
+  const isAboutPage = pathname === "/about" || pathname === "/app/about";
   const colorScheme = useComputedColorScheme("light");
   const headerAnchorRef = useRef<HTMLDivElement>(null);
 
@@ -103,11 +105,13 @@ export function AppHeader({
         <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
           {rightSection ??
             (showProfile ? (
-              <HeaderProfileCard
-                profile={profile ?? null}
-                onLogout={onLogout}
-                offline={offline}
-              />
+              hideDesktopProfile ? null : (
+                <HeaderProfileCard
+                  profile={profile ?? null}
+                  onLogout={onLogout}
+                  offline={offline}
+                />
+              )
             ) : (
               helpButton
             ))}
@@ -118,12 +122,20 @@ export function AppHeader({
         h="100%"
         px="md"
         gap="xs"
+        align="center"
         justify="space-between"
         wrap="nowrap"
         hiddenFrom="sm"
         style={{ overflow: "hidden" }}
       >
-        <Box style={{ minWidth: 0, overflow: "hidden" }}>
+        <Box
+          style={{
+            minWidth: 0,
+            overflow: "hidden",
+            display: "flex",
+            alignItems: "center",
+          }}
+        >
           {rightSection ??
             (showProfile ? (
               <HeaderProfileCard

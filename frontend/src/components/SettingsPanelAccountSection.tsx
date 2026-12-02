@@ -1,19 +1,17 @@
 import {
   Button,
+  Collapse,
   Divider,
   Group,
   PasswordInput,
   SimpleGrid,
   Stack,
-  Text,
   TextInput,
+  UnstyledButton,
 } from "@mantine/core";
 import {
   IconAlertTriangle,
-  IconCopy,
-  IconLogin,
-  IconLogout,
-  IconTrash,
+  IconChevronDown,
   IconUserCog,
 } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
@@ -22,7 +20,7 @@ import { notifications } from "@mantine/notifications";
 import { AppCard } from "./AppCard";
 import { apiUrl } from "../api/baseUrl";
 import { copyTextToClipboard } from "../utils/clipboard";
-import { SettingsSectionHeader } from "./SettingsSectionHeader";
+import { SettingRow, SettingsSectionHeader } from "./SettingsSectionHeader";
 import { useAuth } from "../providers/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { usersApi } from "../api/appClient";
@@ -168,23 +166,23 @@ function OfflineAccountActions({
   onLogin: () => void;
 }) {
   return (
-    <>
-      <Text size="xs" c="dimmed">
-        当前处于离线模式
-      </Text>
-      <Button
-        variant="light"
-        color="blue"
-        fullWidth
-        leftSection={<IconLogin size={16} />}
-        onClick={() => {
-          onLogin();
-          onClose();
-        }}
-      >
-        前往登录
-      </Button>
-    </>
+    <SettingRow
+      title="当前处于离线模式"
+      description="登录后可同步最新成绩并管理账号安全"
+      action={
+        <Button
+          size="xs"
+          variant="outline"
+          color="blue"
+          onClick={() => {
+            onLogin();
+            onClose();
+          }}
+        >
+          前往登录
+        </Button>
+      }
+    />
   );
 }
 
@@ -210,7 +208,7 @@ function PasswordSettingsForm({
   onSavePassword: () => void;
 }) {
   return (
-    <Stack gap="xs">
+    <SimpleGrid cols={{ base: 1, sm: accountHasPassword ? 3 : 2 }} spacing="xs">
       <TextInput
         label="自定义用户名"
         placeholder="可选，用于密码登录"
@@ -228,7 +226,9 @@ function PasswordSettingsForm({
           label="当前密码"
           autoComplete="current-password"
           value={currentPassword}
-          onChange={(event) => onCurrentPasswordChange(event.currentTarget.value)}
+          onChange={(event) =>
+            onCurrentPasswordChange(event.currentTarget.value)
+          }
           onKeyDown={(event) => {
             if (event.key === "Enter" && !savingPassword) {
               onSavePassword();
@@ -249,41 +249,75 @@ function PasswordSettingsForm({
         }}
         placeholder={accountHasPassword ? "不修改密码可留空" : "至少 8 位"}
       />
-      <Button
-        variant="light"
-        color="teal"
-        fullWidth
-        loading={savingPassword}
-        onClick={onSavePassword}
-      >
-        保存登录设置
-      </Button>
-    </Stack>
+    </SimpleGrid>
   );
 }
 
-function DeleteAccountBox({
+function DangerZoneCard({
   deletingAccount,
   onDeleteAccount,
 }: {
   deletingAccount: boolean;
   onDeleteAccount: () => void;
 }) {
+  const [opened, setOpened] = useState(false);
+
   return (
-    <Button
-      variant="filled"
-      color="red"
-      fullWidth
-      leftSection={<IconTrash size={16} />}
-      loading={deletingAccount}
-      onClick={onDeleteAccount}
+    <AppCard
+      compact
+      style={{
+        borderColor:
+          "light-dark(var(--mantine-color-red-2), rgba(250, 82, 82, 0.35))",
+      }}
     >
-      删除我的账号
-    </Button>
+      <UnstyledButton
+        w="100%"
+        aria-expanded={opened}
+        onClick={() => setOpened((value) => !value)}
+      >
+        <Group justify="space-between" align="center">
+          <SettingsSectionHeader
+            icon={<IconAlertTriangle size={16} />}
+            title="危险操作"
+            color="red"
+          />
+          <IconChevronDown
+            size={16}
+            style={{
+              color: "var(--mantine-color-red-6)",
+              transform: opened ? "rotate(180deg)" : "rotate(0deg)",
+              transition: "transform 160ms ease",
+            }}
+          />
+        </Group>
+      </UnstyledButton>
+      <Collapse in={opened}>
+        <Stack gap="md" pt="md">
+          <Divider />
+          <SettingRow
+            title="删除我的账号"
+            description="永久删除账号、全部成绩同步记录与变化历史，操作不可撤销"
+            action={
+              <Button
+                size="xs"
+                variant="outline"
+                color="red"
+                loading={deletingAccount}
+                onClick={onDeleteAccount}
+              >
+                删除账号
+              </Button>
+            }
+          />
+        </Stack>
+      </Collapse>
+    </AppCard>
   );
 }
 
-export function AccountSettingsSection({ onClose }: AccountSettingsSectionProps) {
+export function AccountSettingsSection({
+  onClose,
+}: AccountSettingsSectionProps) {
   const { token, clearToken, offline, setOffline, profile, refreshProfile } =
     useAuth();
   const navigate = useNavigate();
@@ -490,15 +524,26 @@ export function AccountSettingsSection({ onClose }: AccountSettingsSectionProps)
     <>
       <AppCard compact>
         <Stack gap="md">
-          <SettingsSectionHeader
-            icon={<IconUserCog size={16} />}
-            title="账号"
-          />
-          <Stack gap="xs">
+          <Group justify="space-between" align="center" gap="xs">
+            <SettingsSectionHeader
+              icon={<IconUserCog size={16} />}
+              title="账号与安全"
+            />
+            {!offline && (
+              <Button
+                size="xs"
+                variant="outline"
+                loading={savingPassword}
+                onClick={handleSavePassword}
+              >
+                保存登录设置
+              </Button>
+            )}
+          </Group>
           {offline ? (
             <OfflineAccountActions onClose={onClose} onLogin={goToLogin} />
           ) : (
-            <>
+            <Stack gap="md">
               <PasswordSettingsForm
                 accountHasPassword={accountHasPassword}
                 accountUsername={accountUsername}
@@ -518,53 +563,44 @@ export function AccountSettingsSection({ onClose }: AccountSettingsSectionProps)
                 token={token!}
                 refreshSignal={sessionRefreshSignal}
               />
-              <Divider my="xs" />
-              <Stack gap="xs">
-                <Group gap="xs">
-                  <IconLogin size={17} />
-                  <Text fw={600} size="sm">
-                    登录与会话
-                  </Text>
-                </Group>
-                <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
+              <Divider />
+              <SettingRow
+                title="快速登录链接"
+                description="复制带好友码的登录直达链接，换设备时免手动输入"
+                action={
                   <Button
-                    variant="light"
-                    color="blue"
-                    fullWidth
-                    leftSection={<IconCopy size={16} />}
+                    size="xs"
+                    variant="outline"
                     onClick={copyQuickLoginLink}
                   >
-                    快速登录链接
+                    复制链接
                   </Button>
+                }
+              />
+              <Divider />
+              <SettingRow
+                title="退出当前账号"
+                description="退出后需重新登录以同步最新成绩"
+                action={
                   <Button
-                    variant="light"
+                    size="xs"
+                    variant="outline"
                     color="red"
-                    fullWidth
-                    leftSection={<IconLogout size={16} />}
                     onClick={handleLogout}
                   >
                     退出登录
                   </Button>
-                </SimpleGrid>
-              </Stack>
-            </>
+                }
+              />
+            </Stack>
           )}
-          </Stack>
         </Stack>
       </AppCard>
       {token && !offline && (
-        <AppCard compact>
-          <Stack gap="md">
-            <SettingsSectionHeader
-              icon={<IconAlertTriangle size={16} />}
-              title="危险操作"
-            />
-            <DeleteAccountBox
-              deletingAccount={deletingAccount}
-              onDeleteAccount={handleDeleteAccount}
-            />
-          </Stack>
-        </AppCard>
+        <DangerZoneCard
+          deletingAccount={deletingAccount}
+          onDeleteAccount={handleDeleteAccount}
+        />
       )}
     </>
   );

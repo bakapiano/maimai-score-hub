@@ -499,7 +499,7 @@ function CardPreview({
             <Text size="sm" c="red">
               {error}
             </Text>
-            <Button size="xs" variant="light" onClick={onRetry}>
+            <Button size="xs" variant="outline" onClick={onRetry}>
               重试预览
             </Button>
           </Stack>

@@ -27,47 +27,17 @@ import {
   IconLogin,
   IconUsers,
 } from "@tabler/icons-react";
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AppCard } from "../components/AppCard";
 import { AppHeader } from "../components/AppHeader";
 import { IcpFooter } from "../components/IcpFooter";
-import type { MiniProfile } from "../components/MiniProfileCard";
 import { SettingsSectionHeader } from "../components/SettingsSectionHeader";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useAuth } from "../providers/AuthContext";
 import { copyTextToClipboard } from "../utils/clipboard";
-import { getCachedProfile } from "../utils/offlineCache";
 import classes from "./AboutPage.module.css";
 import { cdnUrl } from "../api/cdnUrl";
-
-function resolveHeaderProfile(
-  authProfile: ReturnType<typeof useAuth>["profile"],
-  offline: boolean,
-): MiniProfile | null {
-  const cached = getCachedProfile();
-  const cachedMini = cached
-    ? { avatarUrl: cached.avatarUrl, username: cached.username }
-    : null;
-
-  if (offline) {
-    return cachedMini;
-  }
-  if (authProfile?.profile) {
-    return {
-      avatarUrl: authProfile.profile.avatarUrl,
-      username: authProfile.profile.username,
-    };
-  }
-  if (authProfile) {
-    return {
-      avatarUrl: cachedMini?.avatarUrl ?? null,
-      username: authProfile.username ?? cachedMini?.username ?? null,
-    };
-  }
-  return cachedMini;
-}
 
 function copyQqNumber(label: string, number: string) {
   void copyTextToClipboard(number).then((copied) => {
@@ -201,9 +171,8 @@ function BrandOverviewCard() {
             variant="default"
             size="xs"
             leftSection={<IconBrandGithub size={15} />}
-            rightSection={<IconExternalLink size={13} />}
           >
-            GitHub 仓库
+            GitHub
           </Button>
         </Group>
 
@@ -306,30 +275,48 @@ function CommunityGroupTile({
   );
 }
 
-export default function AboutPage() {
+function AboutContent() {
+  return (
+    <Stack gap="lg">
+      <BrandOverviewCard />
+
+      <AppCard>
+        <Stack gap="md">
+          <SettingsSectionHeader
+            icon={<IconUsers size={16} />}
+            title="交流群"
+          />
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+            <CommunityGroupTile
+              title="用户交流群"
+              groupNumber="1098992498"
+              color="cyan"
+              qrSrc="/community/user-group-qr.jpg"
+            />
+            <CommunityGroupTile
+              title="开发交流群"
+              groupNumber="850526534"
+              color="orange"
+              qrSrc="/community/developer-group-qr.jpg"
+            />
+          </SimpleGrid>
+        </Stack>
+      </AppCard>
+    </Stack>
+  );
+}
+
+export default function AboutPage({
+  standalone = false,
+}: {
+  standalone?: boolean;
+}) {
   useDocumentTitle("关于网站");
   const navigate = useNavigate();
-  const {
-    token,
-    clearToken,
-    offline,
-    setOffline,
-    profile: authProfile,
-  } = useAuth();
-  const isAuthed = Boolean(token) || offline;
 
-  const profile = useMemo(
-    () => (isAuthed ? resolveHeaderProfile(authProfile, offline) : null),
-    [isAuthed, authProfile, offline],
-  );
-
-  const handleLogout = () => {
-    if (offline) {
-      setOffline(false);
-    }
-    clearToken();
-    navigate("/login", { replace: true });
-  };
+  if (!standalone) {
+    return <AboutContent />;
+  }
 
   return (
     <AppShell
@@ -338,21 +325,16 @@ export default function AboutPage() {
     >
       <AppShell.Header className="msh-safe-header">
         <AppHeader
-          profile={profile}
-          onLogout={handleLogout}
-          offline={offline}
-          showProfile={isAuthed}
+          showProfile={false}
           rightSection={
-            isAuthed ? undefined : (
-              <Button
-                size="sm"
-                variant="light"
-                leftSection={<IconLogin size={16} />}
-                onClick={() => navigate("/login")}
-              >
-                登录
-              </Button>
-            )
+            <Button
+              size="sm"
+              variant="outline"
+              leftSection={<IconLogin size={16} />}
+              onClick={() => navigate("/login")}
+            >
+              登录
+            </Button>
           }
         />
       </AppShell.Header>
@@ -377,7 +359,7 @@ export default function AboutPage() {
                   if (window.history.length > 1) {
                     navigate(-1);
                   } else {
-                    navigate(isAuthed ? "/app" : "/login", { replace: true });
+                    navigate("/login", { replace: true });
                   }
                 }}
                 w="fit-content"
@@ -385,30 +367,7 @@ export default function AboutPage() {
                 返回
               </Button>
 
-              <BrandOverviewCard />
-
-              <AppCard>
-                <Stack gap="md">
-                  <SettingsSectionHeader
-                    icon={<IconUsers size={16} />}
-                    title="交流群"
-                  />
-                  <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
-                    <CommunityGroupTile
-                      title="用户交流群"
-                      groupNumber="1098992498"
-                      color="cyan"
-                      qrSrc="/community/user-group-qr.jpg"
-                    />
-                    <CommunityGroupTile
-                      title="开发交流群"
-                      groupNumber="850526534"
-                      color="orange"
-                      qrSrc="/community/developer-group-qr.jpg"
-                    />
-                  </SimpleGrid>
-                </Stack>
-              </AppCard>
+              <AboutContent />
             </Stack>
           </Container>
         </Box>

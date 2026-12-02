@@ -11,6 +11,7 @@ import {
   Stack,
   Switch,
   Text,
+  Tooltip,
 } from "@mantine/core";
 import {
   IconChartBar,
@@ -184,17 +185,16 @@ function exportStatusColor(status: string) {
         : "red";
 }
 
-function exportStatusSymbol(status: string) {
-  if (status === "success") {
-    return "✓";
-  }
-  if (status === "skipped") {
-    return "—";
-  }
-  if (status === "pending" || status === "processing") {
-    return "…";
-  }
-  return "✗";
+function exportStatusLabel(status: string, message?: string) {
+  const base =
+    status === "success"
+      ? "自动导出成功"
+      : status === "skipped"
+        ? "已跳过自动导出"
+        : status === "pending" || status === "processing"
+          ? "正在自动导出"
+          : "自动导出失败";
+  return message ? `${base}：${message}` : base;
 }
 
 function normalizeLastSync(
@@ -474,6 +474,35 @@ function getSyncPageViewState(input: {
   };
 }
 
+function AutoExportBadgeItem({
+  name,
+  item,
+}: {
+  name: string;
+  item: { status: string; message?: string };
+}) {
+  const isRunning = item.status === "pending" || item.status === "processing";
+  const color = exportStatusColor(item.status);
+  return (
+    <Tooltip
+      label={exportStatusLabel(item.status, item.message)}
+      openDelay={200}
+      withArrow
+    >
+      <Badge
+        variant={isRunning ? "light" : "dot"}
+        radius="md"
+        size="sm"
+        color={color}
+        leftSection={isRunning ? <Loader size={10} color={color} /> : undefined}
+        style={{ flexShrink: 0, textTransform: "none" }}
+      >
+        {name}
+      </Badge>
+    </Tooltip>
+  );
+}
+
 function AutoExportBadges({
   result,
 }: {
@@ -488,30 +517,12 @@ function AutoExportBadges({
   }
 
   return (
-    <Group gap={4} wrap="nowrap">
+    <Group gap={6} wrap="nowrap">
       {result.divingFish && (
-        <Badge
-          variant="light"
-          radius="md"
-          size="sm"
-          px={6}
-          style={{ flexShrink: 0 }}
-          color={exportStatusColor(result.divingFish.status)}
-        >
-          水鱼 {exportStatusSymbol(result.divingFish.status)}
-        </Badge>
+        <AutoExportBadgeItem name="水鱼" item={result.divingFish} />
       )}
       {result.lxns && (
-        <Badge
-          variant="light"
-          radius="md"
-          size="sm"
-          px={6}
-          style={{ flexShrink: 0 }}
-          color={exportStatusColor(result.lxns.status)}
-        >
-          落雪 {exportStatusSymbol(result.lxns.status)}
-        </Badge>
+        <AutoExportBadgeItem name="落雪" item={result.lxns} />
       )}
     </Group>
   );
@@ -1050,13 +1061,14 @@ export default function SyncPage() {
           <ProfileCard
             profile={profile.profile}
             footer={
-              attendance.days.length > 0 ? (
+              token && !offline ? (
                 <ScoreHistoryHeatmap
                   days={attendance.days}
                   dayStartHour={attendance.dayStartHour}
                   loadedFromTimestamp={attendance.from}
                   embedded
                   readOnly
+                  hideFooter
                   onNavigate={() => navigate("/app/scores?tab=history")}
                 />
               ) : null
@@ -1200,7 +1212,7 @@ export default function SyncPage() {
                             ? !profile?.friendCode
                             : !profile?.hasCabinetUserId || !qrText.trim())
                         }
-                        variant="light"
+                        variant="outline"
                         leftSection={
                           selectedSyncing ? undefined : (
                             <IconRefresh size={16} />
