@@ -11,6 +11,7 @@ import { notifications } from "@mantine/notifications";
 import { IconInfoCircle } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 
+import { formatRequestErrorMessage } from "../utils/fetch";
 import { formatFriendRequestSentAt } from "../utils/formatDate";
 
 const FRIEND_REQUEST_WAIT_SECONDS = 5 * 60;
@@ -57,7 +58,7 @@ export function FriendRequestVerificationButton({
     } catch (error) {
       notifications.show({
         title: "触发检查失败",
-        message: error instanceof Error ? error.message : "未知错误",
+        message: formatRequestErrorMessage(error, "未知错误"),
         color: "red",
       });
     } finally {

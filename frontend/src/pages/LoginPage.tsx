@@ -58,6 +58,7 @@ import { FriendCodeGuide } from "../components/FriendCodeGuide";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { apiUrl } from "../api/baseUrl";
+import { formatRequestErrorMessage } from "../utils/fetch";
 import { clearPendingFriendLogin, persistPendingFriendLogin, readPendingFriendLogin } from "../utils/loginTaskCache";
 import { getJobStatusDisposition, parseJobStatus } from "../utils/jobStatus";
 import { HttpClientError, PollAborted, PollDead, PollTimeout, fetchForPoll, pollWithBackoff } from "../utils/poll";
@@ -531,9 +532,7 @@ export default function LoginPage() {
         resetPendingState();
         const expired = error instanceof PollTimeout;
         const unavailable = error instanceof PollDead;
-        setJobStatus(
-          error instanceof Error ? error.message : String(error),
-        );
+        setJobStatus(formatRequestErrorMessage(error));
         notifications.show({
           title: expired ? "登录请求已过期" : "登录状态查询失败",
           message: expired
@@ -542,9 +541,7 @@ export default function LoginPage() {
               ? "多次查询登录状态失败，请检查网络后重试"
               : error instanceof HttpClientError && error.status === 404
                 ? "登录任务不存在或已过期，请重新发起登录"
-                : error instanceof Error
-                  ? error.message
-                  : String(error),
+                : formatRequestErrorMessage(error),
           color: "red",
         });
       });
@@ -636,7 +633,7 @@ export default function LoginPage() {
       clearPendingFriendLogin();
       notifications.show({
         title: "创建登录任务失败",
-        message: error instanceof Error ? error.message : String(error),
+        message: formatRequestErrorMessage(error),
         color: "red",
       });
     } finally {
@@ -713,7 +710,7 @@ export default function LoginPage() {
     } catch (err) {
       notifications.show({
         title: "密码登录失败",
-        message: err instanceof Error ? err.message : String(err),
+        message: formatRequestErrorMessage(err),
         color: "red",
       });
     } finally {
@@ -779,7 +776,7 @@ export default function LoginPage() {
       }
       notifications.show({
         title: "网站密钥登录失败",
-        message: err instanceof Error ? err.message : String(err),
+        message: formatRequestErrorMessage(err),
         color: "red",
       });
     } finally {

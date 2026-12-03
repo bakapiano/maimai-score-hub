@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { notifications } from "@mantine/notifications";
 import { apiUrl } from "../api/baseUrl";
+import { formatRequestErrorMessage } from "../utils/fetch";
 import { QrCredentialInput } from "./QrCredentialInput";
 import {
   LOGIN_TASK_CACHE_TTL_MS,
@@ -333,7 +334,7 @@ export function QrLoginForm({
       notifications.show({
         color: "red",
         title: "二维码登录失败",
-        message: err instanceof Error ? err.message : String(err),
+        message: formatRequestErrorMessage(err),
       });
     } finally {
       setBusy(false);
