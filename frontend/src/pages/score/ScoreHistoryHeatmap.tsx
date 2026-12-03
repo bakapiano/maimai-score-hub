@@ -173,7 +173,7 @@ function computeLayout(
   embedded: boolean,
 ) {
   const gap = embedded ? 2 : CELL_GAP;
-  const maxCell = embedded ? (hostWidth < 400 ? 8 : 10) : 13;
+  const maxCell = embedded ? (hostWidth < 400 ? 9 : 11) : 13;
   const minCell = embedded ? 7 : 9;
   const pitch = embedded ? maxCell + gap : TARGET_PITCH;
   const usableWidth = Math.max(hostWidth - 2, 180);
@@ -482,6 +482,7 @@ export function ScoreHistoryHeatmap({
           {
             "--hm-cell": `${cellSize}px`,
             "--hm-gap": `${gap}px`,
+            "--hm-weeks": String(Math.max(visibleWeeks.length, 1)),
           } as CSSProperties
         }
       >

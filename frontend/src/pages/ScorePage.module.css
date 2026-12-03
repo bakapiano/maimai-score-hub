@@ -14,7 +14,10 @@
   position: sticky;
   top: var(--app-shell-header-offset, 3.5rem);
   z-index: 10;
-  background-color: var(--mantine-color-body);
+  background-color: var(
+    --msh-mobile-page-background,
+    var(--mantine-color-body)
+  );
 }
 
 .tabsList::-webkit-scrollbar {
@@ -32,10 +35,6 @@
 @media (max-width: 48em) {
   .tabsList {
     top: 0;
-    background-color: var(
-      --msh-mobile-page-background,
-      var(--mantine-color-body)
-    );
   }
 }
 

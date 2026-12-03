@@ -1,0 +1,32 @@
+.outlineDanger {
+  color: var(--mantine-color-dimmed);
+  border-color: light-dark(
+    var(--mantine-color-gray-4),
+    var(--mantine-color-dark-4)
+  );
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.outlineDanger:hover {
+  color: light-dark(var(--mantine-color-red-7), var(--mantine-color-red-4));
+  border-color: light-dark(
+    var(--mantine-color-red-4),
+    var(--mantine-color-red-6)
+  );
+  background-color: var(--mantine-color-red-light);
+}
+
+.subtleDanger {
+  color: var(--mantine-color-dimmed);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.subtleDanger:hover {
+  color: light-dark(var(--mantine-color-red-7), var(--mantine-color-red-4));
+  background-color: var(--mantine-color-red-light);
+}

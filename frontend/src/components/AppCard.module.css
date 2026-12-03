@@ -1,0 +1,8 @@
+.card {
+  background-color: light-dark(#ffffff, var(--mantine-color-dark-7));
+  border-color: light-dark(#e9ecef, #2b2d32);
+  box-shadow: light-dark(
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 1px 2px rgba(0, 0, 0, 0.32)
+  );
+}

@@ -19,6 +19,7 @@ import type { AuthSessionSummary } from "@maimai-score-hub/shared";
 import { useCallback, useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import dangerClasses from "./SettingsDangerControl.module.css";
 
 type SessionManagementSectionProps = {
   token: string;
@@ -133,7 +134,8 @@ function SessionRow({
         {!session.current && (
           <Button
             variant="subtle"
-            color="red"
+            color="gray"
+            className={dangerClasses.subtleDanger}
             size="compact-xs"
             loading={revoking}
             onClick={() => onRevoke(session.id)}
@@ -255,7 +257,8 @@ export function SessionManagementSection({
           {otherSessionCount > 0 && (
             <Button
               variant="subtle"
-              color="red"
+              color="gray"
+              className={dangerClasses.subtleDanger}
               size="compact-xs"
               loading={revokingOthers}
               onClick={() => void handleRevokeOthers()}

@@ -73,7 +73,7 @@ const pages: PageMeta[] = [
     title: "关于网站",
     description: "项目说明、交流群与帮助",
     icon: <IconInfoCircle size={18} />,
-    color: "blue",
+    color: "teal",
   },
   {
     label: "Debug",
@@ -263,10 +263,7 @@ export default function AuthedLayout() {
           }
         : cachedProfile;
 
-  const headerBg =
-    colorScheme === "dark"
-      ? "var(--mantine-color-dark-6)"
-      : "var(--mantine-color-gray-0)";
+  const canvasBg = colorScheme === "dark" ? "#121316" : "#f7f8fa";
 
   const mobileProfileMenuItems = (
     <Menu.Item
@@ -300,8 +297,8 @@ export default function AuthedLayout() {
       <AppShell.Navbar p={0} withBorder>
         <Stack h="100%" gap={0}>
           {/* Top: Navigation links */}
-          <Box p="md" style={{ flex: 1, overflowY: "auto" }}>
-            <Group gap={4}>
+          <Box py="sm" px={0} style={{ flex: 1, overflowY: "auto" }}>
+            <Stack gap={2}>
               {pages
                 .filter((page) => !page.hidden)
                 .map((page) => {
@@ -313,6 +310,7 @@ export default function AuthedLayout() {
                       key={page.to}
                       component={Link}
                       to={page.to}
+                      px="md"
                       label={page.label}
                       aria-label={
                         showUpdateDot ? `${page.label}，有新版本` : page.label
@@ -335,7 +333,7 @@ export default function AuthedLayout() {
                     />
                   );
                 })}
-            </Group>
+            </Stack>
           </Box>
 
           <Box
@@ -367,20 +365,14 @@ export default function AuthedLayout() {
             display: "flex",
             flexDirection: "column",
             minHeight: "100dvh",
+            backgroundColor: canvasBg,
             paddingBottom: "var(--msh-mobile-bottom-nav-height)",
-            "--msh-mobile-page-background": headerBg,
+            "--msh-mobile-page-background": canvasBg,
           } as React.CSSProperties
         }
       >
         {currentPage && (
-          <Box
-            visibleFrom="sm"
-            py="lg"
-            px="md"
-            style={{
-              backgroundColor: headerBg,
-            }}
-          >
+          <Box visibleFrom="sm" pt="lg" pb="xs" px="md">
             <div style={{ maxWidth: 838, margin: "0 auto" }}>
               <PageHeader
                 title={currentPage.title}

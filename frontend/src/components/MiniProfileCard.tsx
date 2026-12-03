@@ -123,7 +123,7 @@ export function HeaderProfileCard({
         display: "flex",
         alignItems: "center",
         width: "100%",
-        padding: "0 12px",
+        padding: 0,
         borderRadius: 8,
       }
     : {

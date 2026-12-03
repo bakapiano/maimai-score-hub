@@ -26,6 +26,7 @@ import type { PasskeySummary } from "@maimai-score-hub/shared";
 import { useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import dangerClasses from "./SettingsDangerControl.module.css";
 
 type PasskeyManagementSectionProps = {
   token: string;
@@ -207,7 +208,8 @@ function PasskeyList({
               <Tooltip label="删除">
                 <ActionIcon
                   variant="subtle"
-                  color="red"
+                  color="gray"
+                  className={dangerClasses.subtleDanger}
                   onClick={() => onDelete(passkey)}
                 >
                   <IconTrash size={16} />

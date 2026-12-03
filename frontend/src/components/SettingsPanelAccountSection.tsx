@@ -26,6 +26,7 @@ import { useNavigate } from "react-router-dom";
 import { usersApi } from "../api/appClient";
 import { PasskeyManagementSection } from "./PasskeyManagementSection";
 import { SessionManagementSection } from "./SessionManagementSection";
+import dangerClasses from "./SettingsDangerControl.module.css";
 
 type AccountSettingsSectionProps = {
   onClose: () => void;
@@ -266,8 +267,10 @@ function DangerZoneCard({
     <AppCard
       compact
       style={{
-        borderColor:
-          "light-dark(var(--mantine-color-red-2), rgba(250, 82, 82, 0.35))",
+        borderColor: opened
+          ? "light-dark(var(--mantine-color-red-2), rgba(250, 82, 82, 0.35))"
+          : undefined,
+        transition: "border-color 160ms ease",
       }}
     >
       <UnstyledButton
@@ -279,14 +282,16 @@ function DangerZoneCard({
           <SettingsSectionHeader
             icon={<IconAlertTriangle size={16} />}
             title="危险操作"
-            color="red"
+            color={opened ? "red" : undefined}
           />
           <IconChevronDown
             size={16}
             style={{
-              color: "var(--mantine-color-red-6)",
+              color: opened
+                ? "var(--mantine-color-red-6)"
+                : "var(--mantine-color-dimmed)",
               transform: opened ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform 160ms ease",
+              transition: "transform 160ms ease, color 160ms ease",
             }}
           />
         </Group>
@@ -584,8 +589,8 @@ export function AccountSettingsSection({
                 action={
                   <Button
                     size="xs"
-                    variant="outline"
-                    color="red"
+                    variant="default"
+                    className={dangerClasses.outlineDanger}
                     onClick={handleLogout}
                   >
                     退出登录
