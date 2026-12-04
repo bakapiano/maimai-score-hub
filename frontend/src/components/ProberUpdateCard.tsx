@@ -25,6 +25,7 @@ import { fetchSyncPageJson } from "../pages/syncPageApi";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { getProberExportCreateError } from "../utils/proberExportError";
 import { AppCard } from "./AppCard";
+import controlClasses from "./SettingsDangerControl.module.css";
 import styles from "./ProberUpdateCard.module.css";
 
 type ExportTarget = "diving-fish" | "lxns";
@@ -228,6 +229,7 @@ function DivingFishPanel({
               onClick={onBeginEdit}
               disabled={interactionDisabled}
               variant="default"
+              className={controlClasses.neutralButton}
               size="sm"
             >
               修改凭据
@@ -405,6 +407,7 @@ function LxnsPanel({
               onClick={onBeginEdit}
               disabled={interactionDisabled}
               variant="default"
+              className={controlClasses.neutralButton}
               size="sm"
             >
               修改凭据

@@ -12,6 +12,7 @@ import { useCallback, useState } from "react";
 
 import { AppCard } from "../../components/AppCard";
 import { SettingsSectionHeader } from "../../components/SettingsSectionHeader";
+import controlClasses from "../../components/SettingsDangerControl.module.css";
 import { useAndroidAppUpdate } from "./AndroidAppUpdateContext";
 import {
   getAndroidAppUpdateBridge,
@@ -103,7 +104,8 @@ export function AndroidAppUpdatePanel() {
             </Text>
             <Button
               size="xs"
-              variant="subtle"
+              variant="default"
+              className={controlClasses.neutralButton}
               loading={checking}
               leftSection={<IconRefresh size={14} />}
               onClick={() => void checkForUpdate(true)}

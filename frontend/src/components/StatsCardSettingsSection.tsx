@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useAuth } from "../providers/AuthContext";
 import { SettingRow } from "./SettingsSectionHeader";
 import { StatsCardShareModal } from "./StatsCardShareModal";
+import controlClasses from "./SettingsDangerControl.module.css";
 
 export function StatsCardSettingsSection() {
   const { token, offline } = useAuth();
@@ -21,7 +22,8 @@ export function StatsCardSettingsSection() {
         action={
           <Button
             size="xs"
-            variant="outline"
+            variant="default"
+            className={controlClasses.neutralButton}
             disabled={!token || offline}
             onClick={() => setOpened(true)}
             aria-label="舞萌名片外链"

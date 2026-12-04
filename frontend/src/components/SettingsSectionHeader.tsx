@@ -42,11 +42,15 @@ export function SettingRow({
   title,
   description,
   action,
+  keepDescriptionOnMobile = false,
 }: {
   title: string;
   description?: string;
   action?: ReactNode;
+  keepDescriptionOnMobile?: boolean;
 }) {
+  const hideDescriptionOnMobile = Boolean(action) && !keepDescriptionOnMobile;
+
   return (
     <Group justify="space-between" align="center" wrap="wrap" gap="sm">
       <Box style={{ flex: "1 1 200px", minWidth: 0 }}>
@@ -54,7 +58,12 @@ export function SettingRow({
           {title}
         </Text>
         {description ? (
-          <Text size="xs" c="dimmed" mt={2}>
+          <Text
+            size="xs"
+            c="dimmed"
+            mt={2}
+            visibleFrom={hideDescriptionOnMobile ? "sm" : undefined}
+          >
             {description}
           </Text>
         ) : null}

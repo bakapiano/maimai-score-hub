@@ -157,9 +157,17 @@ function formatRelativeDate(dateString: string) {
 
 function formatElapsedTime(dateString: string) {
   const elapsedMs = Math.max(0, Date.now() - new Date(dateString).getTime());
-  const elapsedHours = Math.floor(elapsedMs / (60 * 60 * 1000));
+  const elapsedMinutes = Math.floor(elapsedMs / (60 * 1000));
+  if (elapsedMinutes < 1) {
+    return "刚刚";
+  }
+  if (elapsedMinutes < 60) {
+    return `${elapsedMinutes} 分钟前`;
+  }
+
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
   if (elapsedHours < 24) {
-    return `${Math.max(1, elapsedHours)} 小时前`;
+    return `${elapsedHours} 小时前`;
   }
 
   const elapsedDays = Math.floor(elapsedHours / 24);

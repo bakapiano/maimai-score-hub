@@ -9,6 +9,7 @@ type InstallAppButtonProps = {
   fullWidth?: boolean;
   size?: ButtonProps["size"];
   variant?: ButtonProps["variant"];
+  className?: string;
   hideIcon?: boolean;
 };
 
@@ -16,6 +17,7 @@ export function InstallAppButton({
   fullWidth,
   size = "sm",
   variant = "outline",
+  className,
   hideIcon = false,
 }: InstallAppButtonProps) {
   const { status, install } = usePwaInstall();
@@ -58,6 +60,7 @@ export function InstallAppButton({
     <Button
       variant={variant}
       size={size}
+      className={className}
       fullWidth={fullWidth}
       leftSection={hideIcon ? undefined : <IconDownload size={16} />}
       loading={installing}

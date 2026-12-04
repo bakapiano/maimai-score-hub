@@ -24,6 +24,7 @@ import { SettingRow, SettingsSectionHeader } from "./SettingsSectionHeader";
 import { usePwaInstall } from "../hooks/usePwaInstall";
 import { AndroidAppUpdatePanel } from "../features/android-update/AndroidAppUpdatePanel";
 import { useAndroidAppUpdate } from "../features/android-update/AndroidAppUpdateContext";
+import controlClasses from "./SettingsDangerControl.module.css";
 
 function AppearanceControl({
   colorScheme,
@@ -90,7 +91,12 @@ function InstallAppSettingRow() {
         }
         action={
           status === "prompt" ? (
-            <InstallAppButton size="xs" variant="outline" hideIcon />
+            <InstallAppButton
+              size="xs"
+              variant="default"
+              className={controlClasses.neutralButton}
+              hideIcon
+            />
           ) : null
         }
       />
@@ -178,7 +184,8 @@ export function SettingsContent({
               action={
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="default"
+                  className={controlClasses.neutralButton}
                   onClick={handleClearCache}
                   loading={clearing}
                 >
@@ -195,7 +202,8 @@ export function SettingsContent({
               action={
                 <Button
                   size="xs"
-                  variant="outline"
+                  variant="default"
+                  className={controlClasses.neutralButton}
                   component={Link}
                   to="/app/about"
                 >

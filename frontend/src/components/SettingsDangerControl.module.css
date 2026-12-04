@@ -1,3 +1,19 @@
+.neutralButton {
+  color: var(--mantine-color-dimmed);
+  border-color: light-dark(
+    var(--mantine-color-gray-4),
+    var(--mantine-color-dark-4)
+  );
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.neutralButton:hover:not(:disabled):not([data-disabled]) {
+  color: var(--mantine-color-text);
+}
+
 .outlineDanger {
   color: var(--mantine-color-dimmed);
   border-color: light-dark(

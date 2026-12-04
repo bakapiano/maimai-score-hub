@@ -173,8 +173,8 @@ function OfflineAccountActions({
       action={
         <Button
           size="xs"
-          variant="outline"
-          color="blue"
+          variant="default"
+          className={dangerClasses.neutralButton}
           onClick={() => {
             onLogin();
             onClose();
@@ -537,7 +537,8 @@ export function AccountSettingsSection({
             {!offline && (
               <Button
                 size="xs"
-                variant="outline"
+                variant="default"
+                className={dangerClasses.neutralButton}
                 loading={savingPassword}
                 onClick={handleSavePassword}
               >
@@ -575,7 +576,8 @@ export function AccountSettingsSection({
                 action={
                   <Button
                     size="xs"
-                    variant="outline"
+                    variant="default"
+                    className={dangerClasses.neutralButton}
                     onClick={copyQuickLoginLink}
                   >
                     复制链接

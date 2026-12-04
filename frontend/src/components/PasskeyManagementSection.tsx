@@ -201,7 +201,11 @@ function PasskeyList({
             </Box>
             <Group gap={4} wrap="nowrap">
               <Tooltip label="重命名">
-                <ActionIcon variant="subtle" onClick={() => onRename(passkey)}>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  onClick={() => onRename(passkey)}
+                >
                   <IconPencil size={16} />
                 </ActionIcon>
               </Tooltip>
@@ -623,7 +627,8 @@ export function PasskeyManagementSection({
         </Group>
         <Button
           size="xs"
-          variant="outline"
+          variant="default"
+          className={dangerClasses.neutralButton}
           disabled={!hasPassword || !supported || passkeys.length >= 10}
           onClick={() => {
             void getSuggestedPasskeyName(passkeys).then((name) => {
