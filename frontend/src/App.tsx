@@ -32,12 +32,7 @@ const AboutPage = lazy(loadAboutPage);
 
 function PageLoadingFallback() {
   return (
-    <Center
-      mih={{
-        base: "calc(100dvh - 9rem)",
-        sm: "calc(100dvh - 13rem)",
-      }}
-    >
+    <Center mih="100dvh">
       <BrandLoader />
     </Center>
   );
@@ -117,6 +112,10 @@ function AppRoutes() {
 }
 
 function App() {
+  useEffect(() => {
+    document.documentElement.classList.remove("msh-booting");
+  }, []);
+
   return (
     <MantineProvider
       defaultColorScheme={getAndroidHostBridge() ? "auto" : "light"}
