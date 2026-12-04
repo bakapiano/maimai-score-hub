@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="msh-booting">
   <head>
     <meta charset="UTF-8" />
     <link rel="preconnect" href="https://cdn.maiscorehub.bakapiano.com" crossorigin />
@@ -11,13 +11,41 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#228be6" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="maimai score hub" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>maimai score hub</title>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        try {
+          if (
+            navigator.standalone === true ||
+            (window.matchMedia &&
+              window.matchMedia(
+                "(display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen)",
+              ).matches)
+          ) {
+            root.classList.add("msh-standalone");
+          }
+          var saved = localStorage.getItem("mantine-color-scheme-value");
+          if (saved === "dark" || saved === "light") {
+            root.setAttribute("data-msh-boot-scheme", saved);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <style>
+      html.msh-booting,
+      html.msh-booting body {
+        margin: 0;
+        background: #ffffff;
+      }
       #msh-boot-splash {
+        min-height: 100vh;
         min-height: 100dvh;
         display: flex;
         flex-direction: column;
@@ -27,6 +55,18 @@
         margin: 0;
         background: #ffffff;
         animation: msh-boot-fade 0.18s ease 0.12s both;
+      }
+      html.msh-standalone #msh-boot-splash {
+        animation: none;
+        opacity: 1;
+      }
+      @media (display-mode: standalone),
+        (display-mode: minimal-ui),
+        (display-mode: fullscreen) {
+        #msh-boot-splash {
+          animation: none;
+          opacity: 1;
+        }
       }
       .msh-boot-logo {
         width: 56px;
@@ -62,8 +102,15 @@
         from { opacity: 0; }
         to { opacity: 1; }
       }
+      html.msh-booting[data-msh-boot-scheme="dark"],
+      html.msh-booting[data-msh-boot-scheme="dark"] body,
+      html[data-msh-boot-scheme="dark"] #msh-boot-splash {
+        background: #1a1b1e;
+      }
       @media (prefers-color-scheme: dark) {
-        #msh-boot-splash {
+        html.msh-booting:not([data-msh-boot-scheme="light"]),
+        html.msh-booting:not([data-msh-boot-scheme="light"]) body,
+        html:not([data-msh-boot-scheme="light"]) #msh-boot-splash {
           background: #1a1b1e;
         }
       }
