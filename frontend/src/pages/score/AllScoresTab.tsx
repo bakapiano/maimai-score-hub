@@ -5,8 +5,6 @@ import {
   Checkbox,
   Divider,
   Group,
-  Loader,
-  LoadingOverlay,
   MultiSelect,
   NumberInput,
   Pagination,
@@ -43,6 +41,7 @@ import {
 import type { SyncScore } from "../../types/syncScore";
 import type { MusicChartPayload, MusicRow } from "../../types/music";
 import { DeferredImage } from "../../components/DeferredImage";
+import { TableRowsSkeleton } from "../../components/LoadingPlaceholders";
 import {
   getCoverUrl,
   renderRank,
@@ -970,12 +969,11 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
         />
       )}
 
-      <Box pos="relative" mih={200}>
-        <LoadingOverlay
-          visible={isPending}
-          zIndex={10}
-          overlayProps={{ radius: "sm", blur: 2 }}
-        />
+      <Box
+        pos="relative"
+        mih={200}
+        className={isPending ? "msh-view-pending" : undefined}
+      >
         <Box style={{ overflowX: "auto", maxWidth: "100%" }}>
           <Table highlightOnHover horizontalSpacing={6} verticalSpacing={6}>
             <Table.Thead>
@@ -1060,7 +1058,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
                 )}
               </Table.Tr>
             </Table.Thead>
-            <Table.Tbody>
+            <Table.Tbody key={validPage} className="msh-view-enter">
               {paginatedScores.map((score, idx) => {
                 const music = musicMap.get(score.musicId);
                 const chart = getScoreChart(score, musicMap, chartMap);
@@ -1290,14 +1288,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
                 </Table.Tr>
               )}
               {loading && (
-                <Table.Tr>
-                  <Table.Td colSpan={totalColumns}>
-                    <Group justify="center" py="md">
-                      <Loader size="sm" />
-                      <Text c="dimmed">加载中...</Text>
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
+                <TableRowsSkeleton rows={6} colSpan={totalColumns} />
               )}
             </Table.Tbody>
           </Table>

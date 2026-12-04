@@ -178,7 +178,13 @@ export const MinimalMusicScoreCard = memo(function MinimalMusicScoreCard({
           backgroundColor: difficultyColor,
         }}
       >
-        <Box style={{ position: "relative" }}>
+        <Box
+          style={{
+            position: "relative",
+            borderRadius: 4,
+            background: "rgba(255, 255, 255, 0.2)",
+          }}
+        >
           <DeferredImage
             src={coverUrl}
             w={MINIMAL_COVER_SIZE}

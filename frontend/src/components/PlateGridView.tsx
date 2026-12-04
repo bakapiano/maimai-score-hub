@@ -163,6 +163,7 @@ const PlateCard = memo(function PlateCard({
         borderRadius: 4,
         overflow: "hidden",
         border: `${CARD_BORDER}px solid ${diffColor}`,
+        background: "light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08))",
         boxSizing: "border-box",
       }}
     >

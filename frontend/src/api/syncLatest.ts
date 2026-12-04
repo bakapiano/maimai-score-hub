@@ -1,6 +1,6 @@
 import { syncApi } from "./appClient";
 
-const LATEST_SYNC_CACHE_TTL_MS = 10_000;
+const LATEST_SYNC_CACHE_TTL_MS = 20_000;
 
 export type LatestSyncResult<T> = {
   ok: boolean;

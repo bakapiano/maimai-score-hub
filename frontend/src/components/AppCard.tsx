@@ -28,7 +28,11 @@ export function AppCard({
   return (
     <Card
       {...props}
-      className={className ? `${classes.card} ${className}` : classes.card}
+      className={
+        className
+          ? `${classes.card} msh-card-enter ${className}`
+          : `${classes.card} msh-card-enter`
+      }
       withBorder
       shadow="none"
       p={compact ? "md" : { base: "md", sm: "lg" }}

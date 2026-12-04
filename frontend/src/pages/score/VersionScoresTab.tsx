@@ -2,7 +2,6 @@ import {
   Box,
   Button,
   Group,
-  LoadingOverlay,
   SegmentedControl,
   Select,
   SimpleGrid,
@@ -36,6 +35,7 @@ import {
 } from "../../components/ScoreSummaryBadges.model";
 import { PLAN_OPTIONS, type PlatePlan } from "../../constants/platePlan";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
+import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
 import { apiUrl } from "../../api/baseUrl";
 import type { SyncScore } from "../../types/syncScore";
 import {
@@ -625,19 +625,22 @@ export function VersionScoresTab({
       )}
 
       {loading ? (
-        <Text size="sm">加载中...</Text>
+        <ScoreGridSkeleton sections={2} tilesPerSection={10} tileSize={66} />
       ) : !current ? (
         <Text size="sm" c="dimmed">
           暂无数据
         </Text>
       ) : (
-        <Box pos="relative" mih={200}>
-          <LoadingOverlay
-            visible={isPending}
-            zIndex={10}
-            overlayProps={{ radius: "sm", blur: 2 }}
-          />
-          <Stack gap="md">
+        <Box
+          pos="relative"
+          mih={200}
+          className={isPending ? "msh-view-pending" : undefined}
+        >
+          <Stack
+            key={`${current.versionKey}-${platePlan}`}
+            gap="md"
+            className="msh-view-enter"
+          >
             <ScoreSummaryCard
               rankSummary={visibleSummary.rankSummary}
               statusSummary={visibleSummary.statusSummary}

@@ -26,6 +26,7 @@ export function CompactMusicScoreCard({
   fc,
   chartPayload,
   songMetadata,
+  eagerCover = false,
 }: MusicScoreCardProps) {
   const difficultyColor = LEVEL_COLORS[chartIndex] || "#888";
   const difficultyName = DIFFICULTY_NAMES[chartIndex] || "UNKNOWN";
@@ -56,9 +57,16 @@ export function CompactMusicScoreCard({
           padding: 6,
         }}
       >
-        <Box style={{ position: "relative" }}>
+        <Box
+          style={{
+            position: "relative",
+            borderRadius: 6,
+            background: "rgba(255, 255, 255, 0.2)",
+          }}
+        >
           <DeferredImage
             src={coverUrl}
+            eager={eagerCover}
             w={COMPACT_COVER_SIZE}
             h={COMPACT_COVER_SIZE}
             radius="sm"

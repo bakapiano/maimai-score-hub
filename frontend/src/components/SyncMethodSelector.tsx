@@ -31,7 +31,9 @@ export function SyncMethodSelector({
         onChange={(nextValue) => onChange(nextValue as SyncMethod)}
         data={options}
       />
-      {androidAvailable && value === "android_local" ? androidPanel : null}
+      {androidAvailable && value === "android_local" ? (
+        <div className="msh-view-enter">{androidPanel}</div>
+      ) : null}
     </>
   );
 }

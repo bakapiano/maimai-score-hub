@@ -4,7 +4,6 @@ import {
   Button,
   Divider,
   Group,
-  Loader,
   Paper,
   Stack,
   Text,
@@ -19,7 +18,10 @@ import type { AuthSessionSummary } from "@maimai-score-hub/shared";
 import { useCallback, useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import { SettingsListSkeleton } from "./LoadingPlaceholders";
 import dangerClasses from "./SettingsDangerControl.module.css";
+
+const sessionsMemoryCache = new Map<string, AuthSessionSummary[]>();
 
 type SessionManagementSectionProps = {
   token: string;
@@ -153,19 +155,26 @@ export function SessionManagementSection({
   token,
   refreshSignal = 0,
 }: SessionManagementSectionProps) {
-  const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialSessions = sessionsMemoryCache.get(token);
+  const [sessions, setSessions] = useState<AuthSessionSummary[]>(
+    () => initialSessions ?? [],
+  );
+  const [loading, setLoading] = useState(() => initialSessions === undefined);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
 
   const loadSessions = useCallback(async () => {
-    setLoading(true);
+    if (!sessionsMemoryCache.has(token)) {
+      setLoading(true);
+    }
     try {
       const res = await usersApi.listSessions({
         headers: { authorization: `Bearer ${token}` },
       });
       if (res.status === 200 && Array.isArray(res.body)) {
-        setSessions(res.body as AuthSessionSummary[]);
+        const next = res.body as AuthSessionSummary[];
+        sessionsMemoryCache.set(token, next);
+        setSessions(next);
       }
     } catch {
       // Ignore transient load error; list stays empty or prior state.
@@ -194,7 +203,11 @@ export function SessionManagementSection({
         });
         return;
       }
-      setSessions((prev) => prev.filter((item) => item.id !== id));
+      setSessions((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        sessionsMemoryCache.set(token, next);
+        return next;
+      });
       notifications.show({
         color: "green",
         message: "已下线该设备",
@@ -225,7 +238,11 @@ export function SessionManagementSection({
         });
         return;
       }
-      setSessions((prev) => prev.filter((item) => item.current));
+      setSessions((prev) => {
+        const next = prev.filter((item) => item.current);
+        sessionsMemoryCache.set(token, next);
+        return next;
+      });
       notifications.show({
         color: "green",
         message: "已下线其他所有设备",
@@ -269,18 +286,13 @@ export function SessionManagementSection({
         </Group>
 
         {loading ? (
-          <Group gap="xs" py={4}>
-            <Loader size="xs" />
-            <Text size="xs" c="dimmed">
-              加载登录设备中...
-            </Text>
-          </Group>
+          <SettingsListSkeleton count={2} />
         ) : sessions.length === 0 ? (
           <Text size="xs" c="dimmed">
             暂无可管理的设备会话
           </Text>
         ) : (
-          <Stack gap="xs">
+          <Stack gap="xs" className="msh-view-enter">
             {sessions.map((session) => (
               <SessionRow
                 key={session.id}

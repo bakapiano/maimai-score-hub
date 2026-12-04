@@ -38,11 +38,6 @@ import {
   getActiveCabinetScoreJob,
 } from "../api/cabinetScoreJobClient";
 import {
-  cacheSyncLatest,
-  getCachedSyncLatest,
-  getCachedSyncLatestSummary,
-} from "../utils/offlineCache";
-import {
   JobApiError,
   createJob,
   getActiveJobByFriendCode,
@@ -69,7 +64,6 @@ import { recordAnalyticsEvent } from "../utils/observability";
 import { type AuthProfile, useAuth } from "../providers/AuthContext";
 import { useMusic } from "../providers/MusicContext";
 import { useNavigate } from "react-router-dom";
-import { runWhenIdle, scheduleIdleTask } from "../utils/idle";
 import {
   hasExistingDxnetScores,
   selectDxnetDifficulties,
@@ -80,27 +74,27 @@ import {
 } from "../hooks/useSyncJobPolling";
 import { useAttendanceCalendar } from "../hooks/useAttendanceCalendar";
 import { ScoreHistoryHeatmap } from "./score/ScoreHistoryHeatmap";
+import {
+  getCachedActiveJobs,
+  getCachedDxnetStats,
+  getCachedLastSyncMemory,
+  invalidateCachedActiveJobs,
+  isRunningDxnetJob,
+  setCachedActiveJobs,
+  setCachedDxnetStats,
+  setCachedLastSyncMemory,
+  type LatestSyncPayload,
+  type SyncPageLastSyncInfo,
+} from "./syncPageCache";
+import {
+  readCachedLastSyncSummary,
+  readCachedLastSyncWhenIdle,
+  rememberLastSync,
+} from "./syncPageStorage";
 
 type UserProfileResponse = AuthProfile;
 
-type LastSyncInfo = {
-  id: string;
-  createdAt: string;
-  updatedAt: string;
-  lastMergedAt?: string;
-  scoreUpdatedAt?: string;
-  scoreVersion?: number;
-  scoreCount: number;
-  autoExportResult?: {
-    divingFish?: { status: string; message?: string } | null;
-    lxns?: { status: string; message?: string } | null;
-  } | null;
-};
-
-type LatestSyncPayload = Partial<Omit<LastSyncInfo, "scoreCount">> & {
-  scores?: unknown[];
-  scoreCount?: number;
-};
+type LastSyncInfo = SyncPageLastSyncInfo;
 
 const DXNET_LOW_SUCCESS_RATE_THRESHOLD = 60;
 const DXNET_STATS_MIN_TERMINAL_COUNT = 10;
@@ -205,71 +199,8 @@ function exportStatusLabel(status: string, message?: string) {
   return message ? `${base}：${message}` : base;
 }
 
-function normalizeLastSync(
-  data: LatestSyncPayload | null | undefined,
-): LastSyncInfo | null {
-  if (!data) {
-    return null;
-  }
-
-  const createdAt = data.createdAt ?? data.updatedAt;
-  const updatedAt = data.updatedAt ?? data.createdAt;
-  if (!createdAt || !updatedAt) {
-    return null;
-  }
-
-  return {
-    id: data.id ?? "cached-latest-sync",
-    createdAt,
-    updatedAt,
-    lastMergedAt: data.lastMergedAt ?? updatedAt,
-    scoreUpdatedAt: data.scoreUpdatedAt ?? updatedAt,
-    scoreVersion: data.scoreVersion,
-    scoreCount:
-      typeof data.scoreCount === "number"
-        ? data.scoreCount
-        : Array.isArray(data.scores)
-          ? data.scores.length
-          : 0,
-    autoExportResult: data.autoExportResult ?? null,
-  };
-}
-
 function settledValue<T>(result: PromiseSettledResult<T>): T | null {
   return result.status === "fulfilled" ? result.value : null;
-}
-
-function readCachedLastSyncSummary(): LastSyncInfo | null {
-  return normalizeLastSync(getCachedSyncLatestSummary());
-}
-
-function readCachedLastSyncWhenIdle() {
-  return runWhenIdle(() => normalizeLastSync(getCachedSyncLatest()), 300);
-}
-
-function rememberLastSync(data: LatestSyncPayload | null | undefined) {
-  const normalized = normalizeLastSync(data);
-  if (!normalized) {
-    return null;
-  }
-
-  if (Array.isArray(data?.scores)) {
-    scheduleIdleTask(
-      () =>
-        cacheSyncLatest({
-          id: normalized.id,
-          scores: data.scores ?? [],
-          createdAt: normalized.createdAt,
-          updatedAt: normalized.updatedAt,
-          lastMergedAt: normalized.lastMergedAt,
-          scoreUpdatedAt: normalized.scoreUpdatedAt,
-          scoreVersion: normalized.scoreVersion,
-          autoExportResult: normalized.autoExportResult,
-        }),
-      1000,
-    );
-  }
-  return normalized;
 }
 
 /**
@@ -563,6 +494,44 @@ function DxnetDifficultySwitch({
   );
 }
 
+function SyncMethodAlerts({
+  syncMethod,
+  dxnetError,
+  syncStatusError,
+  cabinetError,
+  cabinetStatusError,
+}: {
+  syncMethod: SyncMethod;
+  dxnetError: string | null;
+  syncStatusError?: string | null;
+  cabinetError: string | null;
+  cabinetStatusError?: CabinetScoreJob["error"] | null;
+}) {
+  return (
+    <>
+      {syncMethod === "dxnet_bot" && dxnetError && (
+        <Alert color="red">{dxnetError}</Alert>
+      )}
+      {syncMethod === "dxnet_bot" && syncStatusError && (
+        <Alert color="red" variant="light" title="错误" radius="md">
+          {syncStatusError}
+        </Alert>
+      )}
+      {syncMethod === "cabinet_qr" && cabinetError && (
+        <Alert color="red">{cabinetError}</Alert>
+      )}
+      {syncMethod === "cabinet_qr" && cabinetStatusError && (
+        <Alert color="red" variant="light" title="错误" radius="md">
+          {cabinetStatusError.message}
+          {cabinetStatusError.retryAfter
+            ? `（${new Date(cabinetStatusError.retryAfter).toLocaleString("zh-CN")} 后可重试）`
+            : ""}
+        </Alert>
+      )}
+    </>
+  );
+}
+
 export default function SyncPage() {
   const {
     token,
@@ -589,46 +558,64 @@ export default function SyncPage() {
   // Profile state
   const [profileError, setProfileError] = useState<string | null>(null);
 
-  // Last sync info
-  const [lastSync, setLastSync] = useState<LastSyncInfo | null>(() =>
-    readCachedLastSyncSummary(),
+  // Last sync info (hydrate synchronously from memory cache, then localStorage summary)
+  const initialLastSync =
+    getCachedLastSyncMemory(token) ?? readCachedLastSyncSummary();
+  const initialActiveJobs = getCachedActiveJobs(token)?.value ?? null;
+  const [lastSync, setLastSync] = useState<LastSyncInfo | null>(
+    () => initialLastSync,
   );
   const hasExistingScores = hasExistingDxnetScores(lastSync?.scoreCount);
 
   // Sync job state
-  const [syncMethod, setSyncMethod] = useState<SyncMethod>(
-    () => {
-      const stored =
-        typeof window === "undefined"
-          ? null
-          : window.localStorage.getItem("sync_update_method");
-      if (stored === "cabinet_qr" || stored === "image_ocr") {
-        return stored;
-      }
-      return stored === "android_local" && getAndroidUpdateBridge()
-        ? stored
-        : "dxnet_bot";
-    },
+  const [syncMethod, setSyncMethod] = useState<SyncMethod>(() => {
+    if (initialActiveJobs?.cabinetJob) {
+      return "cabinet_qr";
+    }
+    const stored =
+      typeof window === "undefined"
+        ? null
+        : window.localStorage.getItem("sync_update_method");
+    if (stored === "cabinet_qr" || stored === "image_ocr") {
+      return stored;
+    }
+    return stored === "android_local" && getAndroidUpdateBridge()
+      ? stored
+      : "dxnet_bot";
+  });
+  const [syncJobId, setSyncJobId] = useState<string | null>(
+    () => initialActiveJobs?.dxnetJob?.id ?? null,
   );
-  const [syncJobId, setSyncJobId] = useState<string | null>(null);
-  const [syncStatus, setSyncStatus] = useState<JobStatus | null>(null);
-  const [cabinetJobId, setCabinetJobId] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<JobStatus | null>(
+    () => initialActiveJobs?.dxnetJob ?? null,
+  );
+  const [cabinetJobId, setCabinetJobId] = useState<string | null>(
+    () => initialActiveJobs?.cabinetJob?.id ?? null,
+  );
   const [cabinetStatus, setCabinetStatus] = useState<CabinetScoreJob | null>(
-    null,
+    () => initialActiveJobs?.cabinetJob ?? null,
   );
   const [qrText, setQrText] = useState("");
-  const [dxnetSyncing, setDxnetSyncing] = useState(false);
-  const [cabinetSyncing, setCabinetSyncing] = useState(false);
+  const [dxnetSyncing, setDxnetSyncing] = useState(() =>
+    isRunningDxnetJob(initialActiveJobs?.dxnetJob),
+  );
+  const [cabinetSyncing, setCabinetSyncing] = useState(() =>
+    Boolean(initialActiveJobs?.cabinetJob),
+  );
   const [dxnetError, setDxnetError] = useState<string | null>(null);
   const [cabinetError, setCabinetError] = useState<string | null>(null);
-  const [dxnetStats, setDxnetStats] = useState<JobRecentStats | null>(null);
+  const [dxnetStats, setDxnetStats] = useState<JobRecentStats | null>(
+    () => getCachedDxnetStats()?.value ?? null,
+  );
   const [updateAllDifficulties, setUpdateAllDifficulties] = useState(false);
   const latestRequestSeqRef = useRef(0);
+  const initialHydrated = Boolean(profile || initialLastSync);
+  const hasHydratedRef = useRef(initialHydrated);
 
-  // Loading state
-  const [loading, setLoading] = useState(true);
+  // Only show cold-load spinner when there is neither profile nor lastSync snapshot yet.
+  const [loading, setLoading] = useState(!initialHydrated);
   const effectiveProfileError = profileError ?? authProfileError;
-  const pageLoading = loading || profileLoading;
+  const pageLoading = loading || (profileLoading && !profile);
 
   // Fetch last sync info
   const loadLastSync = useCallback(
@@ -645,6 +632,7 @@ export default function SyncPage() {
 
       const nextLastSync = res.ok ? rememberLastSync(res.data) : null;
       if (res.ok && nextLastSync) {
+        setCachedLastSyncMemory(token, nextLastSync);
         setLastSync(nextLastSync);
       } else {
         // Keep the last known sync visible across transient mobile resume
@@ -675,20 +663,23 @@ export default function SyncPage() {
     }
   }, [token, refreshProfile]);
 
-  // Load profile and last sync on mount
+  // Load profile and last sync on mount (SWR: revalidate silently when a snapshot already exists)
   useEffect(() => {
     if (!token) {
       return;
     }
 
     let cancelled = false;
+    const silentRevalidate = hasHydratedRef.current;
 
     const doLoad = async () => {
-      setLoading(true);
+      if (!silentRevalidate) {
+        setLoading(true);
+      }
       setProfileError(null);
 
-      // Kick off independent requests in parallel. Profile comes from
-      // AuthProvider so /me is deduped across the app and StrictMode.
+      // Kick off independent requests in parallel. Profile and latest sync
+      // are memory-cached across quick tab switches.
       const profilePromise = refreshProfile();
       const syncPromise = fetchLatestSync<LatestSyncPayload>(token);
 
@@ -704,38 +695,39 @@ export default function SyncPage() {
         return;
       }
 
-      if (loadedProfile) {
-        // Active-job lookup needs friendCode, so it chains off profile.
-        if (loadedProfile.friendCode) {
-          const [activeJobResult, cabinetActiveResult] =
-            await Promise.allSettled([
-            getActiveJobByFriendCode(loadedProfile.friendCode, token),
-            getActiveCabinetScoreJob(token),
-          ]);
-          if (cancelled) {
-            return;
-          }
-
-          const cabinetActiveJob = settledValue(cabinetActiveResult)?.job;
-          if (cabinetActiveJob) {
-            setSyncMethod("cabinet_qr");
-            setCabinetJobId(cabinetActiveJob.id);
-            setCabinetStatus(cabinetActiveJob);
-            setCabinetSyncing(true);
-          }
-          const activeJob = settledValue(activeJobResult)?.job;
-          if (activeJob) {
-            setSyncJobId(activeJob.id);
-            setSyncStatus(activeJob);
-            if (
-              activeJob.status === "queued" ||
-              activeJob.status === "processing"
-            ) {
-              setDxnetSyncing(true);
-            }
-          }
-        }
-      }
+      // Revalidate active jobs in the background without blocking initial UI controls
+      // once a snapshot exists. Skip if checked within ACTIVE_JOBS_CACHE_TTL_MS with no active job.
+      const activeJobsPromise =
+        loadedProfile?.friendCode && !getCachedActiveJobs(token)?.fresh
+          ? Promise.allSettled([
+              getActiveJobByFriendCode(loadedProfile.friendCode, token),
+              getActiveCabinetScoreJob(token),
+            ]).then(([activeJobResult, cabinetActiveResult]) => {
+              if (cancelled) {
+                return;
+              }
+              const cabinetActiveJob =
+                settledValue(cabinetActiveResult)?.job ?? null;
+              const activeJob = settledValue(activeJobResult)?.job ?? null;
+              setCachedActiveJobs(token, {
+                dxnetJob: activeJob,
+                cabinetJob: cabinetActiveJob,
+              });
+              if (cabinetActiveJob) {
+                setSyncMethod("cabinet_qr");
+                setCabinetJobId(cabinetActiveJob.id);
+                setCabinetStatus(cabinetActiveJob);
+                setCabinetSyncing(true);
+              }
+              if (activeJob) {
+                setSyncJobId(activeJob.id);
+                setSyncStatus(activeJob);
+                if (isRunningDxnetJob(activeJob)) {
+                  setDxnetSyncing(true);
+                }
+              }
+            })
+          : null;
 
       const syncRes = await syncPromise.catch(() => null);
       if (cancelled) {
@@ -745,6 +737,7 @@ export default function SyncPage() {
         ? rememberLastSync(syncRes.data)
         : null;
       if (syncRes?.ok && nextLastSync) {
+        setCachedLastSyncMemory(token, nextLastSync);
         setLastSync(nextLastSync);
       } else {
         const cachedLastSync = await readCachedLastSyncWhenIdle();
@@ -754,10 +747,18 @@ export default function SyncPage() {
         setLastSync((current) => current ?? cachedLastSync);
       }
 
+      if (!silentRevalidate && activeJobsPromise) {
+        await activeJobsPromise;
+        if (cancelled) {
+          return;
+        }
+      }
+
+      hasHydratedRef.current = true;
       setLoading(false);
     };
 
-    doLoad();
+    void doLoad();
 
     return () => {
       cancelled = true;
@@ -773,18 +774,22 @@ export default function SyncPage() {
       return;
     }
 
+    const cachedStats = getCachedDxnetStats();
+    if (cachedStats?.fresh) {
+      return;
+    }
+
     let cancelled = false;
 
     void getStatistics()
       .then((statistics) => {
         if (!cancelled) {
+          setCachedDxnetStats(statistics.dxnetJobs);
           setDxnetStats(statistics.dxnetJobs);
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setDxnetStats(null);
-        }
+        // Keep last known stats on transient network error.
       });
 
     return () => {
@@ -822,6 +827,7 @@ export default function SyncPage() {
         },
         token,
       );
+      invalidateCachedActiveJobs(token);
       setSyncJobId(res.jobId);
       setSyncStatus(res.job);
     },
@@ -852,6 +858,7 @@ export default function SyncPage() {
       setCabinetSyncing(true);
       try {
         const created = await createCabinetScoreJob(payload, token);
+        invalidateCachedActiveJobs(token);
         setCabinetJobId(created.jobId);
         setCabinetStatus(created.job);
         setQrText("");
@@ -935,6 +942,7 @@ export default function SyncPage() {
     stop: () => setDxnetSyncing(false),
     startScoreJob: startUpdateScoreJob,
     completed: (job) => {
+      invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_completed", {
         jobId: job.id,
         jobType: job.jobType,
@@ -948,6 +956,7 @@ export default function SyncPage() {
       );
     },
     failed: (job) => {
+      invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_failed", {
         jobId: job.id,
         jobType: job.jobType,
@@ -965,6 +974,7 @@ export default function SyncPage() {
     setError: setCabinetError,
     stop: () => setCabinetSyncing(false),
     completed: (job) => {
+      invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_completed", {
         jobId: job.id,
         method: "cabinet_qr",
@@ -974,6 +984,7 @@ export default function SyncPage() {
       attendance.refresh();
     },
     failed: (job) => {
+      invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_failed", {
         jobId: job.id,
         method: "cabinet_qr",
@@ -1105,9 +1116,6 @@ export default function SyncPage() {
                     />
                   }
                   onChange={(value) => {
-                    if (value === "dxnet_bot") {
-                      setDxnetStats(null);
-                    }
                     setSyncMethod(value);
                     if (value !== "cabinet_qr") {
                       setQrText("");
@@ -1115,7 +1123,9 @@ export default function SyncPage() {
                   }}
                 />
 
-                {syncMethod === "dxnet_bot" && showDxnetHealthWarning && (
+                {syncMethod !== "android_local" && (
+                  <Stack key={syncMethod} gap="md" className="msh-view-enter">
+                    {syncMethod === "dxnet_bot" && showDxnetHealthWarning && (
                   <Alert
                     color="orange"
                     variant="light"
@@ -1291,27 +1301,14 @@ export default function SyncPage() {
                     </Stack>
                   )}
 
-                {syncMethod === "dxnet_bot" && dxnetError && (
-                  <Alert color="red">{dxnetError}</Alert>
-                )}
-
-                {syncMethod === "dxnet_bot" && syncStatus?.error && (
-                  <Alert color="red" variant="light" title="错误" radius="md">
-                    {syncStatus.error}
-                  </Alert>
-                )}
-
-                {syncMethod === "cabinet_qr" && cabinetError && (
-                  <Alert color="red">{cabinetError}</Alert>
-                )}
-
-                {syncMethod === "cabinet_qr" && cabinetStatus?.error && (
-                  <Alert color="red" variant="light" title="错误" radius="md">
-                    {cabinetStatus.error.message}
-                    {cabinetStatus.error.retryAfter
-                      ? `（${new Date(cabinetStatus.error.retryAfter).toLocaleString("zh-CN")} 后可重试）`
-                      : ""}
-                  </Alert>
+                    <SyncMethodAlerts
+                      syncMethod={syncMethod}
+                      dxnetError={dxnetError}
+                      syncStatusError={syncStatus?.error}
+                      cabinetError={cabinetError}
+                      cabinetStatusError={cabinetStatus?.error}
+                    />
+                  </Stack>
                 )}
 
                 <Divider />

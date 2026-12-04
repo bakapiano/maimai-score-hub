@@ -4,7 +4,6 @@ import {
   Button,
   Divider,
   Group,
-  LoadingOverlay,
   SegmentedControl,
   Stack,
   Text,
@@ -42,6 +41,7 @@ import {
   type DetailedMusicScoreCardProps,
 } from "../../components/MusicScoreCard";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
+import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
 import { apiUrl } from "../../api/baseUrl";
 import {
   ScoreDisplayFilterContent,
@@ -514,28 +514,19 @@ export function LevelScoresTab({
         <DesktopFilterCard>{displayFilterContent}</DesktopFilterCard>
       )}
 
-      <Box pos="relative" mih={200}>
-        <LoadingOverlay
-          visible={isPending}
-          zIndex={10}
-          overlayProps={{ radius: "sm", blur: 2 }}
-          loaderProps={{
-            style: {
-              position: "absolute",
-              top: 80,
-              left: "50%",
-              transform: "translateX(-50%)",
-            },
-          }}
-        />
+      <Box
+        pos="relative"
+        mih={200}
+        className={isPending ? "msh-view-pending" : undefined}
+      >
         {loading ? (
-          <Text size="sm">加载中...</Text>
+          <ScoreGridSkeleton sections={2} tilesPerSection={10} tileSize={72} />
         ) : !current ? (
           <Text size="sm" c="dimmed">
             暂无数据
           </Text>
         ) : (
-          <Stack gap="lg">
+          <Stack key={current.levelKey} gap="lg" className="msh-view-enter">
             {detailSections.map((section, idx) => {
               const sectionFilter = sectionFilters[section.sectionKey] ?? null;
               const effectiveFilter = pageFilter ?? sectionFilter;

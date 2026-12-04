@@ -6,7 +6,6 @@ import {
   Button,
   Divider,
   Group,
-  Loader,
   Modal,
   Paper,
   PasswordInput,
@@ -26,7 +25,10 @@ import type { PasskeySummary } from "@maimai-score-hub/shared";
 import { useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import { SettingsListSkeleton } from "./LoadingPlaceholders";
 import dangerClasses from "./SettingsDangerControl.module.css";
+
+const passkeysMemoryCache = new Map<string, PasskeySummary[]>();
 
 type PasskeyManagementSectionProps = {
   token: string;
@@ -175,7 +177,7 @@ function PasskeyList({
   onDelete: (passkey: PasskeySummary) => void;
 }) {
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" className="msh-view-enter">
       {passkeys.map((passkey) => (
         <Paper key={passkey.id} withBorder p="xs" radius="md">
           <Group justify="space-between" align="flex-start" wrap="nowrap">
@@ -269,11 +271,7 @@ function PasskeyContent({
   onDelete: (passkey: PasskeySummary) => void;
 }) {
   if (loading) {
-    return (
-      <Group justify="center" py="sm">
-        <Loader size="sm" />
-      </Group>
-    );
+    return <SettingsListSkeleton count={1} />;
   }
   if (passkeys.length === 0) {
     return (
@@ -425,8 +423,11 @@ export function PasskeyManagementSection({
   hasPassword,
 }: PasskeyManagementSectionProps) {
   const supported = browserSupportsWebAuthn();
-  const [passkeys, setPasskeys] = useState<PasskeySummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialPasskeys = passkeysMemoryCache.get(token);
+  const [passkeys, setPasskeys] = useState<PasskeySummary[]>(
+    () => initialPasskeys ?? [],
+  );
+  const [loading, setLoading] = useState(() => initialPasskeys === undefined);
   const [createOpened, setCreateOpened] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createName, setCreateName] = useState("");
@@ -440,7 +441,10 @@ export function PasskeyManagementSection({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const hasCached = passkeysMemoryCache.has(token);
+    if (!hasCached) {
+      setLoading(true);
+    }
     void usersApi
       .listPasskeys({
         headers: { authorization: `Bearer ${token}` },
@@ -450,17 +454,21 @@ export function PasskeyManagementSection({
           return;
         }
         if (res.status === 200) {
-          setPasskeys(res.body as PasskeySummary[]);
+          const next = res.body as PasskeySummary[];
+          passkeysMemoryCache.set(token, next);
+          setPasskeys(next);
           return;
         }
-        notifications.show({
-          color: "red",
-          title: "读取网站密钥失败",
-          message: responseMessage(res.body, res.status),
-        });
+        if (!hasCached) {
+          notifications.show({
+            color: "red",
+            title: "读取网站密钥失败",
+            message: responseMessage(res.body, res.status),
+          });
+        }
       })
       .catch((error: unknown) => {
-        if (!cancelled) {
+        if (!cancelled && !hasCached) {
           notifications.show({
             color: "red",
             title: "读取网站密钥失败",
@@ -527,10 +535,11 @@ export function PasskeyManagementSection({
         );
       }
 
-      setPasskeys((current) => [
-        verifyResult.body as PasskeySummary,
-        ...current,
-      ]);
+      setPasskeys((current) => {
+        const next = [verifyResult.body as PasskeySummary, ...current];
+        passkeysMemoryCache.set(token, next);
+        return next;
+      });
       setCreateOpened(false);
       setCreateName("");
       setCreatePassword("");
@@ -564,11 +573,13 @@ export function PasskeyManagementSection({
         throw new Error(responseMessage(result.body, result.status));
       }
       const updated = result.body as PasskeySummary;
-      setPasskeys((current) =>
-        current.map((passkey) =>
+      setPasskeys((current) => {
+        const next = current.map((passkey) =>
           passkey.id === updated.id ? updated : passkey,
-        ),
-      );
+        );
+        passkeysMemoryCache.set(token, next);
+        return next;
+      });
       setRenameTarget(null);
       setRenameName("");
       notifications.show({ color: "green", message: "名称已更新" });
@@ -597,9 +608,11 @@ export function PasskeyManagementSection({
       if (result.status !== 200) {
         throw new Error(responseMessage(result.body, result.status));
       }
-      setPasskeys((current) =>
-        current.filter((passkey) => passkey.id !== deleteTarget.id),
-      );
+      setPasskeys((current) => {
+        const next = current.filter((passkey) => passkey.id !== deleteTarget.id);
+        passkeysMemoryCache.set(token, next);
+        return next;
+      });
       setDeleteTarget(null);
       setDeletePassword("");
       notifications.show({ color: "green", message: "网站密钥已删除" });

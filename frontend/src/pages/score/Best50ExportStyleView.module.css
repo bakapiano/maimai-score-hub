@@ -124,16 +124,33 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #1f2937;
-  color: #e2e8f0;
+  border-radius: 3px;
+  background: light-dark(rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.14));
+  color: rgba(255, 255, 255, 0.88);
   font-size: clamp(8px, 3.8cqw, 10px);
   font-weight: 700;
   line-height: 1;
   pointer-events: none;
 }
 
+.coverFallback[data-failed="true"] {
+  background: rgba(15, 23, 42, 0.45);
+}
+
 .cover {
   object-fit: cover;
+  opacity: 0;
+  transition: opacity var(--msh-enter-duration, 180ms)
+    var(--msh-enter-easing, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.cover[data-loaded="true"] {
+  opacity: 1;
+}
+
+.cover[data-instant="true"] {
+  opacity: 1;
+  transition: none;
 }
 
 .cardText {

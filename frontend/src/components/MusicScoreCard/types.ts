@@ -30,6 +30,7 @@ export interface MusicScoreCardProps {
   bpm?: number | null;
   noteDesigner?: string | null;
   dxScore?: string | null;
+  eagerCover?: boolean;
 }
 
 export interface DetailedMusicScoreCardProps extends MusicScoreCardProps {

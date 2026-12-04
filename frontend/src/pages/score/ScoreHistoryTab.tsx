@@ -12,6 +12,7 @@ import {
   fetchScoreHistoryFeed,
 } from "../../api/scoreChanges";
 import { BrandLoader } from "../../components/BrandLoader";
+import { HistoryCardListSkeleton } from "../../components/LoadingPlaceholders";
 import {
   DesktopFilterCard,
   MobileFilterModalButton,
@@ -156,11 +157,7 @@ function HistoryResults({
   musicMap: Map<string, MusicRow>;
 }) {
   if (loadingDay) {
-    return (
-      <Center mih="30dvh">
-        <BrandLoader compact />
-      </Center>
-    );
+    return <HistoryCardListSkeleton count={3} />;
   }
   if (error && visibleItems.length === 0) {
     return (
@@ -186,7 +183,7 @@ function HistoryResults({
     );
   }
   return (
-    <Stack gap="sm">
+    <Stack key={selectedDay} gap="sm" className="msh-view-enter">
       <ScoreHistoryCards items={visibleItems} musicMap={musicMap} />
       {error ? <Text c="red">{error}</Text> : null}
     </Stack>

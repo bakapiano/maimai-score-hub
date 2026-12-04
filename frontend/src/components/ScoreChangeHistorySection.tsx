@@ -6,7 +6,6 @@ import {
   Collapse,
   Group,
   Image,
-  Loader,
   Paper,
   Stack,
   Text,
@@ -29,6 +28,7 @@ import {
   renderRank,
   type DetailedMusicScoreCardProps,
 } from "./MusicScoreCard";
+import { HistoryCardListSkeleton } from "./LoadingPlaceholders";
 import classes from "./ScoreDetailModal.module.css";
 
 const ASSET_BASE = "/mai/pic";
@@ -323,9 +323,9 @@ export function ScoreChangeHistorySection({
             离线模式下无法读取成绩历史。
           </Text>
         ) : loading ? (
-          <Center py="md">
-            <Loader size="sm" />
-          </Center>
+          <Box py="xs">
+            <HistoryCardListSkeleton count={2} compact />
+          </Box>
         ) : error && !items.length ? (
           <Stack gap="xs" align="flex-start">
             <Text size="sm" c="red">
@@ -344,7 +344,7 @@ export function ScoreChangeHistorySection({
             暂无成绩变化记录（仅记录功能上线后的更新）。
           </Text>
         ) : (
-          <Stack gap="xs">
+          <Stack gap="xs" className="msh-view-enter">
             {items.map((change) => (
               <ScoreChangeHistoryRow
                 key={change.id}

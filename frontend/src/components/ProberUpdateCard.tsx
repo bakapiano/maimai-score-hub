@@ -224,7 +224,7 @@ function DivingFishPanel({
         />
 
         {configured && !editing ? (
-          <Group grow w="100%" align="center" gap="xs">
+          <Group key="view" grow w="100%" align="center" gap="xs" className="msh-view-enter">
             <Button
               onClick={onBeginEdit}
               disabled={interactionDisabled}
@@ -246,6 +246,8 @@ function DivingFishPanel({
           </Group>
         ) : (
           <Tabs
+            key="edit"
+            className="msh-view-enter"
             keepMounted={false}
             value={mode}
             onChange={(value) =>
@@ -402,7 +404,7 @@ function LxnsPanel({
         />
 
         {configured && !editing ? (
-          <Group grow w="100%" align="center" gap="xs">
+          <Group key="view" grow w="100%" align="center" gap="xs" className="msh-view-enter">
             <Button
               onClick={onBeginEdit}
               disabled={interactionDisabled}
@@ -423,7 +425,7 @@ function LxnsPanel({
             </Button>
           </Group>
         ) : (
-          <Stack gap="sm">
+          <Stack key="edit" gap="sm" className="msh-view-enter">
             <PasswordInput
               label="Personal Token"
               placeholder="输入 personal token"

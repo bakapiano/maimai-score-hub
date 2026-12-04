@@ -4,7 +4,10 @@ import type { MusicChartPayload, MusicRow } from "../../types/music";
 import type { SyncScore } from "../../types/syncScore";
 import { getCoverUrl } from "../../components/MusicScoreCard";
 import classes from "./Best50ExportStyleView.module.css";
-import { useDeferredVisibleSrc } from "../../utils/deferredImage";
+import {
+  markImageSrcLoaded,
+  useDeferredVisibleSrc,
+} from "../../utils/deferredImage";
 
 const ASSET_BASE = "/mai/pic";
 
@@ -280,25 +283,48 @@ function buildCards(
   );
 }
 
-function CoverImage({ src, alt }: { src: string; alt: string }) {
+function CoverImage({
+  src,
+  alt,
+  eager = false,
+}: {
+  src: string;
+  alt: string;
+  eager?: boolean;
+}) {
   const [failed, setFailed] = useState(false);
-  const [coverRef, deferredSrc] = useDeferredVisibleSrc<HTMLDivElement>(
-    failed ? null : src,
+  const [coverRef, deferredSrc, , alreadyLoaded] =
+    useDeferredVisibleSrc<HTMLDivElement>(failed ? null : src, {
+      disabled: eager,
+    });
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(() =>
+    alreadyLoaded ? src : null,
   );
+  const isLoaded = alreadyLoaded || loadedSrc === deferredSrc;
 
   return (
     <>
-      <div ref={coverRef} className={classes.coverFallback}>
+      <div
+        ref={coverRef}
+        className={classes.coverFallback}
+        data-failed={failed || undefined}
+      >
         {failed ? "No Cover" : null}
       </div>
       {deferredSrc && !failed ? (
         <img
           className={classes.cover}
+          data-instant={alreadyLoaded || undefined}
+          data-loaded={isLoaded || undefined}
           src={deferredSrc}
           alt={alt}
-          loading="lazy"
-          decoding="async"
+          loading={eager || alreadyLoaded ? "eager" : "lazy"}
+          decoding={alreadyLoaded ? "sync" : "async"}
           referrerPolicy="no-referrer"
+          onLoad={() => {
+            markImageSrcLoaded(deferredSrc);
+            setLoadedSrc(deferredSrc);
+          }}
           onError={() => setFailed(true)}
         />
       ) : null}
@@ -306,60 +332,15 @@ function CoverImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function ExportScoreCard({
-  card,
-  onClick,
-  interactive = true,
-}: {
-  card: ExportCard;
-  onClick?: () => void;
-  interactive?: boolean;
-}) {
-  const chartIndex = card.chartIndex;
-  const textColor = "#ffffff";
+function ExportCardBadges({ card }: { card: ExportCard }) {
   const rank = getRankFromScore(card.scoreText);
   const rankAsset = rank ? RANK_ASSET[rank] : null;
   const fcAsset = card.fc ? FC_ASSET[card.fc.toLowerCase()] : null;
   const fsAsset = card.fs ? FS_ASSET[card.fs.toLowerCase()] : null;
   const typeAsset = card.type === "dx" ? "DX.png" : "SD.png";
-  const ratingText =
-    typeof card.rating === "number" ? Math.round(card.rating) : "-";
 
-  const content = (
+  return (
     <>
-      <div
-        className={classes.cardBg}
-        style={
-          {
-            "--card-level-color": LEVEL_COLORS[chartIndex] ?? "#888",
-          } as CSSProperties
-        }
-      />
-      <CoverImage src={getCoverUrl(card.musicId)} alt={card.title} />
-      <div
-        className={`${classes.cardText} ${classes.cardTitle}`}
-        style={{ color: textColor }}
-        title={card.title}
-      >
-        {card.title}
-      </div>
-      <div
-        className={`${classes.cardText} ${classes.scoreText}`}
-        style={{ color: textColor }}
-      >
-        {card.scoreText ?? "N/A"}
-      </div>
-      <div
-        className={`${classes.cardText} ${classes.detailText}`}
-        style={{ color: textColor }}
-      >
-        {card.detailLevelText} {"\u2192"} {ratingText}
-      </div>
-      {card.dxScoreText ? (
-        <div className={classes.dxScoreText} style={{ color: textColor }}>
-          {card.dxScoreText}
-        </div>
-      ) : null}
       <img className={classes.typeBadge} src={asset(typeAsset)} alt="" />
       {rankAsset ? (
         <img className={classes.rankBadge} src={asset(rankAsset)} alt="" />
@@ -389,6 +370,66 @@ function ExportScoreCard({
           alt=""
         />
       ) : null}
+    </>
+  );
+}
+
+function ExportScoreCard({
+  card,
+  onClick,
+  interactive = true,
+  eagerCover = false,
+}: {
+  card: ExportCard;
+  onClick?: () => void;
+  interactive?: boolean;
+  eagerCover?: boolean;
+}) {
+  const chartIndex = card.chartIndex;
+  const textColor = "#ffffff";
+  const ratingText =
+    typeof card.rating === "number" ? Math.round(card.rating) : "-";
+
+  const content = (
+    <>
+      <div
+        className={classes.cardBg}
+        style={
+          {
+            "--card-level-color": LEVEL_COLORS[chartIndex] ?? "#888",
+          } as CSSProperties
+        }
+      />
+      <CoverImage
+        src={getCoverUrl(card.musicId)}
+        alt={card.title}
+        eager={eagerCover}
+      />
+      <div
+        className={`${classes.cardText} ${classes.cardTitle}`}
+        style={{ color: textColor }}
+        title={card.title}
+      >
+        {card.title}
+      </div>
+      <div
+        className={`${classes.cardText} ${classes.scoreText}`}
+        style={{ color: textColor }}
+      >
+        {card.scoreText ?? "N/A"}
+      </div>
+      <div
+        className={`${classes.cardText} ${classes.detailText}`}
+        style={{ color: textColor }}
+      >
+        {card.detailLevelText} {"\u2192"} {ratingText}
+      </div>
+      {card.dxScoreText ? (
+        <div className={classes.dxScoreText} style={{ color: textColor }}>
+          {card.dxScoreText}
+        </div>
+      ) : null}
+      <ExportCardBadges card={card} />
       <div
         className={classes.musicId}
         style={
@@ -424,17 +465,20 @@ function ExportScoreCard({
 
 function CardGrid({
   cards,
+  eagerCount = 0,
   onScoreClick,
 }: {
   cards: ExportCard[];
+  eagerCount?: number;
   onScoreClick: Props["onScoreClick"];
 }) {
   return (
     <div className={classes.cardGrid}>
-      {cards.map((card) => (
+      {cards.map((card, idx) => (
         <ExportScoreCard
           key={`${card.isNew ? "new" : "old"}-${card.musicId}-${card.type}-${card.chartIndex}`}
           card={card}
+          eagerCover={idx < eagerCount}
           onClick={() => onScoreClick(card.score, card.ranking, card.isNew)}
         />
       ))}
@@ -457,7 +501,7 @@ export function Best50ExportStyleCardPreview({
 
   return (
     <div className={classes.singleCardPreview}>
-      <ExportScoreCard card={card} interactive={false} />
+      <ExportScoreCard card={card} interactive={false} eagerCover />
     </div>
   );
 }
@@ -516,7 +560,11 @@ export function Best50ExportStyleView({
         {isEmpty ? (
           <PlaceholderCardGrid count={PLACEHOLDER_B15_COUNT} prefix="b15" />
         ) : (
-          <CardGrid cards={newCards} onScoreClick={onScoreClick} />
+          <CardGrid
+            cards={newCards}
+            eagerCount={newCards.length}
+            onScoreClick={onScoreClick}
+          />
         )}
       </section>
 
@@ -530,7 +578,11 @@ export function Best50ExportStyleView({
         {isEmpty ? (
           <PlaceholderCardGrid count={PLACEHOLDER_B35_COUNT} prefix="b35" />
         ) : (
-          <CardGrid cards={oldCards} onScoreClick={onScoreClick} />
+          <CardGrid
+            cards={oldCards}
+            eagerCount={12}
+            onScoreClick={onScoreClick}
+          />
         )}
       </section>
     </div>

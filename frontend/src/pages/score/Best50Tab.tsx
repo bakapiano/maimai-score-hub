@@ -23,6 +23,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
 import { AppCard } from "../../components/AppCard";
+import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
 import { apiUrl } from "../../api/baseUrl";
 import type { SyncScore } from "../../types/syncScore";
 import { downloadBlob } from "../../utils/downloadBlob";
@@ -263,14 +264,16 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
         <Stack gap="lg">
           <Best50RatingCard ratingSummary={ratingSummary} />
           {viewMode === "export" ? (
-            <Best50ExportStyleView
-              ratingSummary={ratingSummary}
-              musicMap={musicMap}
-              chartMap={chartMap}
-              onScoreClick={handleScoreClick}
-            />
+            <div key="export" className="msh-view-enter">
+              <Best50ExportStyleView
+                ratingSummary={ratingSummary}
+                musicMap={musicMap}
+                chartMap={chartMap}
+                onScoreClick={handleScoreClick}
+              />
+            </div>
           ) : (
-            <>
+            <Stack key="cards" gap="lg" className="msh-view-enter">
               <Stack gap={8}>
                 <Title size="h3" order={5}>
                   现版本 Best 15
@@ -304,6 +307,7 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
                               : parseInt(music?.bpm as string) || null
                           }
                           noteDesigner={chart?.charter || null}
+                          eagerCover
                         />
                       </div>
                     );
@@ -351,6 +355,7 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
                               : parseInt(music?.bpm as string) || null
                           }
                           noteDesigner={chart?.charter || null}
+                          eagerCover={idx < 12}
                         />
                       </div>
                     );
@@ -363,14 +368,16 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
                     ))}
                 </div>
               </Stack>
-            </>
+            </Stack>
           )}
         </Stack>
+      ) : loading ? (
+        <ScoreGridSkeleton sections={2} tilesPerSection={8} tileSize={96} />
       ) : (
         <AppCard>
           <Group justify="center">
             <Text c="dimmed" size="sm">
-              {loading ? "加载中..." : "暂无 B50 数据"}
+              暂无 B50 数据
             </Text>
           </Group>
         </AppCard>

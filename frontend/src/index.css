@@ -7,6 +7,9 @@
   --msh-mobile-bottom-nav-height: 0px;
   --msh-wco-left-inset: 0px;
   --msh-wco-right-inset: 0px;
+  --msh-enter-duration: 180ms;
+  --msh-enter-easing: cubic-bezier(0.22, 1, 0.36, 1);
+  --msh-enter-offset: 4px;
 }
 
 .msh-safe-header {
@@ -129,6 +132,44 @@
 /* Prevent Mantine AppShell.Main from creating its own scrollbar */
 .mantine-AppShell-main {
   overflow: visible !important;
+}
+
+@keyframes msh-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--msh-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.msh-view-enter {
+  animation: msh-view-enter var(--msh-enter-duration) var(--msh-enter-easing)
+    both;
+}
+
+/* Prevent nested entrance containers/cards from double-animating */
+.msh-view-enter .msh-view-enter,
+.msh-view-enter .msh-card-enter {
+  animation: none;
+}
+
+.msh-view-pending {
+  opacity: 0.62;
+  transition: opacity 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msh-view-enter,
+  .msh-card-enter {
+    animation: none !important;
+  }
+
+  .msh-view-pending {
+    transition: none;
+  }
 }
 
 /* Disable Mantine default active press effect (translateY) to prevent button shift */

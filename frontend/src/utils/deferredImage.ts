@@ -1,7 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 
+export const SOFT_LOADING_PLACEHOLDER =
+  "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><rect width='100%25' height='100%25' fill='rgba(128,128,128,0.14)'/></svg>";
+
 export const DEFAULT_IMAGE_PLACEHOLDER =
-  "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><rect width='100%25' height='100%25' fill='%23222931'/><text x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%238a8f98' font-size='12'>Cover</text></svg>";
+  "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='96'><rect width='100%25' height='100%25' fill='rgba(128,128,128,0.16)'/><text x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='rgba(128,128,128,0.72)' font-size='12'>Cover</text></svg>";
+
+const MAX_LOADED_IMAGE_CACHE = 2000;
+const loadedImageSrcs = new Set<string>();
+
+export function isImageSrcLoaded(src: string | null | undefined): boolean {
+  return Boolean(src) && loadedImageSrcs.has(src as string);
+}
+
+export function markImageSrcLoaded(src: string | null | undefined): void {
+  if (!src) {
+    return;
+  }
+  if (loadedImageSrcs.size >= MAX_LOADED_IMAGE_CACHE && !loadedImageSrcs.has(src)) {
+    const oldest = loadedImageSrcs.values().next().value;
+    if (oldest !== undefined) {
+      loadedImageSrcs.delete(oldest);
+    }
+  }
+  loadedImageSrcs.add(src);
+}
+
+export function clearLoadedImageSrcCache(): void {
+  loadedImageSrcs.clear();
+}
 
 type IdleCallbackHandle = number;
 type IdleDeadlineLike = {
@@ -32,15 +59,17 @@ export function useDeferredVisibleSrc<T extends Element>(
   }: DeferredVisibleSrcOptions = {},
 ) {
   const ref = useRef<T | null>(null);
+  const alreadyLoaded = isImageSrcLoaded(src);
+  const immediate = disabled || alreadyLoaded;
   const [loadedSrc, setLoadedSrc] = useState<string | undefined>(undefined);
-  const resolvedSrc = disabled
+  const resolvedSrc = immediate
     ? (src ?? undefined)
     : loadedSrc === src
       ? loadedSrc
       : undefined;
 
   useEffect(() => {
-    if (!src || disabled) {
+    if (!src || immediate) {
       return;
     }
 
@@ -100,11 +129,12 @@ export function useDeferredVisibleSrc<T extends Element>(
         win.cancelIdleCallback(idleId);
       }
     };
-  }, [disabled, idleTimeout, rootMargin, src]);
+  }, [immediate, idleTimeout, rootMargin, src]);
 
   return [
     ref,
     resolvedSrc,
     Boolean(src) && resolvedSrc !== src,
+    alreadyLoaded,
   ] as const;
 }

@@ -28,7 +28,7 @@ import {
   subscribeSessionTokens,
 } from "../utils/authSession";
 
-const PROFILE_CACHE_TTL_MS = 10_000;
+const PROFILE_CACHE_TTL_MS = 20_000;
 
 const profileRequests = new Map<string, Promise<AuthProfile | null>>();
 const profileCache = new Map<
