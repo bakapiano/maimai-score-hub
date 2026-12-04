@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#228be6" />
+    <meta name="theme-color" content="#ffffff" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="maimai score hub" />
@@ -26,7 +26,7 @@
             navigator.standalone === true ||
             (window.matchMedia &&
               window.matchMedia(
-                "(display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen)",
+                "(display-mode: standalone), (display-mode: window-controls-overlay), (display-mode: minimal-ui), (display-mode: fullscreen)",
               ).matches)
           ) {
             root.classList.add("msh-standalone");
@@ -34,6 +34,15 @@
           var saved = localStorage.getItem("mantine-color-scheme-value");
           if (saved === "dark" || saved === "light") {
             root.setAttribute("data-msh-boot-scheme", saved);
+          }
+          var prefersDark =
+            saved === "dark" ||
+            (saved !== "light" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) {
+            themeMeta.setAttribute("content", prefersDark ? "#242424" : "#ffffff");
           }
         } catch (e) {}
       })();
@@ -61,6 +70,7 @@
         opacity: 1;
       }
       @media (display-mode: standalone),
+        (display-mode: window-controls-overlay),
         (display-mode: minimal-ui),
         (display-mode: fullscreen) {
         #msh-boot-splash {

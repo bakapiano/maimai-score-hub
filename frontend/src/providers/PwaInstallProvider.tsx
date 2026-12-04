@@ -8,6 +8,7 @@ import {
 
 import {
   PwaInstallContext,
+  STANDALONE_DISPLAY_MODE_QUERY,
   isIos,
   isStandalone,
   type BeforeInstallPromptEvent,
@@ -32,7 +33,7 @@ export function PwaInstallProvider({ children }: { children: ReactNode }) {
       setDeferredPrompt(null);
     };
 
-    const displayModeQuery = window.matchMedia("(display-mode: standalone)");
+    const displayModeQuery = window.matchMedia(STANDALONE_DISPLAY_MODE_QUERY);
     const handleDisplayModeChange = () => {
       setInstalled(isStandalone());
     };

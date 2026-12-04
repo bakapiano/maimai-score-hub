@@ -5,6 +5,8 @@
   --msh-mobile-safe-area-left: 0px;
   --msh-mobile-header-height: 56px;
   --msh-mobile-bottom-nav-height: 0px;
+  --msh-wco-left-inset: 0px;
+  --msh-wco-right-inset: 0px;
 }
 
 .msh-safe-header {
@@ -76,6 +78,45 @@
     max-width: 100% !important;
     height: 100% !important;
     max-height: 100% !important;
+  }
+}
+
+@media (display-mode: window-controls-overlay) {
+  :root {
+    --msh-mobile-header-height: max(40px, env(titlebar-area-height, 40px));
+    --msh-wco-left-inset: env(titlebar-area-x, 0px);
+    --msh-wco-right-inset: max(
+      0px,
+      calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+    );
+  }
+
+  .msh-safe-header {
+    box-sizing: border-box;
+    height: var(--msh-mobile-header-height) !important;
+    padding-left: max(var(--msh-mobile-safe-area-left), var(--msh-wco-left-inset));
+    padding-right: max(
+      var(--msh-mobile-safe-area-right),
+      var(--msh-wco-right-inset)
+    );
+    app-region: drag;
+    -webkit-app-region: drag;
+    user-select: none;
+  }
+
+  .msh-safe-header a,
+  .msh-safe-header button,
+  .msh-safe-header input,
+  .msh-safe-header [role="button"],
+  .msh-safe-header .msh-wco-no-drag {
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
+  }
+}
+
+@media (max-width: 48em) and (display-mode: window-controls-overlay) {
+  :root {
+    --msh-mobile-header-height: max(44px, env(titlebar-area-height, 44px));
   }
 }
 

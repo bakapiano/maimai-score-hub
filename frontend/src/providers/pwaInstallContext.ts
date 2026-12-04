@@ -16,9 +16,12 @@ export type PwaInstallContextValue = {
 export const PwaInstallContext =
   createContext<PwaInstallContextValue | null>(null);
 
+export const STANDALONE_DISPLAY_MODE_QUERY =
+  "(display-mode: standalone), (display-mode: window-controls-overlay)";
+
 export function isStandalone() {
   if (typeof window === "undefined") {return false;}
-  if (window.matchMedia("(display-mode: standalone)").matches) {return true;}
+  if (window.matchMedia(STANDALONE_DISPLAY_MODE_QUERY).matches) {return true;}
 
   const navigatorWithStandalone = navigator as Navigator & {
     standalone?: boolean;

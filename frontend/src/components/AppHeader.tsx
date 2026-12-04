@@ -11,6 +11,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { syncAndroidStatusBar } from "../features/android-update/androidSystemBar";
+import { cssColorToOpaqueHex } from "../features/android-update/androidSystemBarColor";
 import { HeaderProfileCard, type MiniProfile } from "./MiniProfileCard";
 import classes from "./AppHeader.module.css";
 import { cdnUrl } from "../api/cdnUrl";
@@ -58,6 +59,20 @@ export function AppHeader({
         ".msh-safe-header",
       );
       if (header) {
+        const backgroundColor = cssColorToOpaqueHex(
+          window.getComputedStyle(header).backgroundColor,
+        );
+        if (backgroundColor) {
+          let themeMeta = document.querySelector<HTMLMetaElement>(
+            'meta[name="theme-color"]',
+          );
+          if (!themeMeta) {
+            themeMeta = document.createElement("meta");
+            themeMeta.name = "theme-color";
+            document.head.appendChild(themeMeta);
+          }
+          themeMeta.content = backgroundColor;
+        }
         syncAndroidStatusBar(header, colorScheme === "light");
       }
     });
@@ -75,34 +90,38 @@ export function AppHeader({
         visibleFrom="sm"
         style={{ flexWrap: "nowrap", overflow: "hidden" }}
       >
-        <Group
-          gap="sm"
-          wrap="nowrap"
-          style={{
-            minWidth: 0,
-            overflow: "hidden",
-            flex: 1,
-            cursor: "pointer",
-          }}
+        <UnstyledButton
+          type="button"
+          className={`${classes.brandButton} msh-wco-no-drag`}
           onClick={() => navigate("/")}
         >
-          <Box w={36} h={36}>
+          <Box className={classes.brandIcon}>
             <Image
               src={cdnUrl("/favicon.webp")}
               alt="app icon"
-              width={36}
-              height={36}
+              w="100%"
+              h="100%"
               fit="cover"
               style={{
                 transformOrigin: "center",
               }}
             />
           </Box>
-          <Text fw={700} lineClamp={1} style={{ minWidth: 0 }}>
+          <Text
+            fw={700}
+            lineClamp={1}
+            className={classes.brandTitle}
+            style={{ minWidth: 0 }}
+          >
             maimai score hub
           </Text>
-        </Group>
-        <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+        </UnstyledButton>
+        <Group
+          gap="xs"
+          wrap="nowrap"
+          className="msh-wco-no-drag"
+          style={{ flexShrink: 0 }}
+        >
           {rightSection ??
             (showProfile ? (
               hideDesktopProfile ? null : (
@@ -110,6 +129,7 @@ export function AppHeader({
                   profile={profile ?? null}
                   onLogout={onLogout}
                   offline={offline}
+                  menuItems={profileMenuItems}
                 />
               )
             ) : (
@@ -147,10 +167,9 @@ export function AppHeader({
                 showUsernameOnMobile
               />
             ) : (
-              <Group
-                gap="sm"
-                wrap="nowrap"
-                style={{ minWidth: 0, cursor: "pointer" }}
+              <UnstyledButton
+                type="button"
+                className={`${classes.brandButton} msh-wco-no-drag`}
                 onClick={() => navigate("/")}
               >
                 <Box w={32} h={32} style={{ flexShrink: 0 }}>
@@ -165,7 +184,7 @@ export function AppHeader({
                 <Text fw={700} lineClamp={1} style={{ minWidth: 0 }}>
                   maimai score hub
                 </Text>
-              </Group>
+              </UnstyledButton>
             ))}
         </Box>
         {!rightSection ? helpButton : null}

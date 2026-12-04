@@ -1,3 +1,23 @@
+.brandButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.brandIcon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.brandTitle {
+  font-size: var(--mantine-font-size-md);
+}
+
 .helpButton {
   height: 30px;
   padding: 0 11px 0 8px;
@@ -23,4 +43,26 @@
     rgba(34, 139, 230, 0.16),
     rgba(77, 171, 247, 0.22)
   );
+}
+
+@media (display-mode: window-controls-overlay) {
+  .brandButton {
+    gap: 8px;
+  }
+
+  .brandIcon {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .brandTitle {
+    font-size: var(--mantine-font-size-sm);
+  }
+
+  .helpButton {
+    height: 26px;
+    padding: 0 10px 0 7px;
+  }
 }

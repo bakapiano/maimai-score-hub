@@ -265,7 +265,7 @@ export default function AuthedLayout() {
 
   const canvasBg = colorScheme === "dark" ? "#121316" : "#f7f8fa";
 
-  const mobileProfileMenuItems = (
+  const profileMenuItems = (
     <Menu.Item
       leftSection={<IconSettings size={16} />}
       onClick={() => navigate("/app/settings")}
@@ -290,7 +290,7 @@ export default function AuthedLayout() {
           onLogout={handleLogout}
           offline={offline}
           hideDesktopProfile
-          profileMenuItems={mobileProfileMenuItems}
+          profileMenuItems={profileMenuItems}
         />
       </AppShell.Header>
 
@@ -337,7 +337,7 @@ export default function AuthedLayout() {
           </Box>
 
           <Box
-            h="var(--msh-mobile-header-height)"
+            h={56}
             px="md"
             style={{
               flexShrink: 0,
@@ -351,6 +351,7 @@ export default function AuthedLayout() {
               profile={profile}
               onLogout={handleLogout}
               offline={offline}
+              menuItems={profileMenuItems}
               menuPosition="top-start"
               fullWidth
             />
