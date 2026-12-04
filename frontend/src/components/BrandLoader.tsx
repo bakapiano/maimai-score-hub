@@ -1,6 +1,6 @@
 import { forwardRef, type CSSProperties } from "react";
 import type { MantineLoaderComponent } from "@mantine/core";
-import { cdnUrl } from "../api/cdnUrl";
+import { BRAND_LOGO_DATA_URI } from "./brandLogoDataUri";
 import "./BrandLoader.css";
 
 /**
@@ -40,7 +40,7 @@ export function BrandLoader({
       <img
         className="msh-brand-loader-logo"
         data-compact={compact ? "true" : undefined}
-        src={cdnUrl("/favicon.webp")}
+        src={BRAND_LOGO_DATA_URI}
         alt=""
       />
       <span
