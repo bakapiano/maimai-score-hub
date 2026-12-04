@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "async_hooks";
 
 import { REQUEST_PRIORITY_BACKGROUND } from "./request-priority.ts";
 
-const REQUEST_INTERVAL_MS = 2_500;
+const REQUEST_INTERVAL_MS = 834;
 const INITIAL_FREEZE_DURATION_MS = 60_000;
 const MAX_FREEZE_DURATION_MS = 5 * 60_000;
 
