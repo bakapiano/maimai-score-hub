@@ -224,7 +224,7 @@ function DivingFishPanel({
         />
 
         {configured && !editing ? (
-          <Group key="view" grow w="100%" align="center" gap="xs" className="msh-view-enter">
+          <Group key="view" grow w="100%" align="center" gap="xs">
             <Button
               onClick={onBeginEdit}
               disabled={interactionDisabled}
@@ -404,7 +404,7 @@ function LxnsPanel({
         />
 
         {configured && !editing ? (
-          <Group key="view" grow w="100%" align="center" gap="xs" className="msh-view-enter">
+          <Group key="view" grow w="100%" align="center" gap="xs">
             <Button
               onClick={onBeginEdit}
               disabled={interactionDisabled}

@@ -145,15 +145,10 @@
   }
 }
 
-.msh-view-enter {
+.msh-view-enter,
+.msh-card-enter {
   animation: msh-view-enter var(--msh-enter-duration) var(--msh-enter-easing)
     both;
-}
-
-/* Prevent nested entrance containers/cards from double-animating */
-.msh-view-enter .msh-view-enter,
-.msh-view-enter .msh-card-enter {
-  animation: none;
 }
 
 .msh-view-pending {

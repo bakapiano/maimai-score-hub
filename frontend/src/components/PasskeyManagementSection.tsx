@@ -177,7 +177,7 @@ function PasskeyList({
   onDelete: (passkey: PasskeySummary) => void;
 }) {
   return (
-    <Stack gap="xs" className="msh-view-enter">
+    <Stack gap="xs">
       {passkeys.map((passkey) => (
         <Paper key={passkey.id} withBorder p="xs" radius="md">
           <Group justify="space-between" align="flex-start" wrap="nowrap">

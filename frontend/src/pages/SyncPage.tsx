@@ -87,6 +87,8 @@ import {
   type SyncPageLastSyncInfo,
 } from "./syncPageCache";
 import {
+  formatSyncElapsedTime,
+  formatSyncRelativeDate,
   readCachedLastSyncSummary,
   readCachedLastSyncWhenIdle,
   rememberLastSync,
@@ -107,75 +109,6 @@ const DIFFICULTY_NAMES: Record<number, string> = {
   4: "Re:MASTER",
   10: "宴会场",
 };
-
-function formatDate(dateString: string) {
-  const date = new Date(dateString);
-  return date.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatRelativeDate(dateString: string) {
-  const date = new Date(dateString);
-  const now = new Date();
-  const startOfDate = new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate(),
-  );
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  );
-  const daysAgo = Math.round(
-    (startOfToday.getTime() - startOfDate.getTime()) / (24 * 60 * 60 * 1000),
-  );
-  const time = date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  if (daysAgo === 0) {
-    return `今天 ${time}`;
-  }
-  if (daysAgo === 1) {
-    return `昨天 ${time}`;
-  }
-  return formatDate(dateString);
-}
-
-function formatElapsedTime(dateString: string) {
-  const elapsedMs = Math.max(0, Date.now() - new Date(dateString).getTime());
-  const elapsedMinutes = Math.floor(elapsedMs / (60 * 1000));
-  if (elapsedMinutes < 1) {
-    return "刚刚";
-  }
-  if (elapsedMinutes < 60) {
-    return `${elapsedMinutes} 分钟前`;
-  }
-
-  const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24) {
-    return `${elapsedHours} 小时前`;
-  }
-
-  const elapsedDays = Math.floor(elapsedHours / 24);
-  if (elapsedDays < 30) {
-    return `${elapsedDays} 天前`;
-  }
-
-  const elapsedMonths = Math.floor(elapsedDays / 30);
-  if (elapsedMonths < 12) {
-    return `${elapsedMonths} 个月前`;
-  }
-
-  return `${Math.floor(elapsedMonths / 12)} 年前`;
-}
 
 function exportStatusColor(status: string) {
   return status === "success"
@@ -254,7 +187,7 @@ function getSyncStatusView({
     return lastSync
       ? {
           color: "green",
-          label: `上次更新 ${formatElapsedTime(
+          label: `上次更新 ${formatSyncElapsedTime(
             lastSync.lastMergedAt ?? lastSync.updatedAt,
           )}`,
           text: null,
@@ -607,6 +540,7 @@ export default function SyncPage() {
   const [dxnetStats, setDxnetStats] = useState<JobRecentStats | null>(
     () => getCachedDxnetStats()?.value ?? null,
   );
+  const [syncMethodSwitchCount, setSyncMethodSwitchCount] = useState(0);
   const [updateAllDifficulties, setUpdateAllDifficulties] = useState(false);
   const latestRequestSeqRef = useRef(0);
   const initialHydrated = Boolean(profile || initialLastSync);
@@ -1116,6 +1050,9 @@ export default function SyncPage() {
                     />
                   }
                   onChange={(value) => {
+                    if (value !== syncMethod) {
+                      setSyncMethodSwitchCount((count) => count + 1);
+                    }
                     setSyncMethod(value);
                     if (value !== "cabinet_qr") {
                       setQrText("");
@@ -1124,7 +1061,13 @@ export default function SyncPage() {
                 />
 
                 {syncMethod !== "android_local" && (
-                  <Stack key={syncMethod} gap="md" className="msh-view-enter">
+                  <Stack
+                    key={syncMethod}
+                    gap="md"
+                    className={
+                      syncMethodSwitchCount > 0 ? "msh-view-enter" : undefined
+                    }
+                  >
                     {syncMethod === "dxnet_bot" && showDxnetHealthWarning && (
                   <Alert
                     color="orange"
@@ -1320,7 +1263,7 @@ export default function SyncPage() {
                   <SyncMetric icon={<IconClock size={18} />} label="最近同步">
                     <Text size="sm" fw={600}>
                       {lastSync
-                        ? formatRelativeDate(
+                        ? formatSyncRelativeDate(
                             lastSync.lastMergedAt ?? lastSync.updatedAt,
                           )
                         : "暂无记录"}

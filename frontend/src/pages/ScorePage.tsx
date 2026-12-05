@@ -276,22 +276,18 @@ function ScorePageTabs({
       </Tabs.List>
 
       <Tabs.Panel value="best" pt="md">
-        <div className="msh-view-enter">
-          <Best50Tab scores={scores} loading={loading} />
-        </div>
+        <Best50Tab scores={scores} loading={loading} />
       </Tabs.Panel>
 
       <Tabs.Panel value="levels" pt="md">
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
-            <div className="msh-view-enter">
-              <LevelScoresTab
-                scores={scores}
-                musics={musics}
-                lastSyncAt={lastSyncAt}
-                loading={loading}
-              />
-            </div>
+            <LevelScoresTab
+              scores={scores}
+              musics={musics}
+              lastSyncAt={lastSyncAt}
+              loading={loading}
+            />
           </Suspense>
         </ChunkErrorBoundary>
       </Tabs.Panel>
@@ -299,14 +295,12 @@ function ScorePageTabs({
       <Tabs.Panel value="versions" pt="md">
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
-            <div className="msh-view-enter">
-              <VersionScoresTab
-                scores={scores}
-                musics={musics}
-                lastSyncAt={lastSyncAt}
-                loading={loading}
-              />
-            </div>
+            <VersionScoresTab
+              scores={scores}
+              musics={musics}
+              lastSyncAt={lastSyncAt}
+              loading={loading}
+            />
           </Suspense>
         </ChunkErrorBoundary>
       </Tabs.Panel>
@@ -314,9 +308,7 @@ function ScorePageTabs({
       <Tabs.Panel value="history" pt="md">
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
-            <div className="msh-view-enter">
-              <ScoreHistoryTab />
-            </div>
+            <ScoreHistoryTab />
           </Suspense>
         </ChunkErrorBoundary>
       </Tabs.Panel>
@@ -324,9 +316,7 @@ function ScorePageTabs({
       <Tabs.Panel value="all" pt="md">
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
-            <div className="msh-view-enter">
-              <AllScoresTab scores={scores} loading={loading} error={error} />
-            </div>
+            <AllScoresTab scores={scores} loading={loading} error={error} />
           </Suspense>
         </ChunkErrorBoundary>
       </Tabs.Panel>

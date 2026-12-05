@@ -292,7 +292,7 @@ export function SessionManagementSection({
             暂无可管理的设备会话
           </Text>
         ) : (
-          <Stack gap="xs" className="msh-view-enter">
+          <Stack gap="xs">
             {sessions.map((session) => (
               <SessionRow
                 key={session.id}

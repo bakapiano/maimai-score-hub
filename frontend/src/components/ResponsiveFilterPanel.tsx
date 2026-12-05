@@ -47,7 +47,11 @@ export function MobileFilterModalButton({
           inner: "msh-safe-modal-inner",
           content: "msh-safe-modal-content",
         }}
-        transitionProps={{ transition: "fade", duration: 120 }}
+        transitionProps={{
+          transition: "fade",
+          duration: 150,
+          timingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
       >
         {children}
       </Modal>

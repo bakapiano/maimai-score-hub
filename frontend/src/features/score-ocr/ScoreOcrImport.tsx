@@ -359,8 +359,9 @@ export function ScoreOcrImport({
           body: classes.modalBody,
         }}
         transitionProps={{
-          transition: fullScreen ? "slide-up" : "fade-down",
+          transition: fullScreen ? "slide-up" : "fade-up",
           duration: 180,
+          timingFunction: "cubic-bezier(0.22, 1, 0.36, 1)",
         }}
         closeOnClickOutside={lightboxIndex === null && !recognizing && !saving}
         closeOnEscape={lightboxIndex === null && !recognizing && !saving}

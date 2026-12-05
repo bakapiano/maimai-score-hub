@@ -636,11 +636,7 @@ export function VersionScoresTab({
           mih={200}
           className={isPending ? "msh-view-pending" : undefined}
         >
-          <Stack
-            key={`${current.versionKey}-${platePlan}`}
-            gap="md"
-            className="msh-view-enter"
-          >
+          <Stack gap="md">
             <ScoreSummaryCard
               rankSummary={visibleSummary.rankSummary}
               statusSummary={visibleSummary.statusSummary}
@@ -649,15 +645,20 @@ export function VersionScoresTab({
               onFilterChange={setPageFilter}
             />
             <DesktopFilterCard>{versionFilterContent}</DesktopFilterCard>
-            <PlateGridView
-              levels={visibleLevels}
-              plan={platePlan}
-              completionMode={completionMode}
-              onCardClick={handleScoreClick}
-              pageFilter={pageFilter}
-              sectionFilters={sectionFilters}
-              onSectionFilterChange={setSectionFilter}
-            />
+            <div
+              key={`${current.versionKey}-${platePlan}`}
+              className="msh-view-enter"
+            >
+              <PlateGridView
+                levels={visibleLevels}
+                plan={platePlan}
+                completionMode={completionMode}
+                onCardClick={handleScoreClick}
+                pageFilter={pageFilter}
+                sectionFilters={sectionFilters}
+                onSectionFilterChange={setSectionFilter}
+              />
+            </div>
           </Stack>
         </Box>
       )}

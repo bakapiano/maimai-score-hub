@@ -6,6 +6,75 @@ import {
 import { runWhenIdle, scheduleIdleTask } from "../utils/idle";
 import type { LatestSyncPayload, SyncPageLastSyncInfo } from "./syncPageCache";
 
+export function formatSyncDate(dateString: string) {
+  const date = new Date(dateString);
+  return date.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function formatSyncRelativeDate(dateString: string) {
+  const date = new Date(dateString);
+  const now = new Date();
+  const startOfDate = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  );
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  );
+  const daysAgo = Math.round(
+    (startOfToday.getTime() - startOfDate.getTime()) / (24 * 60 * 60 * 1000),
+  );
+  const time = date.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (daysAgo === 0) {
+    return `今天 ${time}`;
+  }
+  if (daysAgo === 1) {
+    return `昨天 ${time}`;
+  }
+  return formatSyncDate(dateString);
+}
+
+export function formatSyncElapsedTime(dateString: string) {
+  const elapsedMs = Math.max(0, Date.now() - new Date(dateString).getTime());
+  const elapsedMinutes = Math.floor(elapsedMs / (60 * 1000));
+  if (elapsedMinutes < 1) {
+    return "刚刚";
+  }
+  if (elapsedMinutes < 60) {
+    return `${elapsedMinutes} 分钟前`;
+  }
+
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) {
+    return `${elapsedHours} 小时前`;
+  }
+
+  const elapsedDays = Math.floor(elapsedHours / 24);
+  if (elapsedDays < 30) {
+    return `${elapsedDays} 天前`;
+  }
+
+  const elapsedMonths = Math.floor(elapsedDays / 30);
+  if (elapsedMonths < 12) {
+    return `${elapsedMonths} 个月前`;
+  }
+
+  return `${Math.floor(elapsedMonths / 12)} 年前`;
+}
+
 export function normalizeLastSync(
   data: LatestSyncPayload | null | undefined,
 ): SyncPageLastSyncInfo | null {

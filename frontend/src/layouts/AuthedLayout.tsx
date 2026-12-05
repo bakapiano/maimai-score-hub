@@ -374,7 +374,11 @@ export default function AuthedLayout() {
       >
         {currentPage && (
           <Box visibleFrom="sm" pt="lg" pb="xs" px="md">
-            <div style={{ maxWidth: 838, margin: "0 auto" }}>
+            <div
+              key={location.pathname}
+              className="msh-view-enter"
+              style={{ maxWidth: 838, margin: "0 auto" }}
+            >
               <PageHeader
                 title={currentPage.title}
                 hideDescriptionOnMobile
