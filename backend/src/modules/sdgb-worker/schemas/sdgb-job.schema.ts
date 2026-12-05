@@ -46,7 +46,7 @@ export class SdgbJobEntity {
   @Prop({ required: true, type: String, index: true })
   jobType!: SdgbJobType;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ required: true, type: String })
   lane!: SdgbWorkerLane;
 
   @Prop({ required: true, type: Number, default: 1 })
@@ -64,7 +64,7 @@ export class SdgbJobEntity {
   @Prop({ type: String, default: null })
   stage!: SdgbJobStage | null;
 
-  @Prop({ type: String, default: 'not_required', index: true })
+  @Prop({ type: String, default: 'not_required' })
   cleanupStatus!: SdgbSessionCleanupStatus;
 
   @Prop({ type: String, default: null })
@@ -124,7 +124,7 @@ export class SdgbJobEntity {
   @Prop({ type: String, default: null })
   executionToken!: string | null;
 
-  @Prop({ type: String, default: null, index: true })
+  @Prop({ type: String, default: null })
   executionWorkerId!: string | null;
 
   @Prop({ type: Number, default: null })
@@ -159,13 +159,13 @@ export class SdgbJobEntity {
   outcomeUnknown!: boolean;
 
   /** Optional tag the producer can set so it can find back its own job. */
-  @Prop({ type: String, default: null, index: true })
+  @Prop({ type: String, default: null })
   requesterTag!: string | null;
 
-  @Prop({ type: String, default: null, index: true })
+  @Prop({ type: String, default: null })
   ownerUserId!: string | null;
 
-  @Prop({ type: String, default: null, index: true })
+  @Prop({ type: String, default: null })
   ownerFriendCode!: string | null;
 
   createdAt!: Date;
@@ -179,9 +179,9 @@ export const SdgbJobSchema = SchemaFactory.createForClass(SdgbJobEntity);
 // enough for the producer to read the result.
 SdgbJobSchema.index({ createdAt: 1 }, { expireAfterSeconds: 24 * 60 * 60 });
 
-// Hot-path compound indexes. The individual status_1 / jobType_1 /
-// requesterTag_1 single-field indexes above can't serve the dispatcher
-// queries that combine them, leading to COLLSCAN on 49k+ rows.
+// Hot-path compound indexes. The individual status_1 / jobType_1
+// single-field indexes above can't serve the dispatcher queries that
+// combine them, leading to COLLSCAN on 49k+ rows.
 SdgbJobSchema.index({ status: 1, jobType: 1 }, { name: 'status_type' });
 SdgbJobSchema.index(
   { status: 1, lane: 1, retryAt: 1, createdAt: 1 },
@@ -195,15 +195,6 @@ SdgbJobSchema.index(
     partialFilterExpression: { idempotencyKey: { $type: 'string' } },
   },
 );
-SdgbJobSchema.index(
-  { executionWorkerId: 1, status: 1 },
-  { name: 'execution_worker_status' },
-);
-SdgbJobSchema.index({ lane: 1, createdAt: -1 }, { name: 'lane_created' });
-SdgbJobSchema.index(
-  { jobType: 1, requesterTag: 1, createdAt: -1 },
-  { name: 'by_requester' },
-);
 
 // Admin-dashboard hot paths (added 2026-05-30 after a 339s /status call):
 //   - status_createdAt: serves `findOne({status:'queued'}).sort({createdAt:1})`
@@ -215,8 +206,4 @@ SdgbJobSchema.index({ updatedAt: -1 }, { name: 'updatedAt_desc' });
 SdgbJobSchema.index(
   { ownerUserId: 1, jobType: 1, status: 1, createdAt: -1 },
   { name: 'owner_type_status' },
-);
-SdgbJobSchema.index(
-  { ownerUserId: 1, cleanupStatus: 1, cleanupBlockedUntil: 1 },
-  { name: 'owner_cleanup' },
 );

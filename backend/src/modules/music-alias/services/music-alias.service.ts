@@ -61,6 +61,19 @@ type StoredAliasRow = {
   syncedAt: Date | string;
 };
 
+type ExistingAliasRow = {
+  _id: unknown;
+  sourceMusicId: string;
+  normalizedAlias: string;
+  alias: string;
+  musicIds: string[];
+};
+
+type SourceSyncOutcome = {
+  summary: MusicAliasSourceSyncSummary;
+  mutated: boolean;
+};
+
 @Injectable()
 export class MusicAliasService {
   private readonly logger = new Logger(MusicAliasService.name);
@@ -99,7 +112,12 @@ export class MusicAliasService {
       );
     }
 
-    await this.redis.del(this.publicCacheKey());
+    const mutated =
+      (yuzuchan.status === 'fulfilled' && yuzuchan.value.mutated) ||
+      (lxns.status === 'fulfilled' && lxns.value.mutated);
+    if (mutated) {
+      await this.redis.del(this.publicCacheKey());
+    }
     return summary;
   }
 
@@ -166,7 +184,7 @@ export class MusicAliasService {
   private async syncYuzuchan(
     musicIds: ReadonlySet<string>,
     signal?: AbortSignal,
-  ): Promise<MusicAliasSourceSyncSummary> {
+  ): Promise<SourceSyncOutcome> {
     const url = this.config.get<string>(
       'YUZUCHAN_ALIAS_URL',
       DEFAULT_YUZUCHAN_ALIAS_URL,
@@ -212,7 +230,7 @@ export class MusicAliasService {
     musicDocs: MusicDoc[],
     musicIds: ReadonlySet<string>,
     signal?: AbortSignal,
-  ): Promise<MusicAliasSourceSyncSummary> {
+  ): Promise<SourceSyncOutcome> {
     const headers = this.lxnsHeaders();
     const [aliasPayload, songPayload] = await Promise.all([
       this.fetchJson(
@@ -316,7 +334,7 @@ export class MusicAliasService {
     sourceAliases: SourceAlias[],
     fetched: number,
     signal?: AbortSignal,
-  ): Promise<MusicAliasSourceSyncSummary> {
+  ): Promise<SourceSyncOutcome> {
     if (!sourceAliases.length) {
       throw new Error(`${source} alias payload produced an empty snapshot`);
     }
@@ -328,16 +346,50 @@ export class MusicAliasService {
       );
     }
     const values = [...deduplicated.values()];
+    signal?.throwIfAborted();
+    const existingRows = await this.aliasModel
+      .find({ source })
+      .select({
+        _id: 1,
+        sourceMusicId: 1,
+        normalizedAlias: 1,
+        alias: 1,
+        musicIds: 1,
+      })
+      .lean<ExistingAliasRow[]>();
+
+    const existingByKey = new Map<string, ExistingAliasRow>();
+    const staleIds: unknown[] = [];
+    for (const row of existingRows) {
+      const key = `${row.sourceMusicId}\u0000${row.normalizedAlias}`;
+      if (!deduplicated.has(key)) {
+        staleIds.push(row._id);
+      } else {
+        existingByKey.set(key, row);
+      }
+    }
+
+    const toUpsert: SourceAlias[] = [];
+    for (const [key, item] of deduplicated) {
+      const existing = existingByKey.get(key);
+      if (
+        !existing ||
+        existing.alias !== item.alias ||
+        !this.sameStringArray(existing.musicIds, item.musicIds)
+      ) {
+        toUpsert.push(item);
+      }
+    }
+
     const runId = randomUUID();
     const syncedAt = new Date();
-
     for (
       let offset = 0;
-      offset < values.length;
+      offset < toUpsert.length;
       offset += BULK_WRITE_BATCH_SIZE
     ) {
       signal?.throwIfAborted();
-      const batch = values.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
+      const batch = toUpsert.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
       await this.aliasModel.bulkWrite(
         batch.map((item) => ({
           updateOne: {
@@ -365,22 +417,43 @@ export class MusicAliasService {
         { ordered: false },
       );
     }
-    signal?.throwIfAborted();
-    const stale = await this.aliasModel.deleteMany({
-      source,
-      syncRunId: { $ne: runId },
-    });
-    const summary = {
+
+    let removed = 0;
+    for (
+      let offset = 0;
+      offset < staleIds.length;
+      offset += BULK_WRITE_BATCH_SIZE
+    ) {
+      signal?.throwIfAborted();
+      const batch = staleIds.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
+      const stale = await this.aliasModel.deleteMany({
+        source,
+        _id: { $in: batch },
+      });
+      removed += stale.deletedCount;
+    }
+
+    const summary: MusicAliasSourceSyncSummary = {
       source,
       fetched,
       stored: values.length,
       unmapped: values.filter((item) => item.musicIds.length === 0).length,
-      removed: stale.deletedCount,
+      removed,
     };
     this.logger.log(
-      `Alias source synced: source=${source}, fetched=${summary.fetched}, stored=${summary.stored}, unmapped=${summary.unmapped}, removed=${summary.removed}`,
+      `Alias source synced: source=${source}, fetched=${summary.fetched}, stored=${summary.stored}, unmapped=${summary.unmapped}, written=${toUpsert.length}, removed=${summary.removed}`,
     );
-    return summary;
+    return {
+      summary,
+      mutated: toUpsert.length > 0 || staleIds.length > 0,
+    };
+  }
+
+  private sameStringArray(left: unknown, right: string[]): boolean {
+    if (!Array.isArray(left) || left.length !== right.length) {
+      return false;
+    }
+    return left.every((value, index) => value === right[index]);
   }
 
   private async fetchJson(
@@ -415,10 +488,10 @@ export class MusicAliasService {
 
   private sourceResult(
     source: MusicAliasSource,
-    result: PromiseSettledResult<MusicAliasSourceSyncSummary>,
+    result: PromiseSettledResult<SourceSyncOutcome>,
   ): MusicAliasSyncSummary['sources'][MusicAliasSource] {
     if (result.status === 'fulfilled') {
-      return { status: 'completed', summary: result.value };
+      return { status: 'completed', summary: result.value.summary };
     }
     const error = this.errorMessage(result.reason);
     this.logger.error(

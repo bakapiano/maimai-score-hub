@@ -150,7 +150,3 @@ JobSchema.index(
   { 'routing.version': 1, status: 1, deadlineAt: 1 },
   { name: 'routing_status_deadline' },
 );
-JobSchema.index(
-  { 'routing.version': 1, 'routing.lane': 1, status: 1 },
-  { name: 'routing_lane_status' },
-);

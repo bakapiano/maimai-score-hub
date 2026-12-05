@@ -8,13 +8,13 @@ export class AutoUpdateProbeStateEntity {
   @Prop({ required: true, unique: true, index: true })
   friendCode!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ required: true })
   cabinetUserId!: number;
 
   @Prop({ type: Boolean, default: true, index: true })
   enabled!: boolean;
 
-  @Prop({ type: String, default: 'cold', index: true })
+  @Prop({ type: String, default: 'cold' })
   tier!: AutoUpdateTier;
 
   @Prop({ type: String, default: null })
@@ -23,7 +23,7 @@ export class AutoUpdateProbeStateEntity {
   @Prop({ type: Date, default: null })
   lastRivalProbeAt!: Date | null;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   nextRivalProbeAt!: Date | null;
 
   @Prop({ type: Date, default: null })
@@ -41,13 +41,13 @@ export class AutoUpdateProbeStateEntity {
   @Prop({ type: Date, default: null })
   lastMapDeltaAt!: Date | null;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   nextMapProbeAt!: Date | null;
 
   @Prop({ type: Date, default: null })
   lastAutoUpdateActivityAt!: Date | null;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   pendingFullUpdateAt!: Date | null;
 
   @Prop({ type: Number, default: 0 })
@@ -59,7 +59,7 @@ export class AutoUpdateProbeStateEntity {
   @Prop({ type: Date, default: null })
   lastFcfsUpdateAt!: Date | null;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   nextFcfsUpdateAt!: Date | null;
 
   @Prop({ type: [String], default: [] })
@@ -80,7 +80,7 @@ export class AutoUpdateProbeStateEntity {
   @Prop({ type: Number, default: 0 })
   fcfsErrorCount!: number;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   backoffUntil!: Date | null;
 
   @Prop({ type: Number, default: 1 })

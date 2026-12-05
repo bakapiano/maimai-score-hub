@@ -4,8 +4,6 @@ describe('ScoreChangeSchema indexes', () => {
   it('keeps every non-redundant index and uses compound prefixes for timeline reads', () => {
     const indexes = ScoreChangeSchema.indexes();
     expect(indexes.map(([keys]) => keys)).toEqual([
-      { id: 1 },
-      { changeSetId: 1 },
       { friendCode: 1, observedAt: -1, _id: -1 },
       {
         friendCode: 1,
@@ -15,7 +13,6 @@ describe('ScoreChangeSchema indexes', () => {
         observedAt: -1,
         _id: -1,
       },
-      { ownerUserId: 1, observedAt: -1 },
       { observedAt: 1, friendCode: 1 },
       { sourceType: 1, sourceId: 1, musicId: 1, chartIndex: 1 },
     ]);

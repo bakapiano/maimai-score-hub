@@ -51,10 +51,6 @@ async function main(): Promise<void> {
       { name: 'routing_status_deadline' },
     );
     await jobs.createIndex(
-      { 'routing.version': 1, 'routing.lane': 1, status: 1 },
-      { name: 'routing_lane_status' },
-    );
-    await jobs.createIndex(
       { botUserFriendCode: 1, status: 1 },
       { name: 'bot_status' },
     );

@@ -596,7 +596,8 @@ export class UsersService {
   async getAutoUpdateUsers() {
     return this.userModel
       .find({ autoUpdate: true, cabinetUserId: { $ne: null } })
-      .lean();
+      .select({ _id: 0, friendCode: 1, cabinetUserId: 1 })
+      .lean<Array<{ friendCode: string; cabinetUserId: number }>>();
   }
 
   async countAutoUpdateUsers(): Promise<number> {

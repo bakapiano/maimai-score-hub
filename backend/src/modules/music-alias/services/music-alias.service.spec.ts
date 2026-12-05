@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
+/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 import { MusicAliasService } from './music-alias.service';
 
 const lxnsSongPayload = {
@@ -52,16 +52,24 @@ function requestUrl(input: string | URL | Request): string {
   return input instanceof URL ? input.href : input.url;
 }
 
-function createHarness() {
+function createHarness(existingBySource?: {
+  yuzuchan?: unknown[];
+  lxns?: unknown[];
+}) {
   const bulkWrite = jest.fn().mockResolvedValue({});
   const deleteMany = jest.fn().mockResolvedValue({ deletedCount: 0 });
   const aliasLean = jest.fn().mockResolvedValue([]);
   const aliasModel = {
     bulkWrite,
     deleteMany,
-    find: jest.fn().mockReturnValue({
-      select: jest.fn().mockReturnValue({ lean: aliasLean }),
-    }),
+    find: jest.fn((filter?: { source?: 'yuzuchan' | 'lxns' }) => ({
+      select: jest.fn().mockReturnValue({
+        lean:
+          filter?.source && existingBySource
+            ? jest.fn().mockResolvedValue(existingBySource[filter.source] ?? [])
+            : aliasLean,
+      }),
+    })),
   };
   const musicDocs = [
     {
@@ -151,17 +159,187 @@ describe('MusicAliasService', () => {
       '30',
       '10030',
     ]);
-    expect(deleteMany).toHaveBeenCalledWith(
-      expect.objectContaining({ source: 'yuzuchan' }),
-    );
-    expect(deleteMany).toHaveBeenCalledWith(
-      expect.objectContaining({ source: 'lxns' }),
-    );
+    expect(deleteMany).not.toHaveBeenCalled();
+    expect(redis.del).toHaveBeenCalledWith('test:catalog:music-aliases:v1');
+  });
+
+  it('performs zero writes, zero deletes, and skips cache invalidation when snapshot is unchanged while preserving summary.stored', async () => {
+    const { service, bulkWrite, deleteMany, redis } = createHarness({
+      yuzuchan: [
+        {
+          _id: 'y1',
+          sourceMusicId: '10030',
+          normalizedAlias: 'dx圣诞歌',
+          alias: 'DX圣诞歌',
+          musicIds: ['10030'],
+        },
+      ],
+      lxns: [
+        {
+          _id: 'l1',
+          sourceMusicId: '30',
+          normalizedAlias: '圣诞歌',
+          alias: '圣诞歌',
+          musicIds: ['30', '10030'],
+        },
+      ],
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url.includes('yuzuchan')) {
+        return Promise.resolve(
+          response([
+            {
+              song_id: 10030,
+              name: 'ジングルベル',
+              alias: ['DX圣诞歌'],
+            },
+          ]),
+        );
+      }
+      if (url.includes('/alias/list')) {
+        return Promise.resolve(
+          response({
+            aliases: [{ song_id: 30, aliases: ['圣诞歌'] }],
+          }),
+        );
+      }
+      return Promise.resolve(response(lxnsSongPayload));
+    });
+
+    const result = await service.syncAll();
+
+    expect(result.sources.yuzuchan).toEqual({
+      status: 'completed',
+      summary: {
+        source: 'yuzuchan',
+        fetched: 1,
+        stored: 1,
+        unmapped: 0,
+        removed: 0,
+      },
+    });
+    expect(result.sources.lxns).toEqual({
+      status: 'completed',
+      summary: {
+        source: 'lxns',
+        fetched: 1,
+        stored: 1,
+        unmapped: 0,
+        removed: 0,
+      },
+    });
+    expect(bulkWrite).not.toHaveBeenCalled();
+    expect(deleteMany).not.toHaveBeenCalled();
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
+  it('updates changed alias casing or musicIds and deletes only stale rows by _id', async () => {
+    const { service, bulkWrite, deleteMany, redis } = createHarness({
+      yuzuchan: [
+        {
+          _id: 'y-keep',
+          sourceMusicId: '10030',
+          normalizedAlias: 'dx圣诞歌',
+          alias: 'dx圣诞歌', // casing changed -> must update
+          musicIds: ['10030'],
+        },
+        {
+          _id: 'y-stale',
+          sourceMusicId: '10030',
+          normalizedAlias: '旧别名',
+          alias: '旧别名',
+          musicIds: ['10030'],
+        },
+      ],
+      lxns: [
+        {
+          _id: 'l-remap',
+          sourceMusicId: '30',
+          normalizedAlias: '圣诞歌',
+          alias: '圣诞歌',
+          musicIds: ['30'], // musicIds expanded to ['30', '10030'] -> must update
+        },
+      ],
+    });
+    deleteMany.mockResolvedValue({ deletedCount: 1 });
+    jest.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = requestUrl(input);
+      if (url.includes('yuzuchan')) {
+        return Promise.resolve(
+          response([
+            {
+              song_id: 10030,
+              name: 'ジングルベル',
+              alias: ['DX圣诞歌'],
+            },
+          ]),
+        );
+      }
+      if (url.includes('/alias/list')) {
+        return Promise.resolve(
+          response({
+            aliases: [{ song_id: 30, aliases: ['圣诞歌'] }],
+          }),
+        );
+      }
+      return Promise.resolve(response(lxnsSongPayload));
+    });
+
+    const result = await service.syncAll();
+
+    expect(result.sources.yuzuchan).toEqual({
+      status: 'completed',
+      summary: {
+        source: 'yuzuchan',
+        fetched: 1,
+        stored: 1,
+        unmapped: 0,
+        removed: 1,
+      },
+    });
+    expect(result.sources.lxns).toEqual({
+      status: 'completed',
+      summary: {
+        source: 'lxns',
+        fetched: 1,
+        stored: 1,
+        unmapped: 0,
+        removed: 0,
+      },
+    });
+    const operations = bulkWrite.mock.calls.flatMap(([items]) => items);
+    expect(operations).toHaveLength(2);
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+    expect(deleteMany).toHaveBeenCalledWith({
+      source: 'yuzuchan',
+      _id: { $in: ['y-stale'] },
+    });
     expect(redis.del).toHaveBeenCalledWith('test:catalog:music-aliases:v1');
   });
 
   it('keeps the previous snapshot for a failed provider', async () => {
-    const { service, deleteMany } = createHarness();
+    const { service, deleteMany } = createHarness({
+      yuzuchan: [
+        {
+          _id: 'y-keep',
+          sourceMusicId: '10030',
+          normalizedAlias: 'dx圣诞歌',
+          alias: 'DX圣诞歌',
+          musicIds: ['10030'],
+        },
+      ],
+      lxns: [
+        {
+          _id: 'l-stale',
+          sourceMusicId: '30',
+          normalizedAlias: '已删除',
+          alias: '已删除',
+          musicIds: ['30'],
+        },
+      ],
+    });
+    deleteMany.mockResolvedValue({ deletedCount: 1 });
     jest.spyOn(globalThis, 'fetch').mockImplementation((input) => {
       const url = requestUrl(input);
       if (url.includes('yuzuchan')) {
@@ -182,9 +360,10 @@ describe('MusicAliasService', () => {
     expect(result.sources.yuzuchan.status).toBe('failed');
     expect(result.sources.lxns.status).toBe('completed');
     expect(deleteMany).toHaveBeenCalledTimes(1);
-    expect(deleteMany).toHaveBeenCalledWith(
-      expect.objectContaining({ source: 'lxns' }),
-    );
+    expect(deleteMany).toHaveBeenCalledWith({
+      source: 'lxns',
+      _id: { $in: ['l-stale'] },
+    });
   });
 
   it('groups providers by music id and prefers the Yuzuchan display form', async () => {
