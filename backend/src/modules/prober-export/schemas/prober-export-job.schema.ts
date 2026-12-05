@@ -38,19 +38,19 @@ export class ProberExportJobEntity {
   @Prop({ required: true, unique: true, index: true })
   id!: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ required: true, type: String })
   trigger!: ProberExportTrigger;
 
-  @Prop({ required: true, type: String, index: true, default: 'manual' })
+  @Prop({ required: true, type: String, default: 'manual' })
   kind!: 'auto' | 'manual';
 
   @Prop({ required: true, type: String, index: true })
   friendCode!: string;
 
-  @Prop({ type: MongooseSchema.Types.ObjectId, default: null, index: true })
+  @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
   ownerUserId!: Types.ObjectId | null;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ required: true, type: String })
   syncId!: string;
 
   @Prop({ type: Number, default: null })
@@ -98,26 +98,6 @@ export const ProberExportJobSchema = SchemaFactory.createForClass(
   ProberExportJobEntity,
 );
 
-ProberExportJobSchema.index(
-  { trigger: 1, sourceJobId: 1 },
-  {
-    name: 'unique_source_job',
-    unique: true,
-    partialFilterExpression: { sourceJobId: { $type: 'string' } },
-  },
-);
-ProberExportJobSchema.index(
-  { trigger: 1, sourceTaskId: 1 },
-  {
-    name: 'unique_source_task',
-    unique: true,
-    partialFilterExpression: { sourceTaskId: { $type: 'string' } },
-  },
-);
-ProberExportJobSchema.index(
-  { syncId: 1, trigger: 1 },
-  { name: 'sync_trigger' },
-);
 ProberExportJobSchema.index(
   { friendCode: 1, createdAt: -1 },
   { name: 'friend_recent' },

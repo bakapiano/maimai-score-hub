@@ -30,10 +30,10 @@ export type ScoreChangeValue = {
   timestamps: { createdAt: true, updatedAt: false },
 })
 export class ScoreChangeEntity {
-  @Prop({ required: true, unique: true, index: true })
+  @Prop({ required: true })
   id!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ required: true })
   changeSetId!: string;
 
   @Prop({ required: true })
@@ -112,7 +112,6 @@ ScoreChangeSchema.index({
   observedAt: -1,
   _id: -1,
 });
-ScoreChangeSchema.index({ ownerUserId: 1, observedAt: -1 });
 ScoreChangeSchema.index(
   { observedAt: 1, friendCode: 1 },
   { name: 'daily_changed_users' },

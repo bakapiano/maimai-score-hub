@@ -1,7 +1,7 @@
 import { ProberExportJobSchema } from './prober-export-job.schema';
 
 describe('ProberExportJobSchema retention', () => {
-  it('defines a single seven-day createdAt TTL while preserving compound indexes', () => {
+  it('defines a single seven-day createdAt TTL while preserving active compound indexes', () => {
     const indexes = ProberExportJobSchema.indexes();
     const createdAtIndexes = indexes.filter(
       ([keys]) => Object.keys(keys).length === 1 && keys.createdAt === 1,
@@ -10,6 +10,17 @@ describe('ProberExportJobSchema retention', () => {
     expect(createdAtIndexes[0]).toEqual([
       { createdAt: 1 },
       expect.objectContaining({ expireAfterSeconds: 604800 }),
+    ]);
+    expect(indexes.map(([keys]) => keys)).toEqual([
+      { id: 1 },
+      { friendCode: 1 },
+      { status: 1 },
+      { friendCode: 1, createdAt: -1 },
+      { status: 1, createdAt: 1 },
+      { status: 1, claimedAt: 1 },
+      { status: 1, trigger: 1 },
+      { status: 1, updatedAt: -1 },
+      { createdAt: 1 },
     ]);
     expect(indexes).toEqual(
       expect.arrayContaining([
@@ -22,12 +33,16 @@ describe('ProberExportJobSchema retention', () => {
           expect.objectContaining({ name: 'status_createdAt' }),
         ],
         [
-          { trigger: 1, sourceJobId: 1 },
-          expect.objectContaining({ name: 'unique_source_job', unique: true }),
+          { status: 1, claimedAt: 1 },
+          expect.objectContaining({ name: 'status_claimedAt' }),
         ],
         [
-          { trigger: 1, sourceTaskId: 1 },
-          expect.objectContaining({ name: 'unique_source_task', unique: true }),
+          { status: 1, trigger: 1 },
+          expect.objectContaining({ name: 'status_trigger' }),
+        ],
+        [
+          { status: 1, updatedAt: -1 },
+          expect.objectContaining({ name: 'status_updatedAt' }),
         ],
       ]),
     );

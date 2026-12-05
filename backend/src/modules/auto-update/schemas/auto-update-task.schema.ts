@@ -21,22 +21,22 @@ export class AutoUpdateTaskEntity {
   @Prop({ required: true, unique: true, index: true })
   id!: string;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ required: true, type: String })
   type!: AutoUpdateTaskType;
 
-  @Prop({ required: true, index: true })
+  @Prop({ required: true })
   friendCode!: string;
 
-  @Prop({ required: true, index: true })
+  @Prop({ required: true })
   cabinetUserId!: number;
 
-  @Prop({ required: true, type: String, index: true })
+  @Prop({ required: true, type: String })
   status!: AutoUpdateTaskStatus;
 
   @Prop({ type: Number, default: 0 })
   priority!: number;
 
-  @Prop({ type: Date, default: null, index: true })
+  @Prop({ type: Date, default: null })
   runAt!: Date | null;
 
   @Prop({ type: Number, default: 0 })
