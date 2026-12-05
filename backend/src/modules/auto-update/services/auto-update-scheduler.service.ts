@@ -37,6 +37,7 @@ import { runTimeBudgetedBatch } from './time-budgeted-batch';
 const SCHEDULER_VERSION = 'rival-first-v1';
 const SETTLED_FULL_UPDATE_SOURCE = 'auto_update_settled_full_update';
 const SETTLED_FULL_UPDATE_TASK_TYPE = 'settled_full_update' as const;
+const SYNC_STATE_CHUNK_SIZE = 1000;
 
 type AutoUpdateProbeResult = {
   friendCode: string;
@@ -361,11 +362,53 @@ export class AutoUpdateSchedulerService
   ): Promise<void> {
     signal?.throwIfAborted();
     const users = await this.users.getAutoUpdateUsers();
-    const activeFriendCodes = users.map((u) => u.friendCode);
-    if (users.length) {
+    signal?.throwIfAborted();
+    const existingStates = await this.stateModel
+      .find({})
+      .select({
+        _id: 0,
+        friendCode: 1,
+        cabinetUserId: 1,
+        enabled: 1,
+        schedulerVersion: 1,
+      })
+      .lean<
+        Array<{
+          friendCode: string;
+          cabinetUserId?: number | null;
+          enabled?: boolean;
+          schedulerVersion?: string;
+        }>
+      >()
+      .exec();
+
+    const existingByFriendCode = new Map(
+      existingStates.map((state) => [state.friendCode, state] as const),
+    );
+    const activeFriendCodes = new Set<string>();
+    const toUpsert: typeof users = [];
+    for (const user of users) {
+      activeFriendCodes.add(user.friendCode);
+      const existing = existingByFriendCode.get(user.friendCode);
+      if (
+        !existing ||
+        existing.enabled !== true ||
+        existing.cabinetUserId !== user.cabinetUserId ||
+        existing.schedulerVersion !== SCHEDULER_VERSION
+      ) {
+        toUpsert.push(user);
+      }
+    }
+
+    for (
+      let offset = 0;
+      offset < toUpsert.length;
+      offset += SYNC_STATE_CHUNK_SIZE
+    ) {
       signal?.throwIfAborted();
+      const chunk = toUpsert.slice(offset, offset + SYNC_STATE_CHUNK_SIZE);
       await this.stateModel.bulkWrite(
-        users.map((u) => {
+        chunk.map((u) => {
           const initialDue = this.timing.initialRivalProbeAt(u.friendCode, now);
           const initialMapDue = this.timing.initialMapProbeAt(
             u.friendCode,
@@ -376,7 +419,7 @@ export class AutoUpdateSchedulerService
               filter: { friendCode: u.friendCode },
               update: {
                 $set: {
-                  cabinetUserId: u.cabinetUserId!,
+                  cabinetUserId: u.cabinetUserId,
                   enabled: true,
                   schedulerVersion: SCHEDULER_VERSION,
                 },
@@ -410,13 +453,25 @@ export class AutoUpdateSchedulerService
       );
     }
 
-    signal?.throwIfAborted();
-    await this.stateModel.updateMany(
-      activeFriendCodes.length
-        ? { friendCode: { $nin: activeFriendCodes }, enabled: true }
-        : { enabled: true },
-      { $set: { enabled: false } },
-    );
+    const toDisable: string[] = [];
+    for (const state of existingStates) {
+      if (state.enabled === true && !activeFriendCodes.has(state.friendCode)) {
+        toDisable.push(state.friendCode);
+      }
+    }
+
+    for (
+      let offset = 0;
+      offset < toDisable.length;
+      offset += SYNC_STATE_CHUNK_SIZE
+    ) {
+      signal?.throwIfAborted();
+      const chunk = toDisable.slice(offset, offset + SYNC_STATE_CHUNK_SIZE);
+      await this.stateModel.updateMany(
+        { friendCode: { $in: chunk }, enabled: true },
+        { $set: { enabled: false } },
+      );
+    }
   }
 
   private async runDueStates(

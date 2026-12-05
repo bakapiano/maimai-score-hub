@@ -26,6 +26,7 @@ import {
   RedisLeaseService,
   type RedisLeaseContext,
 } from '../../../common/redis/redis-lease.service';
+import { RedisService } from '../../../common/redis/redis.service';
 import {
   type CurrentExportSnapshot,
   SyncService,
@@ -113,6 +114,11 @@ export type ProberExportStateView = {
 const RECONCILE_INTERVAL_MS = Number(
   process.env.PROBER_EXPORT_RECONCILE_INTERVAL_MS ?? 30_000,
 );
+const RECONCILE_BATCH_SIZE = 1000;
+const RECONCILE_CURSOR_KEY = 'prober-export:reconcile:after-id';
+const RECONCILE_CURSOR_TTL_SECONDS = 3600;
+const RECONCILE_TICK_FENCE_KEY = 'prober-export:reconcile:tick';
+const RECONCILE_TICK_FENCE_MS = Math.max(1000, RECONCILE_INTERVAL_MS - 5_000);
 const CLAIM_TTL_MS = Number(process.env.PROBER_EXPORT_CLAIM_TTL_MS ?? 90_000);
 const CLAIM_HEARTBEAT_MS = Number(
   process.env.PROBER_EXPORT_CLAIM_HEARTBEAT_MS ?? 30_000,
@@ -157,6 +163,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isDuplicateKeyError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    if ((error as { code?: unknown }).code === 11000) {
+      return true;
+    }
+  }
+  return errorMessage(error).includes('E11000');
+}
+
 function isInvalidTokenError(
   target: ProberExportProvider,
   message: string,
@@ -185,6 +200,7 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     private readonly users: UsersService,
     private readonly syncs: SyncService,
     private readonly leases: RedisLeaseService,
+    private readonly redis: RedisService,
     private readonly observability: ObservabilityIngestService,
     config: ConfigService,
   ) {
@@ -465,6 +481,18 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
   }
 
   @Interval(RECONCILE_INTERVAL_MS)
+  async reconcileScheduled(): Promise<void> {
+    const won = await this.redis.setNx(
+      this.redis.key(RECONCILE_TICK_FENCE_KEY),
+      this.instanceId,
+      RECONCILE_TICK_FENCE_MS,
+    );
+    if (!won) {
+      return;
+    }
+    await this.reconcile();
+  }
+
   async reconcile(): Promise<void> {
     await runMaintenanceWithLease(
       this.leases,
@@ -482,29 +510,26 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     }
     await this.bootstrapEnabledStates(signal);
     const now = new Date();
+    const afterId = await this.readReconcileCursor();
+    const filter: Record<string, unknown> = {
+      $or: [
+        { 'providers.divingFish.enabled': true },
+        { 'providers.lxns.enabled': true },
+      ],
+    };
+    if (afterId) {
+      filter._id = { $gt: afterId };
+    }
     const states = await this.stateModel
-      .find({
-        $and: [
-          {
-            $or: [
-              { 'providers.divingFish.enabled': true },
-              { 'providers.lxns.enabled': true },
-            ],
-          },
-          {
-            $or: [
-              { nextReconcileAt: null },
-              { nextReconcileAt: { $lte: now } },
-            ],
-          },
-        ],
-      })
-      .sort({ nextReconcileAt: 1 })
-      .limit(500)
-      .lean<ProberExportStateEntity[]>();
-    const versions = await this.syncs.getExportVersions(
-      states.map((state) => state.friendCode),
-    );
+      .find(filter)
+      .sort({ _id: 1 })
+      .limit(RECONCILE_BATCH_SIZE)
+      .lean<Array<ProberExportStateEntity & { _id: Types.ObjectId }>>();
+    const versions = states.length
+      ? await this.syncs.getExportVersions(
+          states.map((state) => state.friendCode),
+        )
+      : [];
     const byFriendCode = new Map(
       versions.map((version) => [version.friendCode, version] as const),
     );
@@ -519,18 +544,39 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
           10,
         );
       }
-      await this.stateModel.updateOne(
-        { friendCode: state.friendCode },
-        {
-          $set: {
-            nextReconcileAt: new Date(Date.now() + RECONCILE_INTERVAL_MS),
-          },
-        },
-      );
     }
 
+    await this.advanceReconcileCursor(afterId, states);
     await this.repairQueuedManualJobs(signal);
     await this.releaseOrphanAttempts(signal);
+  }
+
+  private async readReconcileCursor(): Promise<Types.ObjectId | null> {
+    const raw = await this.redis.getJson<string>(
+      this.redis.key(RECONCILE_CURSOR_KEY),
+    );
+    return typeof raw === 'string' && this.isObjectId(raw)
+      ? new Types.ObjectId(raw)
+      : null;
+  }
+
+  private async advanceReconcileCursor(
+    afterId: Types.ObjectId | null,
+    states: Array<{ _id: Types.ObjectId }>,
+  ): Promise<void> {
+    const cursorKey = this.redis.key(RECONCILE_CURSOR_KEY);
+    if (states.length === RECONCILE_BATCH_SIZE) {
+      const lastId = states.at(-1)?._id;
+      if (lastId) {
+        await this.redis.setJson(cursorKey, this.objectIdKey(lastId), {
+          ttlSeconds: RECONCILE_CURSOR_TTL_SECONDS,
+        });
+      }
+      return;
+    }
+    if (afterId) {
+      await this.redis.del(cursorKey);
+    }
   }
 
   private async bootstrapEnabledStates(signal: AbortSignal): Promise<void> {
@@ -541,9 +587,80 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
       afterId: this.bootstrapAfterId,
       limit: 250,
     });
-    for (const user of users) {
+    if (users.length) {
       signal.throwIfAborted();
-      await this.ensureStateFromUser(user.friendCode, String(user._id));
+      const existingStates = await this.stateModel
+        .find({ friendCode: { $in: users.map((u) => u.friendCode) } })
+        .select({
+          _id: 0,
+          friendCode: 1,
+          ownerUserId: 1,
+          'providers.divingFish.enabled': 1,
+          'providers.lxns.enabled': 1,
+        })
+        .lean<ProberExportStateEntity[]>();
+      const existingByFriendCode = new Map(
+        existingStates.map((state) => [state.friendCode, state] as const),
+      );
+      const now = new Date();
+      const ops: Array<Record<string, unknown>> = [];
+      for (const user of users) {
+        const owner = this.objectIdOrNull(user._id);
+        const divingFishEnabled = !!user.divingFishImportToken;
+        const lxnsEnabled = !!user.lxnsImportToken;
+        const existing = existingByFriendCode.get(user.friendCode);
+        if (
+          existing &&
+          this.stateMatchesUserConfig(
+            existing,
+            owner,
+            divingFishEnabled,
+            lxnsEnabled,
+          )
+        ) {
+          continue;
+        }
+        if (!existing) {
+          ops.push({
+            updateOne: {
+              filter: { friendCode: user.friendCode },
+              update: {
+                $setOnInsert: {
+                  friendCode: user.friendCode,
+                  ownerUserId: owner,
+                  providers: this.initialProviders(
+                    divingFishEnabled,
+                    lxnsEnabled,
+                  ),
+                  claimToken: null,
+                  claimUntil: null,
+                  claimedBy: null,
+                  heartbeatAt: null,
+                  nextReconcileAt: now,
+                },
+              },
+              upsert: true,
+            },
+          });
+        } else {
+          ops.push({
+            updateOne: {
+              filter: { friendCode: user.friendCode },
+              update: {
+                $set: {
+                  ownerUserId: owner,
+                  'providers.divingFish.enabled': divingFishEnabled,
+                  'providers.lxns.enabled': lxnsEnabled,
+                },
+              },
+            },
+          });
+        }
+      }
+      if (ops.length) {
+        signal.throwIfAborted();
+        await this.stateModel.bulkWrite(ops as never, { ordered: false });
+      }
     }
     if (users.length === 250) {
       this.bootstrapAfterId = users.at(-1)?._id ?? null;
@@ -937,45 +1054,38 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     if (!user) {
       return null;
     }
+    const divingFishEnabled = !!user.divingFishImportToken;
+    const lxnsEnabled = !!user.lxnsImportToken;
+    const owner = this.objectIdOrNull(ownerUserId ?? user._id);
+    const existing = await this.stateModel
+      .findOne({ friendCode })
+      .lean<ProberExportStateEntity | null>();
+
     if (
-      !user.divingFishImportToken &&
-      !user.lxnsImportToken &&
+      !existing &&
+      !divingFishEnabled &&
+      !lxnsEnabled &&
       resetProviders.length === 0
     ) {
-      const existing = await this.stateModel
-        .findOne({ friendCode })
-        .lean<ProberExportStateEntity | null>();
-      if (!existing) {
-        return null;
-      }
+      return null;
     }
-    const owner = this.objectIdOrNull(ownerUserId ?? user._id);
-    const initialProviders = {
-      divingFish: providerDefault(),
-      lxns: providerDefault(),
-    };
-    await this.stateModel.updateOne(
-      { friendCode },
-      {
-        $setOnInsert: {
-          friendCode,
-          ownerUserId: owner,
-          providers: initialProviders,
-          claimToken: null,
-          claimUntil: null,
-          claimedBy: null,
-          heartbeatAt: null,
-          nextReconcileAt: new Date(),
-        },
-      },
-      { upsert: true, setDefaultsOnInsert: true },
-    );
+    if (
+      existing &&
+      resetProviders.length === 0 &&
+      this.stateMatchesUserConfig(
+        existing,
+        owner,
+        divingFishEnabled,
+        lxnsEnabled,
+      )
+    ) {
+      return existing;
+    }
 
     const set: Record<string, unknown> = {
       ownerUserId: owner,
-      'providers.divingFish.enabled': !!user.divingFishImportToken,
-      'providers.lxns.enabled': !!user.lxnsImportToken,
-      nextReconcileAt: new Date(),
+      'providers.divingFish.enabled': divingFishEnabled,
+      'providers.lxns.enabled': lxnsEnabled,
     };
     for (const target of resetProviders) {
       set[`providers.${target}.lastSuccessVersion`] = null;
@@ -986,9 +1096,93 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
       set[`providers.${target}.result`] = null;
       set[`providers.${target}.nextAttemptAt`] = null;
     }
-    return this.stateModel
-      .findOneAndUpdate({ friendCode }, { $set: set }, { new: true })
-      .lean<ProberExportStateEntity | null>();
+
+    if (existing) {
+      return this.stateModel
+        .findOneAndUpdate({ friendCode }, { $set: set }, { new: true })
+        .lean<ProberExportStateEntity | null>();
+    }
+
+    try {
+      const created = await this.stateModel
+        .findOneAndUpdate(
+          { friendCode },
+          {
+            $setOnInsert: {
+              friendCode,
+              ownerUserId: owner,
+              providers: this.initialProviders(divingFishEnabled, lxnsEnabled),
+              claimToken: null,
+              claimUntil: null,
+              claimedBy: null,
+              heartbeatAt: null,
+              nextReconcileAt: new Date(),
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        )
+        .lean<ProberExportStateEntity | null>();
+      if (
+        created &&
+        resetProviders.length === 0 &&
+        this.stateMatchesUserConfig(
+          created,
+          owner,
+          divingFishEnabled,
+          lxnsEnabled,
+        )
+      ) {
+        return created;
+      }
+      return this.stateModel
+        .findOneAndUpdate({ friendCode }, { $set: set }, { new: true })
+        .lean<ProberExportStateEntity | null>();
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) {
+        throw error;
+      }
+      return this.stateModel
+        .findOneAndUpdate({ friendCode }, { $set: set }, { new: true })
+        .lean<ProberExportStateEntity | null>();
+    }
+  }
+
+  private initialProviders(
+    divingFishEnabled: boolean,
+    lxnsEnabled: boolean,
+  ): ProberExportStateEntity['providers'] {
+    return {
+      divingFish: { ...providerDefault(), enabled: divingFishEnabled },
+      lxns: { ...providerDefault(), enabled: lxnsEnabled },
+    };
+  }
+
+  private stateMatchesUserConfig(
+    existing: ProberExportStateEntity,
+    owner: Types.ObjectId | null,
+    divingFishEnabled: boolean,
+    lxnsEnabled: boolean,
+  ): boolean {
+    return (
+      this.objectIdKey(existing.ownerUserId) === this.objectIdKey(owner) &&
+      existing.providers?.divingFish?.enabled === divingFishEnabled &&
+      existing.providers?.lxns?.enabled === lxnsEnabled
+    );
+  }
+
+  private objectIdKey(
+    value: Types.ObjectId | string | null | undefined,
+  ): string {
+    if (value === null || value === undefined) {
+      return '';
+    }
+    if (typeof value === 'string') {
+      return value;
+    }
+    if (typeof value.toHexString === 'function') {
+      return value.toHexString();
+    }
+    return String(value);
   }
 
   private resolveDueTargets(

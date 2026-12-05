@@ -3,6 +3,7 @@ import { AutoUpdateSchedulerService } from './auto-update-scheduler.service';
 
 function queryResult<T>(value: T) {
   const query: Record<string, jest.Mock> = {};
+  query.select = jest.fn(() => query);
   query.sort = jest.fn(() => query);
   query.limit = jest.fn(() => query);
   query.lean = jest.fn(() => query);
@@ -11,6 +12,7 @@ function queryResult<T>(value: T) {
 }
 
 function createService(overrides?: {
+  users?: Record<string, unknown>;
   stateModel?: Record<string, unknown>;
   taskModel?: Record<string, unknown>;
   jobs?: Record<string, unknown>;
@@ -28,8 +30,17 @@ function createService(overrides?: {
     settledFullUpdateClaimTimeoutMs: 5 * 60 * 1000,
     priorityForTier: jest.fn(() => 30),
     settledFullUpdateDispatchLimit: jest.fn(() => 0),
+    initialRivalProbeAt: jest.fn((_fc: string, now: Date) => now),
+    initialMapProbeAt: jest.fn((_fc: string, now: Date) => now),
+  };
+  const users = {
+    getAutoUpdateUsers: jest.fn().mockResolvedValue([]),
+    ...(overrides?.users ?? {}),
   };
   const stateModel = {
+    find: jest.fn(() => queryResult([])),
+    bulkWrite: jest.fn().mockResolvedValue({}),
+    updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
     updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
     ...(overrides?.stateModel ?? {}),
   };
@@ -90,7 +101,7 @@ function createService(overrides?: {
   };
   return {
     service: new AutoUpdateSchedulerService(
-      {} as any,
+      users as any,
       jobs as any,
       botStatus as any,
       sdgb as any,
@@ -106,6 +117,7 @@ function createService(overrides?: {
       {} as any,
     ),
     timing,
+    users,
     stateModel,
     taskModel,
     jobs,
@@ -443,5 +455,141 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       }),
     );
     expect(jobs.findById).toHaveBeenCalledWith('full-job');
+  });
+});
+
+describe('AutoUpdateSchedulerService.syncEnabledStates', () => {
+  it('performs zero writes in steady state when enabled states already match', async () => {
+    const now = new Date('2026-07-05T07:00:00.000Z');
+    const { service, stateModel } = createService({
+      users: {
+        getAutoUpdateUsers: jest.fn().mockResolvedValue([
+          { friendCode: 'fc-1', cabinetUserId: 101 },
+          { friendCode: 'fc-2', cabinetUserId: 102 },
+        ]),
+      },
+      stateModel: {
+        find: jest.fn(() =>
+          queryResult([
+            {
+              friendCode: 'fc-1',
+              cabinetUserId: 101,
+              enabled: true,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 'fc-2',
+              cabinetUserId: 102,
+              enabled: true,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 'fc-disabled',
+              cabinetUserId: 103,
+              enabled: false,
+              schedulerVersion: 'rival-first-v1',
+            },
+          ]),
+        ),
+      },
+    });
+
+    await (service as any).syncEnabledStates(now);
+
+    expect(stateModel.bulkWrite).not.toHaveBeenCalled();
+    expect(stateModel.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('upserts only new, re-enabled, rebound, or version-drifted users and disables removed users', async () => {
+    const now = new Date('2026-07-05T07:00:00.000Z');
+    const { service, stateModel } = createService({
+      users: {
+        getAutoUpdateUsers: jest.fn().mockResolvedValue([
+          { friendCode: 'unchanged', cabinetUserId: 1 },
+          { friendCode: 'brand-new', cabinetUserId: 2 },
+          { friendCode: 're-enabled', cabinetUserId: 3 },
+          { friendCode: 'rebound-qr', cabinetUserId: 44 },
+          { friendCode: 'old-version', cabinetUserId: 5 },
+        ]),
+      },
+      stateModel: {
+        find: jest.fn(() =>
+          queryResult([
+            {
+              friendCode: 'unchanged',
+              cabinetUserId: 1,
+              enabled: true,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 're-enabled',
+              cabinetUserId: 3,
+              enabled: false,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 'rebound-qr',
+              cabinetUserId: 4,
+              enabled: true,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 'old-version',
+              cabinetUserId: 5,
+              enabled: true,
+              schedulerVersion: 'legacy-v0',
+            },
+            {
+              friendCode: 'deleted-or-disabled',
+              cabinetUserId: 6,
+              enabled: true,
+              schedulerVersion: 'rival-first-v1',
+            },
+            {
+              friendCode: 'already-disabled',
+              cabinetUserId: 7,
+              enabled: false,
+              schedulerVersion: 'rival-first-v1',
+            },
+          ]),
+        ),
+      },
+    });
+
+    await (service as any).syncEnabledStates(now);
+
+    expect(stateModel.bulkWrite).toHaveBeenCalledTimes(1);
+    const [ops, options] = stateModel.bulkWrite.mock.calls[0];
+    expect(options).toEqual({ ordered: false });
+    expect(
+      ops.map((op: { updateOne: { filter: unknown } }) => op.updateOne.filter),
+    ).toEqual([
+      { friendCode: 'brand-new' },
+      { friendCode: 're-enabled' },
+      { friendCode: 'rebound-qr' },
+      { friendCode: 'old-version' },
+    ]);
+    for (const op of ops) {
+      expect(op.updateOne.upsert).toBe(true);
+      expect(Object.keys(op.updateOne.filter)).toEqual(['friendCode']);
+      expect(op.updateOne.update.$set).toEqual({
+        cabinetUserId: expect.any(Number),
+        enabled: true,
+        schedulerVersion: 'rival-first-v1',
+      });
+      expect(op.updateOne.update.$setOnInsert).toMatchObject({
+        tier: 'cold',
+        lastRivalHash: null,
+        nextRivalProbeAt: now,
+        nextMapProbeAt: now,
+      });
+    }
+    expect(ops[2].updateOne.update.$set.cabinetUserId).toBe(44);
+
+    expect(stateModel.updateMany).toHaveBeenCalledTimes(1);
+    expect(stateModel.updateMany).toHaveBeenCalledWith(
+      { friendCode: { $in: ['deleted-or-disabled'] }, enabled: true },
+      { $set: { enabled: false } },
+    );
   });
 });

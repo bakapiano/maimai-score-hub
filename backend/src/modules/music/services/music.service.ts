@@ -23,6 +23,66 @@ import {
 import { observeFetch } from '../../../common/observability/external-call-recorder';
 
 const MUSIC_DATA_SOURCE = 'diving-fish';
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const normalized: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
+      if (entry === undefined) {
+        continue;
+      }
+      normalized[key] = canonicalizeValue(entry);
+    }
+    return normalized;
+  }
+  return value;
+}
+
+function musicContentSignature(doc: {
+  id: string;
+  title: string;
+  type: string;
+  artist?: string | null;
+  category?: string | null;
+  bpm?: number | string | null;
+  version?: string | null;
+  isNew?: boolean | null;
+  charts?: unknown[];
+}): string {
+  const charts = Array.isArray(doc.charts)
+    ? doc.charts.map((chart) => {
+        if (chart && typeof chart === 'object' && !Array.isArray(chart)) {
+          const record = chart as Record<string, unknown>;
+          return canonicalizeValue({
+            ...record,
+            charter: record.charter ?? null,
+          });
+        }
+        return canonicalizeValue(chart);
+      })
+    : [];
+  return JSON.stringify(
+    canonicalizeValue({
+      id: doc.id,
+      title: doc.title,
+      type: doc.type,
+      artist: doc.artist ?? null,
+      category: doc.category ?? null,
+      bpm: doc.bpm ?? null,
+      version: doc.version ?? null,
+      isNew: doc.isNew ?? null,
+      charts,
+    }),
+  );
+}
 const CATEGORY_GENRE: Record<string, number> = {
   '流行&动漫': 101,
   'niconico＆VOCALOID™': 102,
@@ -235,40 +295,123 @@ export class MusicService {
     );
 
     signal?.throwIfAborted();
-    return this.persistDocuments(documents, items.length, signal);
+    return this.persistDocuments(documents, items.length, now, signal);
   }
 
   private async persistDocuments(
     documents: Array<ReturnType<typeof convertDivingFishItemToDocument>>,
     total: number,
+    now: Date,
     signal?: AbortSignal,
   ) {
     try {
-      const result = await this.musicModel.bulkWrite(
-        documents.map((document) => ({
-          updateOne: {
-            filter: { id: document.id },
-            update: { $set: document },
-            upsert: true,
-          },
-        })),
-        { ordered: false },
+      const incomingById = new Map(
+        documents.map((document) => [document.id, document] as const),
       );
+      const existingDocs = await this.musicModel
+        .find({})
+        .select({
+          _id: 0,
+          id: 1,
+          title: 1,
+          type: 1,
+          artist: 1,
+          category: 1,
+          bpm: 1,
+          version: 1,
+          isNew: 1,
+          charts: 1,
+          'sync.createdAt': 1,
+        })
+        .lean<MusicEntity[]>();
       signal?.throwIfAborted();
-      const stale = await this.musicModel.deleteMany({
-        id: { $nin: documents.map((document) => document.id) },
-      });
+
+      const existingSignatureById = new Map(
+        existingDocs.map(
+          (existing) => [existing.id, musicContentSignature(existing)] as const,
+        ),
+      );
+      const existingSyncCreatedAtById = new Map(
+        existingDocs.map(
+          (existing) =>
+            [existing.id, existing.sync?.createdAt ?? null] as const,
+        ),
+      );
+
+      const toUpsert: typeof documents = [];
+      for (const document of incomingById.values()) {
+        const existingSignature = existingSignatureById.get(document.id);
+        if (
+          existingSignature === undefined ||
+          existingSignature !== musicContentSignature(document)
+        ) {
+          toUpsert.push(document);
+        }
+      }
+
+      const staleIds: string[] = [];
+      for (const existing of existingDocs) {
+        if (!incomingById.has(existing.id)) {
+          staleIds.push(existing.id);
+        }
+      }
+
+      let matchedCount = 0;
+      let modifiedCount = 0;
+      let upsertedCount = 0;
+      if (toUpsert.length) {
+        signal?.throwIfAborted();
+        const result = await this.musicModel.bulkWrite(
+          toUpsert.map((document) => {
+            const { sync: _sync, ...content } = document;
+            void _sync;
+            return {
+              updateOne: {
+                filter: { id: document.id },
+                update: {
+                  $set: {
+                    ...content,
+                    sync: {
+                      createdAt:
+                        existingSyncCreatedAtById.get(document.id) ?? now,
+                      updatedAt: now,
+                      lastSyncedAt: now,
+                    },
+                  },
+                },
+                upsert: true,
+              },
+            };
+          }),
+          { ordered: false },
+        );
+        matchedCount = result.matchedCount;
+        modifiedCount = result.modifiedCount;
+        upsertedCount = result.upsertedCount;
+      }
+
+      let removedCount = 0;
+      if (staleIds.length) {
+        signal?.throwIfAborted();
+        const stale = await this.musicModel.deleteMany({
+          id: { $in: staleIds },
+        });
+        removedCount = stale.deletedCount;
+      }
+
       const summary = {
-        matchedCount: result.matchedCount,
-        modifiedCount: result.modifiedCount,
-        upsertedCount: result.upsertedCount,
-        removedCount: stale.deletedCount,
+        matchedCount,
+        modifiedCount,
+        upsertedCount,
+        removedCount,
         total,
       };
       this.logger.log(
         `Music data sync finished: total=${summary.total}, upserted=${summary.upsertedCount}, modified=${summary.modifiedCount}, removed=${summary.removedCount}.`,
       );
-      await this.cache.del('music:all');
+      if (toUpsert.length || staleIds.length) {
+        await this.cache.del('music:all');
+      }
       return summary;
     } catch (error) {
       this.logger.error(
