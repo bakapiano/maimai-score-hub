@@ -1,0 +1,300 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import type { GetMusicScoreResult } from '@maimai-score-hub/shared';
+
+import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
+import {
+  SdgbJobEntity,
+  type SdgbJobDocument,
+} from '../schemas/sdgb-job.schema';
+import { sdgbTimelineEventName } from './sdgb-job.view';
+import {
+  SdgbNatsRpcError,
+  SdgbNatsRpcService,
+  type CleanupSessionInput,
+  type CleanupSessionRpcResult,
+  type GetMusicScoreProgressUpdate,
+} from './sdgb-nats-rpc.service';
+
+export type SdgbMusicScorePersister = (
+  job: SdgbJobEntity,
+  result: GetMusicScoreResult,
+) => Promise<{ syncId: string; scoreCount: number }>;
+
+export class SdgbMusicScorePersistError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'SdgbMusicScorePersistError';
+    this.code = code;
+  }
+}
+
+@Injectable()
+export class SdgbNatsMusicScoreRunnerService {
+  private readonly logger = new Logger(SdgbNatsMusicScoreRunnerService.name);
+  private persister: SdgbMusicScorePersister | null = null;
+  private readonly inFlight = new Map<string, Promise<void>>();
+
+  constructor(
+    @InjectModel(SdgbJobEntity.name)
+    private readonly model: Model<SdgbJobDocument>,
+    private readonly natsRpc: SdgbNatsRpcService,
+    private readonly observability: ObservabilityIngestService,
+  ) {}
+
+  isEnabled(): boolean {
+    return this.natsRpc.isEnabled();
+  }
+
+  registerPersister(persister: SdgbMusicScorePersister): void {
+    this.persister = persister;
+  }
+
+  startExecution(doc: SdgbJobEntity): Promise<void> {
+    const existing = this.inFlight.get(doc.id);
+    if (existing) {
+      return existing;
+    }
+    const run = this.execute(doc).finally(() => {
+      this.inFlight.delete(doc.id);
+    });
+    this.inFlight.set(doc.id, run);
+    return run;
+  }
+
+  async cleanupSession(
+    input: CleanupSessionInput,
+  ): Promise<CleanupSessionRpcResult> {
+    const res = await this.natsRpc.cleanupSession(input);
+    const now = new Date();
+    const set: Record<string, unknown> = {
+      cleanupStatus: res.cleanupStatus,
+      cleanupErrorCode: res.cleanupErrorCode,
+      cleanupUpdatedAt: now,
+      cleanupBlockedUntil: res.cleanupBlockedUntil,
+      updatedAt: now,
+    };
+    if (res.workerMeta?.workerId) {
+      set.lastWorkerId = res.workerMeta.workerId;
+    }
+    await this.model.updateOne({ id: input.jobId }, { $set: set });
+    return res;
+  }
+
+  private async execute(doc: SdgbJobEntity): Promise<void> {
+    const jobId = doc.id;
+    const qrCode =
+      typeof doc.payload?.qrCode === 'string' ? doc.payload.qrCode : '';
+    const expectedCabinetUserId = Number(doc.payload?.expectedCabinetUserId);
+    const startedAt = new Date();
+
+    await this.model.updateOne(
+      { id: jobId, status: 'queued' },
+      {
+        $set: {
+          status: 'processing',
+          stage: 'qr_auth',
+          executing: true,
+          claimedAt: startedAt,
+          updatedAt: startedAt,
+        },
+      },
+    );
+
+    try {
+      const resp = await this.natsRpc.executeGetMusicScore({
+        jobId,
+        qrCode,
+        expectedCabinetUserId,
+        onProgress: (ev) => this.applyProgress(jobId, ev),
+      });
+
+      const finishedAt = new Date();
+      const baseSet: Record<string, unknown> = {
+        cleanupStatus: resp.cleanupStatus,
+        cleanupErrorCode: resp.cleanupErrorCode,
+        cleanupUpdatedAt: finishedAt,
+        cleanupBlockedUntil: resp.cleanupBlockedUntil,
+        updatedAt: finishedAt,
+      };
+      if (resp.workerMeta?.workerId) {
+        baseSet.lastWorkerId = resp.workerMeta.workerId;
+      }
+
+      if (resp.err) {
+        await this.markFailed(jobId, doc, {
+          ...baseSet,
+          errorCode: resp.err.code,
+          error: resp.err.message,
+          failureClass: resp.err.failureClass,
+          outcomeUnknown: resp.err.outcomeUnknown,
+        });
+        return;
+      }
+
+      if (resp.cleanupStatus !== 'succeeded') {
+        await this.markFailed(jobId, doc, {
+          ...baseSet,
+          errorCode: resp.cleanupErrorCode ?? 'SESSION_CLEANUP_UNCONFIRMED',
+          error:
+            'cannot persist cabinet scores before session cleanup succeeds',
+          failureClass: null,
+          outcomeUnknown: false,
+        });
+        return;
+      }
+
+      let result: Record<string, unknown>;
+      if (this.persister && doc.ownerUserId && doc.ownerFriendCode) {
+        result = await this.persister(doc, {
+          cabinetUserId: resp.cabinetUserId,
+          musicDetails: resp.musicDetails,
+        });
+      } else {
+        result = {
+          cabinetUserId: resp.cabinetUserId,
+          detailsCount: resp.detailsCount,
+        };
+      }
+
+      await this.markCompleted(jobId, doc, {
+        ...baseSet,
+        result,
+        progress: { detailsFetched: resp.detailsCount },
+      });
+    } catch (err) {
+      const code =
+        err instanceof SdgbMusicScorePersistError ||
+        err instanceof SdgbNatsRpcError
+          ? err.code
+          : 'GET_MUSIC_FAILED';
+      const failureClass =
+        err instanceof SdgbNatsRpcError ? err.failureClass : null;
+      const outcomeUnknown =
+        err instanceof SdgbNatsRpcError ? err.outcomeUnknown : false;
+      const message = err instanceof Error ? err.message : String(err);
+      await this.markFailed(jobId, doc, {
+        errorCode: code,
+        error: message,
+        failureClass,
+        outcomeUnknown,
+      });
+    }
+  }
+
+  private async applyProgress(
+    jobId: string,
+    ev: GetMusicScoreProgressUpdate,
+  ): Promise<void> {
+    const now = new Date();
+    const set: Record<string, unknown> = { updatedAt: now };
+    if (ev.stage) {
+      set.stage = ev.stage;
+    }
+    if (ev.cleanupStatus) {
+      set.cleanupStatus = ev.cleanupStatus;
+      set.cleanupUpdatedAt = now;
+    }
+    if (ev.cleanupErrorCode !== null) {
+      set.cleanupErrorCode = ev.cleanupErrorCode;
+    }
+    if (ev.cleanupBlockedUntil !== null) {
+      set.cleanupBlockedUntil = ev.cleanupBlockedUntil;
+    }
+    if (ev.detailsFetched > 0) {
+      set.progress = { detailsFetched: ev.detailsFetched };
+    }
+    if (ev.workerMeta?.workerId) {
+      set.executionWorkerId = ev.workerMeta.workerId;
+      set.lastWorkerId = ev.workerMeta.workerId;
+    }
+    await this.model.updateOne(
+      { id: jobId, status: { $in: ['queued', 'processing'] } },
+      { $set: set },
+    );
+  }
+
+  private async markCompleted(
+    jobId: string,
+    doc: SdgbJobEntity,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    const now = new Date();
+    await this.model.updateOne(
+      { id: jobId },
+      {
+        $set: {
+          ...extra,
+          status: 'completed',
+          stage: 'persist',
+          executing: false,
+          error: null,
+          errorCode: null,
+          executionToken: null,
+          executionWorkerId: null,
+          executionMembershipEpoch: null,
+          executionNetworkEpoch: null,
+          updatedAt: now,
+        },
+        $unset: { 'payload.qrCode': 1 },
+      },
+    );
+    this.observability.recordJobTimelineEvent({
+      ts: now,
+      jobId,
+      jobKind: 'sdgb',
+      jobType: 'get_music_score',
+      eventName: sdgbTimelineEventName('completed'),
+      fromStatus: 'processing',
+      toStatus: 'completed',
+      durationMs: Math.max(0, now.getTime() - doc.createdAt.getTime()),
+      errorClass: null,
+      message: null,
+    });
+  }
+
+  private async markFailed(
+    jobId: string,
+    doc: SdgbJobEntity,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    const now = new Date();
+    const message = typeof extra.error === 'string' ? extra.error : null;
+    const errorCode =
+      typeof extra.errorCode === 'string' ? extra.errorCode : '';
+    await this.model.updateOne(
+      { id: jobId },
+      {
+        $set: {
+          ...extra,
+          status: 'failed',
+          executing: false,
+          executionToken: null,
+          executionWorkerId: null,
+          executionMembershipEpoch: null,
+          executionNetworkEpoch: null,
+          updatedAt: now,
+        },
+        $unset: { 'payload.qrCode': 1 },
+      },
+    );
+    this.logger.warn(
+      `NATS get_music_score failed job=${jobId} code=${errorCode}: ${message ?? ''}`,
+    );
+    this.observability.recordJobTimelineEvent({
+      ts: now,
+      jobId,
+      jobKind: 'sdgb',
+      jobType: 'get_music_score',
+      eventName: sdgbTimelineEventName('failed'),
+      fromStatus: 'processing',
+      toStatus: 'failed',
+      durationMs: Math.max(0, now.getTime() - doc.createdAt.getTime()),
+      errorClass: 'sdgb_job_failed',
+      message,
+    });
+  }
+}

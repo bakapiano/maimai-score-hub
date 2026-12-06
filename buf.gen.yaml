@@ -1,0 +1,13 @@
+version: v2
+managed:
+  enabled: false
+plugins:
+  - local: protoc-gen-go
+    out: sdgb-worker/go/gen
+    opt:
+      - paths=source_relative
+  - local: protoc-gen-es
+    out: shared/src/gen
+    opt:
+      - target=ts
+      - import_extension=none

@@ -3,6 +3,8 @@
 $apps = @(
   "msh-devtunnel",
   "msh-admin-devtunnel",
+  "msh-sdgb-go-stable",
+  "msh-sdgb-go-recoverable",
   "msh-sdgb-stable-a",
   "msh-sdgb-stable-b",
   "msh-sdgb-recoverable-a",
@@ -28,6 +30,16 @@ foreach ($app in $apps) {
   }
 }
 Invoke-Pm2 status
+
+$natsPidFile = Join-Path $root ".local-dev\nats.pid"
+if (Test-Path -LiteralPath $natsPidFile) {
+  $natsPid = [int](Get-Content -LiteralPath $natsPidFile -Raw)
+  $nats = Get-Process -Id $natsPid -ErrorAction SilentlyContinue
+  if ($nats -and $nats.ProcessName -eq "nats-server") {
+    Stop-Process -Id $natsPid -Force
+  }
+  Remove-Item -LiteralPath $natsPidFile -Force
+}
 
 $memuraiPidFile = Join-Path $root ".local-dev\memurai.pid"
 if (Test-Path -LiteralPath $memuraiPidFile) {

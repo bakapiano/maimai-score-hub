@@ -10,6 +10,7 @@ import { AdminDashboardController } from './admin/admin-dashboard.controller';
 import { AdminDxnetJobsController } from './admin/admin-dxnet-jobs.controller';
 import { AdminDxnetRoutingControlController } from './admin/admin-dxnet-routing-control.controller';
 import { AdminObservabilityController } from './admin/admin-observability.controller';
+import { AdminSdgbNatsController } from './admin/admin-sdgb-nats.controller';
 import { SharedSecretGuard } from '../common/guards/shared-secret.guard';
 import { AdminModule } from '../modules/admin/admin.module';
 import { AdminUsersController } from './admin/admin-users.controller';
@@ -110,6 +111,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     AdminDxnetJobsController,
     AdminDxnetRoutingControlController,
     AdminObservabilityController,
+    AdminSdgbNatsController,
     AdminUsersController,
     WorkerBotStatusController,
     WorkerDxnetApiCallsController,

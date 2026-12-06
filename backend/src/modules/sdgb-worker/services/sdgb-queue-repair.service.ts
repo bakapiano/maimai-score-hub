@@ -3,12 +3,14 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { SdgbJobService } from './sdgb-job.service';
+import { SdgbNatsClientService } from './sdgb-nats-client.service';
 
 @Injectable()
 export class SdgbQueueRepairService implements OnModuleInit, OnModuleDestroy {
@@ -24,6 +26,7 @@ export class SdgbQueueRepairService implements OnModuleInit, OnModuleDestroy {
     private readonly jobs: SdgbJobService,
     private readonly leases: RedisLeaseService,
     config: ConfigService,
+    @Optional() private readonly nats?: SdgbNatsClientService,
   ) {
     this.intervalMs = positiveInt(
       config,
@@ -40,6 +43,9 @@ export class SdgbQueueRepairService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
+    if (this.nats?.isNatsEnabled()) {
+      return;
+    }
     this.startupTimer = setTimeout(() => {
       this.startupTimer = null;
       void this.run().catch((error: unknown) => this.logError(error));

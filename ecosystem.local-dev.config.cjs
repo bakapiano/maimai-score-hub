@@ -2,7 +2,8 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const root = __dirname;
-const env = readEnvFile(path.join(root, ".env.local-dev"));
+const fileEnv = readEnvFile(path.join(root, ".env.local-dev"));
+const env = resolveEnv(fileEnv);
 const ocrMode = env.OCR_MODE || "real";
 const ocrPipelineRoot =
   env.OCR_PIPELINE_ROOT || path.join(root, "ocr-api", "pipeline");
@@ -21,6 +22,9 @@ const ocrPython = fs.existsSync(selectedOcrPython)
   : "python";
 const ocrRunner = hiddenWindowsPython(ocrPython);
 const fakeSdgb = env.SDGB_FAKE_UPSTREAM === "1";
+const sdgbTransport = (env.SDGB_TRANSPORT || "nats").toLowerCase();
+const natsUrl = env.NATS_URL || "nats://127.0.0.1:4222";
+const natsToken = env.NATS_TOKEN || "";
 const sdgbDesiredActiveCount = fakeSdgb ? "2" : "1";
 
 function hiddenWindowsPython(pythonExecutable) {
@@ -29,6 +33,45 @@ function hiddenWindowsPython(pythonExecutable) {
   }
   const pythonw = path.join(path.dirname(pythonExecutable), "pythonw.exe");
   return fs.existsSync(pythonw) ? pythonw : pythonExecutable;
+}
+
+function goSdgbWorkerApp(name, workerId, workerClass) {
+  const probePullDefault = workerClass === "recoverable" ? "true" : "false";
+  return {
+    name,
+    script: path.join(root, "sdgb-worker", "go", "bin", "sdgb-worker.exe"),
+    cwd: path.join(root, "sdgb-worker"),
+    interpreter: "none",
+    windowsHide: true,
+    env: {
+      ...env,
+      NODE_ENV: "dev",
+      ENV_PATH: path.join(root, "sdgb-worker", ".env"),
+      WORKER_ID: workerId,
+      SDGB_WORKER_CLASS: workerClass,
+      SDGB_WORKER_CAPABILITIES:
+        env.SDGB_WORKER_CAPABILITIES || "probe,interactive",
+      SDGB_FAKE_UPSTREAM: fakeSdgb ? "1" : "0",
+      SDGB_PROBE_PULL_ENABLED:
+        env.SDGB_PROBE_PULL_ENABLED !== undefined
+          ? env.SDGB_PROBE_PULL_ENABLED
+          : probePullDefault,
+      NATS_URL: natsUrl,
+      NATS_TOKEN: natsToken,
+      BACKEND_URL: "http://127.0.0.1:9050",
+      REDIS_HOST: env.REDIS_HOST || "127.0.0.1",
+      REDIS_PORT: env.REDIS_PORT || "6379",
+      REDIS_DB: env.REDIS_DB || "0",
+      REDIS_PASSWORD: env.REDIS_PASSWORD || "",
+      REDIS_KEY_PREFIX: env.REDIS_KEY_PREFIX || "maimai:",
+      API_SHARED_SECRET:
+        env.API_SHARED_SECRET || env.ADMIN_PASSWORD || "change-me-local-admin",
+      ADMIN_PASSWORD:
+        env.ADMIN_PASSWORD || env.API_SHARED_SECRET || "change-me-local-admin",
+    },
+    autorestart: true,
+    max_restarts: 5,
+  };
 }
 
 function sdgbWorkerApp(name, workerId, workerClass) {
@@ -66,6 +109,34 @@ function sdgbWorkerApp(name, workerId, workerClass) {
     autorestart: true,
     max_restarts: 5,
   };
+}
+
+function resolveEnv(fileEnv) {
+  const merged = { ...fileEnv };
+  const runtimeKeys = [
+    "OCR_MODE",
+    "OCR_PYTHON",
+    "OCR_PIPELINE_ROOT",
+    "OCR_DEVICE",
+    "OCR_PADDLE_DEVICE",
+    "OCR_CATALOG_ENABLED",
+    "OCR_CATALOG_ROOT",
+    "SDGB_TRANSPORT",
+    "SDGB_FAKE_UPSTREAM",
+    "SDGB_PROBE_PULL_ENABLED",
+    "SDGB_WORKER_CAPABILITIES",
+    "NATS_URL",
+    "NATS_TOKEN",
+    "FRONTEND_API_PROXY_TARGET",
+    "ADMIN_PASSWORD",
+    "API_SHARED_SECRET",
+  ];
+  for (const key of new Set([...Object.keys(fileEnv), ...runtimeKeys])) {
+    if (process.env[key] !== undefined && process.env[key] !== "") {
+      merged[key] = process.env[key];
+    }
+  }
+  return merged;
 }
 
 function readEnvFile(file) {
@@ -134,6 +205,9 @@ module.exports = {
         REDIS_PORT: "6379",
         REDIS_DB: "0",
         REDIS_KEY_PREFIX: "maimai:",
+        SDGB_TRANSPORT: sdgbTransport,
+        NATS_URL: natsUrl,
+        NATS_TOKEN: natsToken,
         AUTH_JWT_SECRET: "change-me-local",
         OCR_API_URL: "http://127.0.0.1:19100",
         OCR_API_TOKEN: env.OCR_API_TOKEN || "change-me-local-ocr",
@@ -232,6 +306,12 @@ module.exports = {
       autorestart: true,
       max_restarts: 5,
     },
+    goSdgbWorkerApp("msh-sdgb-go-stable", "sdgb-go-stable-local", "stable"),
+    goSdgbWorkerApp(
+      "msh-sdgb-go-recoverable",
+      "sdgb-go-recoverable-local",
+      "recoverable",
+    ),
     sdgbWorkerApp("msh-sdgb-stable-a", "sdgb-stable-local-a", "stable"),
     sdgbWorkerApp("msh-sdgb-stable-b", "sdgb-stable-local-b", "stable"),
     sdgbWorkerApp(
