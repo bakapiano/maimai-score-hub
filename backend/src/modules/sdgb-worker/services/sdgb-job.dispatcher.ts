@@ -65,7 +65,9 @@ export class SdgbJobDispatcher {
   async getRivalHash(
     payload: GetRivalHashPayload,
     opts?: DispatcherOptions,
-  ): Promise<GetRivalHashResult & { unchanged?: boolean }> {
+  ): Promise<
+    GetRivalHashResult & { unchanged?: boolean; musicCount?: number }
+  > {
     if (this.natsRpc?.isEnabled()) {
       return this.runNats('get_rival_hash', () =>
         this.natsRpc!.getRivalHash(
@@ -88,6 +90,7 @@ export class SdgbJobDispatcher {
       unchanged?: boolean;
       fingerprint?: string;
       distanceSum?: number;
+      mapCount?: number;
     }
   > {
     if (this.natsRpc?.isEnabled()) {

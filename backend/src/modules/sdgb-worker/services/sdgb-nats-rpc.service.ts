@@ -42,6 +42,11 @@ export const SDGB_INTERACTIVE_FAILOVER_ORDER: readonly SdgbNatsWorkerClass[] = [
   'recoverable',
 ];
 
+export const SDGB_PROBE_FAILOVER_ORDER: readonly SdgbNatsWorkerClass[] = [
+  'recoverable',
+  'stable',
+];
+
 const DEFAULT_INTERACTIVE_TIMEOUT_MS = 15_000;
 const DEFAULT_SCAN_QR_TIMEOUT_MS = 30_000;
 const DEFAULT_GET_MUSIC_SCORE_TIMEOUT_MS = 180_000;
@@ -293,6 +298,9 @@ export class SdgbNatsRpcService {
       toBinary(sdgbProtoV1.GetRivalHashReqSchema, req),
       {
         ...opts,
+        // Probe lane (289k/day): route to recoverable (101) first and fall back
+        // to stable (Azure) only when recoverable is unavailable/draining.
+        preferredClass: opts?.preferredClass ?? 'recoverable',
         timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
         allowTimeoutFailover: true,
       },
@@ -333,6 +341,9 @@ export class SdgbNatsRpcService {
       toBinary(sdgbProtoV1.GetUserMapReqSchema, req),
       {
         ...opts,
+        // Probe lane: route to recoverable (101) first and fall back to stable
+        // (Azure) only when recoverable is unavailable/draining.
+        preferredClass: opts?.preferredClass ?? 'recoverable',
         timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
         allowTimeoutFailover: true,
       },

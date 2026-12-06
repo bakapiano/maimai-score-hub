@@ -123,6 +123,7 @@ export class AdminSdgbNatsController {
       cabinetUserId?: number;
       callerUid?: number;
       prevHash?: string;
+      preferredClass?: SdgbNatsWorkerClass;
       timeoutMs?: number;
     },
   ) {
@@ -137,7 +138,10 @@ export class AdminSdgbNatsController {
           ...(body?.callerUid ? { callerUid: Number(body.callerUid) } : {}),
           ...(body?.prevHash ? { prevHash: body.prevHash } : {}),
         },
-        { timeoutMs: body?.timeoutMs },
+        {
+          timeoutMs: body?.timeoutMs,
+          preferredClass: body?.preferredClass,
+        },
       );
     }
     return this.dispatcher.getRivalHash(
@@ -156,6 +160,7 @@ export class AdminSdgbNatsController {
     body: {
       cabinetUserId?: number;
       prevFingerprint?: string;
+      preferredClass?: SdgbNatsWorkerClass;
       timeoutMs?: number;
     },
   ) {
@@ -171,7 +176,10 @@ export class AdminSdgbNatsController {
             ? { prevFingerprint: body.prevFingerprint }
             : {}),
         },
-        { timeoutMs: body?.timeoutMs },
+        {
+          timeoutMs: body?.timeoutMs,
+          preferredClass: body?.preferredClass,
+        },
       );
     }
     return this.dispatcher.getUserMap(

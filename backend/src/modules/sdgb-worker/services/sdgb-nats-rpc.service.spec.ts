@@ -96,7 +96,7 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
     });
   });
 
-  it('fails over from stable to recoverable on NO_RESPONDERS (503)', async () => {
+  it('routes get_rival_hash to recoverable first and fails over to stable on NO_RESPONDERS (503)', async () => {
     const { nats, rpc } = makeMockNats();
     const respBytes = toBinary(
       sdgbProtoV1.GetRivalHashRespSchema,
@@ -105,15 +105,17 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
         hash: 'deadbeef',
         musicCount: 42,
         workerMeta: create(sdgbProtoV1.WorkerMetaSchema, {
-          workerId: '101-recoverable',
-          workerClass: 'recoverable',
+          workerId: 'azure-stable',
+          workerClass: 'stable',
           networkEpoch: 5n,
         }),
       }),
     );
     nats.request
       .mockRejectedValueOnce(
-        new SdgbNatsNoRespondersError('sdgb.interactive.stable.get_rival_hash'),
+        new SdgbNatsNoRespondersError(
+          'sdgb.interactive.recoverable.get_rival_hash',
+        ),
       )
       .mockResolvedValueOnce({ data: respBytes, subject: '_INBOX.2' });
 
@@ -124,10 +126,10 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
 
     expect(nats.request).toHaveBeenCalledTimes(2);
     expect(requestCall(nats.request, 0)[0]).toBe(
-      'sdgb.interactive.stable.get_rival_hash',
+      'sdgb.interactive.recoverable.get_rival_hash',
     );
     expect(requestCall(nats.request, 1)[0]).toBe(
-      'sdgb.interactive.recoverable.get_rival_hash',
+      'sdgb.interactive.stable.get_rival_hash',
     );
     expect(res).toEqual({
       unchanged: true,
@@ -135,8 +137,8 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
       music: [],
       musicCount: 42,
       workerMeta: {
-        workerId: '101-recoverable',
-        workerClass: 'recoverable',
+        workerId: 'azure-stable',
+        workerClass: 'stable',
         networkEpoch: 5,
         publicIp: '',
       },
@@ -145,7 +147,7 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
 });
 
 describe('SdgbNatsRpcService failover & error semantics', () => {
-  it('fails over read-only getUserMap on transient timeout and decodes maps_zstd', async () => {
+  it('routes getUserMap to recoverable first, fails over to stable on timeout, and decodes maps_zstd', async () => {
     const { nats, rpc } = makeMockNats();
     const maps = [
       { mapId: 101, distance: 5000, isClear: true, isComplete: false },
@@ -163,7 +165,7 @@ describe('SdgbNatsRpcService failover & error semantics', () => {
     nats.request
       .mockRejectedValueOnce(
         new SdgbNatsTimeoutError(
-          'sdgb.interactive.stable.get_user_map',
+          'sdgb.interactive.recoverable.get_user_map',
           15_000,
         ),
       )
@@ -174,6 +176,12 @@ describe('SdgbNatsRpcService failover & error semantics', () => {
       prevFingerprint: 'fp-0',
     });
     expect(nats.request).toHaveBeenCalledTimes(2);
+    expect(requestCall(nats.request, 0)[0]).toBe(
+      'sdgb.interactive.recoverable.get_user_map',
+    );
+    expect(requestCall(nats.request, 1)[0]).toBe(
+      'sdgb.interactive.stable.get_user_map',
+    );
     expect(res.unchanged).toBe(false);
     expect(res.fingerprint).toBe('fp-1');
     expect(res.distanceSum).toBe(5000);

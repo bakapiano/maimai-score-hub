@@ -387,12 +387,15 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
     const caFile = config.get<string>('NATS_TLS_CA_FILE');
     const certFile = config.get<string>('NATS_TLS_CERT_FILE');
     const keyFile = config.get<string>('NATS_TLS_KEY_FILE');
-    if (tlsEnabled || caFile || certFile || keyFile) {
-      opts.tls = {
+    const servername = config.get<string>('NATS_TLS_SERVERNAME');
+    if (tlsEnabled || caFile || certFile || keyFile || servername) {
+      const tlsOpts: ConnectionOptions['tls'] & { servername?: string } = {
         ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}),
         ...(certFile ? { cert: readFileSync(certFile, 'utf8') } : {}),
         ...(keyFile ? { key: readFileSync(keyFile, 'utf8') } : {}),
+        ...(servername ? { servername } : {}),
       };
+      opts.tls = tlsOpts;
     }
     return opts;
   }

@@ -744,7 +744,12 @@ export class AutoUpdateSchedulerService
     await this.createRivalTask(taskId, state);
 
     try {
-      const { hash, music, unchanged } = await this.sdgb.getRivalHash(
+      const {
+        hash,
+        music,
+        unchanged,
+        musicCount: remoteMusicCount,
+      } = await this.sdgb.getRivalHash(
         { cabinetUserId: state.cabinetUserId },
         {
           tag: `auto-rival:${state.friendCode}`,
@@ -755,7 +760,7 @@ export class AutoUpdateSchedulerService
       const now = new Date();
       const durationMs = Date.now() - startedAt;
       const hashChanged = !unchanged && hash !== state.lastRivalHash;
-      const musicCount = music.length;
+      const musicCount = remoteMusicCount ?? music.length;
       const detailCount = countRivalDetails(music);
 
       if (hashChanged) {
@@ -1008,6 +1013,7 @@ export class AutoUpdateSchedulerService
         unchanged,
         fingerprint: remoteFingerprint,
         distanceSum,
+        mapCount,
       } = await this.sdgb.getUserMap(
         { cabinetUserId: state.cabinetUserId },
         {
@@ -1017,12 +1023,13 @@ export class AutoUpdateSchedulerService
         },
       );
       const now = new Date();
+      const resolvedFingerprint = remoteFingerprint || state.mapFingerprint;
       const fingerprint =
-        unchanged && remoteFingerprint
+        unchanged && resolvedFingerprint
           ? {
-              mapFingerprint: remoteFingerprint,
+              mapFingerprint: resolvedFingerprint,
               mapDistanceSum: distanceSum ?? state.mapDistanceSum ?? 0,
-              rowCount: maps.length,
+              rowCount: mapCount ?? maps.length,
             }
           : this.timing.mapFingerprint(maps);
       const changed =

@@ -69,6 +69,35 @@ services:
       retries: 5
       start_period: 10s
 
+  nats:
+    image: nats:2-alpine
+    restart: unless-stopped
+    command:
+      - -c
+      - /etc/nats/nats-prod.conf
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+        reservations:
+          memory: 32M
+    mem_limit: 128m
+    mem_reservation: 32m
+    environment:
+      NATS_TOKEN: ${NATS_TOKEN:?NATS_TOKEN must be set for production NATS}
+    ports:
+      - '0.0.0.0:4222:4222'
+      - '127.0.0.1:8222:8222'
+    volumes:
+      - ./nats/nats-prod.conf:/etc/nats/nats-prod.conf:ro
+      - ${NATS_TLS_DIR:-/etc/maimai-score-hub/tls/api.maiscorehub.bakapiano.com}:/etc/nats/tls:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8222/healthz | grep -q ok']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   backend:
     build:
       context: ..
@@ -112,6 +141,11 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set for production Redis}
       REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-maimai:}
       SDGB_REDIS_RESULT_ENABLED: ${SDGB_REDIS_RESULT_ENABLED:-false}
+      SDGB_TRANSPORT: ${SDGB_TRANSPORT:-legacy}
+      NATS_URL: ${NATS_URL:-tls://nats:4222}
+      NATS_TOKEN: ${NATS_TOKEN:-}
+      NATS_TLS_ENABLED: ${NATS_TLS_ENABLED:-true}
+      NATS_TLS_SERVERNAME: ${NATS_TLS_SERVERNAME:-api.maiscorehub.bakapiano.com}
       BULLMQ_PREFIX: ${BULLMQ_PREFIX:-}
       DXNET_DISPATCH_SWEEP_INTERVAL_MS: ${DXNET_DISPATCH_SWEEP_INTERVAL_MS:-30000}
       DXNET_BOT_FRIEND_LIMIT: ${DXNET_BOT_FRIEND_LIMIT:-80}
