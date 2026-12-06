@@ -456,6 +456,97 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     );
     expect(jobs.findById).toHaveBeenCalledWith('full-job');
   });
+
+  it('forwards prevHash and skips score persistence on unchanged rival probe', async () => {
+    const getRivalHash = jest.fn().mockResolvedValue({
+      unchanged: true,
+      hash: 'hash-existing',
+      music: [],
+      musicCount: 1446,
+    });
+    const { service, timing, stateModel, taskModel } = createService({
+      sdgb: { getRivalHash },
+    });
+    (timing as any).rivalTimeoutMs = 15_000;
+    (timing as any).decayTier = jest.fn(() => 'warm');
+    (timing as any).nextProbeAt = jest.fn(
+      () => new Date('2026-07-05T07:30:00.000Z'),
+    );
+
+    const res = await (service as any).processRivalProbe({
+      friendCode: '123456789012345',
+      cabinetUserId: 10330503,
+      tier: 'warm',
+      lastRivalHash: 'hash-existing',
+    });
+
+    expect(getRivalHash).toHaveBeenCalledWith(
+      { cabinetUserId: 10330503 },
+      expect.objectContaining({ prevHash: 'hash-existing' }),
+    );
+    expect(res).toMatchObject({ action: 'skipped', message: 'hash unchanged' });
+    expect(stateModel.updateOne).toHaveBeenCalledWith(
+      { friendCode: '123456789012345' },
+      expect.objectContaining({
+        $set: expect.objectContaining({ tier: 'warm', rivalErrorCount: 0 }),
+      }),
+    );
+    expect(taskModel.updateOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          status: 'completed',
+          metrics: expect.objectContaining({
+            hashChanged: false,
+            musicCount: 1446,
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('forwards prevFingerprint and skips map delta on unchanged map probe', async () => {
+    const getUserMap = jest.fn().mockResolvedValue({
+      unchanged: true,
+      fingerprint: 'fp-existing',
+      distanceSum: 451208171,
+      maps: [],
+      mapCount: 173,
+    });
+    const { service, timing, stateModel, activity } = createService({
+      sdgb: { getUserMap },
+    });
+    (timing as any).mapTimeoutMs = 15_000;
+    (timing as any).decayTier = jest.fn(() => 'warm');
+    (timing as any).nextMapProbeAt = jest.fn(
+      () => new Date('2026-07-05T08:00:00.000Z'),
+    );
+
+    const res = await (service as any).processMapProbe({
+      friendCode: '123456789012345',
+      cabinetUserId: 10330503,
+      tier: 'warm',
+      mapFingerprint: 'fp-existing',
+      mapDistanceSum: 451208171,
+    });
+
+    expect(getUserMap).toHaveBeenCalledWith(
+      { cabinetUserId: 10330503 },
+      expect.objectContaining({ prevFingerprint: 'fp-existing' }),
+    );
+    expect(res).toMatchObject({ action: 'skipped', message: 'map unchanged' });
+    expect(activity.recordActivitySignal).not.toHaveBeenCalled();
+    expect(stateModel.updateOne).toHaveBeenCalledWith(
+      { friendCode: '123456789012345' },
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          mapFingerprint: 'fp-existing',
+          mapDistanceSum: 451208171,
+          mapErrorCount: 0,
+        }),
+      }),
+    );
+  });
 });
 
 describe('AutoUpdateSchedulerService.syncEnabledStates', () => {

@@ -1,0 +1,345 @@
+syntax = "proto3";
+
+package sdgb.v1;
+
+option go_package = "github.com/bakapiano/maimai-score-hub-sdgb-worker/go/gen/sdgb/v1;sdgbv1";
+
+// ============================================================================
+// Common Types & Worker Identity
+// ============================================================================
+
+// Standard RPC error carried inside responses (application/upstream errors).
+// Transport-level errors (e.g. NATS 503 NO_RESPONDERS / timeout) are handled
+// by the NATS client before decoding a response message.
+message RpcError {
+  // Machine-readable error code, e.g. "QR_EXPIRED", "QR_TOKEN_MISSING",
+  // "QR_UPSTREAM_BUSY", "QR_AUTH_FAILED", "CABINET_USER_MISMATCH",
+  // "PREVIEW_REJECTED", "ACCOUNT_ALREADY_LOGGED_IN", "LOGIN_REJECTED",
+  // "SESSION_COOKIE_MISSING", "INCOMPLETE_MUSIC_RESPONSE",
+  // "MUSIC_RESPONSE_TOO_LARGE", "SESSION_CLEANUP_PENDING",
+  // "GET_MUSIC_SCORE_TIMEOUT", "GET_MUSIC_FAILED", "UPSTREAM_EMPTY",
+  // "RETRY_EXHAUSTED", "WORKER_SHUTDOWN".
+  string code = 1;
+
+  // Failure classification matching SdgbFailureClass:
+  // "empty_response" | "network_error" | "timeout" | "invalid_response" |
+  // "outcome_unknown" | "membership_lost" | "" (business/user error).
+  string failure_class = 2;
+
+  // Human-readable error details (never contains protocol secrets).
+  string message = 3;
+
+  // True when a side-effecting call (e.g. add_rival) may have already
+  // succeeded upstream before failing/timing out.
+  bool outcome_unknown = 4;
+}
+
+// Worker runtime identity returned with responses and progress events.
+message WorkerMeta {
+  string worker_id = 1;
+  // "stable" | "recoverable"
+  string worker_class = 2;
+  uint64 network_epoch = 3;
+  string public_ip = 4;
+}
+
+// ============================================================================
+// Domain Data Structures (used inside zstd-compressed payloads)
+// ============================================================================
+
+message MusicDetail {
+  int32 level = 1;
+  int32 achievement = 2;
+  int32 deluxscore_max = 3;
+}
+
+message MusicEntry {
+  int32 music_id = 1;
+  repeated MusicDetail user_rival_music_detail_list = 2;
+  optional int32 length = 3;
+}
+
+// Serialized & zstd-compressed into `music_zstd` / rival_hash `payload_zstd`.
+message MusicEntryList {
+  repeated MusicEntry entries = 1;
+}
+
+message UserMapEntry {
+  int32 map_id = 1;
+  int32 distance = 2;
+  optional bool is_lock = 3;
+  optional bool is_clear = 4;
+  optional bool is_complete = 5;
+  optional int32 unlock_flag = 6;
+}
+
+// Serialized & zstd-compressed into `maps_zstd` / user_map `payload_zstd`.
+message UserMapEntryList {
+  repeated UserMapEntry entries = 1;
+}
+
+message UserMusicDetail {
+  int32 music_id = 1;
+  int32 level = 2;
+  int32 play_count = 3;
+  int32 achievement = 4;
+  int32 combo_status = 5;
+  // Forward-compatible wire integer (0..5 known; other values treated as absent).
+  int32 sync_status = 6;
+  int32 deluxscore_max = 7;
+  int32 score_rank = 8;
+  optional int32 ext_num1 = 9;
+  optional int32 ext_num2 = 10;
+}
+
+// Serialized & zstd-compressed into `music_details_zstd`.
+message UserMusicDetailList {
+  repeated UserMusicDetail entries = 1;
+}
+
+// ============================================================================
+// Interactive RPCs
+// Subjects:
+//   sdgb.interactive.<class>.scan_qr
+//   sdgb.interactive.<class>.add_rival
+//   sdgb.interactive.<class>.get_rival_hash
+//   sdgb.interactive.<class>.get_user_map
+//   sdgb.interactive.<class>.get_music_score
+//   sdgb.interactive.<class>.cleanup_session
+//   sdgb.interactive.<class>.ping
+// Sticky Worker Subjects:
+//   sdgb.worker.<workerId>.cleanup_session
+//   sdgb.worker.<workerId>.ping
+// ============================================================================
+
+message ScanQrReq {
+  string qr_code = 1;
+  // Optional caller UID override; 0 means use worker default caller UID.
+  int64 caller_uid = 2;
+}
+
+message ScanQrResp {
+  int64 cabinet_user_id = 1;
+  string rival_name = 2;
+  string hash = 3;
+  // zstd-compressed serialized MusicEntryList protobuf bytes.
+  bytes music_zstd = 4;
+  uint32 music_count = 5;
+  WorkerMeta worker_meta = 6;
+  RpcError err = 7;
+}
+
+message AddRivalReq {
+  int64 bot_cabinet_user_id = 1;
+  int64 target_cabinet_user_id = 2;
+  string idempotency_key = 3;
+}
+
+message AddRivalResp {
+  int32 return_code_1 = 1;
+  int32 return_code_2 = 2;
+  WorkerMeta worker_meta = 3;
+  RpcError err = 4;
+}
+
+message GetRivalHashReq {
+  int64 cabinet_user_id = 1;
+  // Optional caller UID override; 0 means use worker default caller UID.
+  int64 caller_uid = 2;
+  // Optional previous MD5 hash for edge diffing; empty disables short-circuit.
+  string prev_hash = 3;
+}
+
+message GetRivalHashResp {
+  // True when prev_hash was provided and matches computed hash (music_zstd omitted).
+  bool unchanged = 1;
+  string hash = 2;
+  // zstd-compressed serialized MusicEntryList protobuf bytes (empty when unchanged=true).
+  bytes music_zstd = 3;
+  uint32 music_count = 4;
+  WorkerMeta worker_meta = 5;
+  RpcError err = 6;
+}
+
+message GetUserMapReq {
+  int64 cabinet_user_id = 1;
+  // Optional previous SHA-256 map fingerprint for edge diffing.
+  string prev_fingerprint = 2;
+}
+
+message GetUserMapResp {
+  // True when prev_fingerprint was provided and matches computed fingerprint (maps_zstd omitted).
+  bool unchanged = 1;
+  string fingerprint = 2;
+  int64 distance_sum = 3;
+  // zstd-compressed serialized UserMapEntryList protobuf bytes (empty when unchanged=true).
+  bytes maps_zstd = 4;
+  uint32 map_count = 5;
+  WorkerMeta worker_meta = 6;
+  RpcError err = 7;
+}
+
+// ============================================================================
+// Stateful Long-Running RPC: GetMusicScore & Session Cleanup
+//
+// Execution runs end-to-end on one worker so qr_auth -> preview -> login ->
+// get_music -> logout stay pinned to a single egress IP and local/Redis
+// AES-256-GCM session lease. During execution, the worker publishes stage and
+// cleanup transitions to `progress_subject` (default `sdgb.progress.<jobId>`).
+// ============================================================================
+
+message GetMusicScoreExecReq {
+  string job_id = 1;
+  string qr_code = 2;
+  int64 expected_cabinet_user_id = 3;
+  // NATS subject for intermediate GetMusicScoreProgressEvent publishes,
+  // e.g. "sdgb.progress.<jobId>".
+  string progress_subject = 4;
+}
+
+message GetMusicScoreProgressEvent {
+  string job_id = 1;
+  // "queued" | "qr_auth" | "preview" | "login" | "get_music" | "logout" | "cleanup" | "persist"
+  string stage = 2;
+  // "not_required" | "pending" | "succeeded" | "unconfirmed"
+  string cleanup_status = 3;
+  string cleanup_error_code = 4;
+  // Unix timestamp in milliseconds when cleanup cooldown expires (0 if unset).
+  int64 cleanup_blocked_until_unix_ms = 5;
+  uint32 details_fetched = 6;
+  WorkerMeta worker_meta = 7;
+  // Optional non-empty error when reporting an asynchronous crash-recovery failure.
+  RpcError err = 8;
+}
+
+message GetMusicScoreExecResp {
+  string job_id = 1;
+  int64 cabinet_user_id = 2;
+  // zstd-compressed serialized UserMusicDetailList protobuf bytes.
+  bytes music_details_zstd = 3;
+  uint32 details_count = 4;
+  // "not_required" | "pending" | "succeeded" | "unconfirmed"
+  string cleanup_status = 5;
+  string cleanup_error_code = 6;
+  int64 cleanup_blocked_until_unix_ms = 7;
+  WorkerMeta worker_meta = 8;
+  RpcError err = 9;
+}
+
+// Standalone crash-recovery logout fallback.
+// Sent to `sdgb.worker.<workerId>.cleanup_session` first, falling back to
+// `sdgb.interactive.<class>.cleanup_session`. Contains only per-session runtime
+// tokens (never cabinet keychips or static secrets).
+message CleanupSessionReq {
+  string job_id = 1;
+  int64 cabinet_user_id = 2;
+  int64 login_date_time = 3;
+  string access_code = 4;
+  string cookie_header = 5;
+  string entry_token = 6;
+  string sega_id_auth_key = 7;
+}
+
+message CleanupSessionResp {
+  string job_id = 1;
+  bool cleaned = 2;
+  bool verified_logged_out = 3;
+  // "not_required" | "pending" | "succeeded" | "unconfirmed"
+  string cleanup_status = 4;
+  string cleanup_error_code = 5;
+  int64 cleanup_blocked_until_unix_ms = 6;
+  WorkerMeta worker_meta = 7;
+  RpcError err = 8;
+}
+
+// ============================================================================
+// Probe Pull / Report RPCs (Worker -> Backend)
+// Subjects (Queue Group "sdgb-dispatcher"):
+//   sdgb.probe.pull
+//   sdgb.probe.report
+// ============================================================================
+
+message ProbePullReq {
+  string worker_id = 1;
+  // "stable" | "recoverable"
+  string worker_class = 2;
+  uint32 limit = 3;
+  WorkerMeta worker_meta = 4;
+}
+
+message ProbeTarget {
+  // "rival_hash" | "user_map"
+  string kind = 1;
+  int64 cabinet_user_id = 2;
+  // Optional caller UID override for rival_hash; 0 means worker default.
+  int64 caller_uid = 3;
+  // Previous rival MD5 hash or map SHA-256 fingerprint for edge diffing.
+  string prev_hash = 4;
+  // Opaque correlation/lease identifier (e.g. friendCode or ZSET member key).
+  string target_id = 5;
+}
+
+message ProbePullResp {
+  repeated ProbeTarget targets = 1;
+  // Optional backoff hint in milliseconds when no targets are currently due.
+  uint32 poll_after_ms = 2;
+}
+
+message ProbeItemResult {
+  // "rival_hash" | "user_map"
+  string kind = 1;
+  int64 cabinet_user_id = 2;
+  string target_id = 3;
+  // True when prev_hash matches computed hash/fingerprint (payload_zstd omitted).
+  bool unchanged = 4;
+  // Newly computed rival MD5 hash or map SHA-256 fingerprint.
+  string new_hash = 5;
+  // zstd-compressed serialized MusicEntryList (kind="rival_hash") or
+  // UserMapEntryList (kind="user_map") bytes. Empty when unchanged=true or err!=nil.
+  bytes payload_zstd = 6;
+  // Number of music entries or map entries fetched.
+  uint32 item_count = 7;
+  // Total map distance sum (populated for kind="user_map").
+  int64 distance_sum = 8;
+  uint32 duration_ms = 9;
+  RpcError err = 10;
+}
+
+message ProbeReportReq {
+  string worker_id = 1;
+  string worker_class = 2;
+  WorkerMeta worker_meta = 3;
+  repeated ProbeItemResult items = 4;
+}
+
+message ProbeReportResp {
+  bool ok = 1;
+  uint32 accepted_count = 2;
+  RpcError err = 3;
+}
+
+// ============================================================================
+// Worker Health / Diagnostics RPC
+// Subjects:
+//   sdgb.worker.<workerId>.ping
+//   sdgb.interactive.<class>.ping
+// ============================================================================
+
+message PingReq {
+  string nonce = 1;
+  // When true, worker executes a lightweight upstream health probe.
+  bool run_upstream_health_check = 2;
+}
+
+message PingResp {
+  bool ok = 1;
+  string nonce = 2;
+  WorkerMeta worker_meta = 3;
+  uint64 uptime_sec = 4;
+  uint32 active_jobs = 5;
+  // "closed" | "open" | "half_open"
+  string circuit_state = 6;
+  bool fake_upstream = 7;
+  repeated string capabilities = 8;
+  RpcError err = 9;
+}

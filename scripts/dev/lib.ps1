@@ -27,7 +27,9 @@ function Import-LocalDevEnv {
     ) {
       $value = $value.Substring(1, $value.Length - 2)
     }
-    [Environment]::SetEnvironmentVariable($key, $value, "Process")
+    if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($key, "Process"))) {
+      [Environment]::SetEnvironmentVariable($key, $value, "Process")
+    }
   }
 }
 

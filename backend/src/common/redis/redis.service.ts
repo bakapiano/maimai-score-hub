@@ -188,6 +188,58 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.keys(pattern);
   }
 
+  async evalScript<T = unknown>(
+    script: string,
+    keys: string[],
+    args: string[],
+  ): Promise<T> {
+    return (await this.client.eval(script, {
+      keys,
+      arguments: args,
+    })) as T;
+  }
+
+  async zAdd(
+    key: string,
+    members: Array<{ score: number; value: string }>,
+  ): Promise<number> {
+    if (members.length === 0) {
+      return 0;
+    }
+    return this.client.zAdd(key, members);
+  }
+
+  async zRem(key: string, members: string | string[]): Promise<number> {
+    return this.client.zRem(key, members);
+  }
+
+  async zCard(key: string): Promise<number> {
+    return this.client.zCard(key);
+  }
+
+  async zScore(key: string, member: string): Promise<number | null> {
+    return this.client.zScore(key, member);
+  }
+
+  async hSet(key: string, field: string, value: string): Promise<number> {
+    return this.client.hSet(key, field, value);
+  }
+
+  async hGet(key: string, field: string): Promise<string | null> {
+    return this.client.hGet(key, field);
+  }
+
+  async hmGet(key: string, fields: string[]): Promise<Array<string | null>> {
+    if (fields.length === 0) {
+      return [];
+    }
+    return this.client.hmGet(key, fields);
+  }
+
+  async hDel(key: string, fields: string | string[]): Promise<number> {
+    return this.client.hDel(key, fields);
+  }
+
   private getRedisUrl(): string {
     const explicit = this.config.get<string>('REDIS_URL');
     if (explicit) {

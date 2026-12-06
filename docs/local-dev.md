@@ -4,7 +4,8 @@ This project can run locally on Windows without Docker or WSL. The recommended s
 
 - MongoDB as a native Windows service
 - Redis-compatible Memurai as a native Windows process
-- backend / frontend / worker started with npm, VS Code tasks, or the PM2
+- NATS Core as a portable native Windows process (`.local-dev/tools/nats/nats-server.exe`)
+- backend / frontend / worker / Go `sdgb-worker` started with npm, VS Code tasks, or the PM2
   local-dev supervisor
 
 ## Current Windows machine
@@ -56,21 +57,66 @@ The `ping` command should return:
 PONG
 ```
 
+### Portable Toolchain & NATS Core (`.local-dev/tools/`)
+
+The SDGB NATS Core + Go `sdgb-worker` stack uses portable Windows amd64 binaries unpacked under the git-ignored `.local-dev/tools/` directory (so the host's global Go/PATH does not need modification):
+
+```text
+Go 1.24.x:      .local-dev\tools\go\bin\go.exe
+NATS Server:    .local-dev\tools\nats\nats-server.exe
+Buf CLI:        .local-dev\tools\buf\buf.exe
+protoc-gen-go:  .local-dev\tools\bin\protoc-gen-go.exe
+```
+
+NATS Core runs locally using `scripts/dev/nats-local.conf` (loopback only, `max_payload: 8MB`):
+
+```text
+Client endpoint:     nats://127.0.0.1:4222
+Monitoring endpoint: http://127.0.0.1:8222/healthz
+PID file (managed):  .local-dev\nats.pid
+Log file:            .local-dev\nats.log
+```
+
+Start NATS manually when needed:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/run-nats.ps1
+```
+
+Verify:
+
+```powershell
+Test-NetConnection 127.0.0.1 -Port 4222
+Invoke-RestMethod http://127.0.0.1:8222/healthz
+```
+
+Regenerate Protobuf contracts (`proto/sdgb/v1/sdgb.proto` -> `shared/src/gen/sdgb/v1/` and `sdgb-worker/go/gen/sdgb/v1/`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/proto-gen.ps1
+```
+
 ## One-command local dev with PM2
 
-The repo includes a local dev supervisor. It starts Memurai directly as a
-hidden native process (tracked by `.local-dev/memurai.pid`), waits for port
-6379, then starts the Node services with PM2. This avoids the Chocolatey shim
-flashing a console window or detaching from PM2. It starts:
+The repo includes a local dev supervisor. It starts Memurai and NATS Core directly as
+hidden native processes (tracked by `.local-dev/memurai.pid` and `.local-dev/nats.pid`),
+waits for ports `6379` and `4222`, then starts the application services with PM2. This
+avoids console windows flashing or detaching from PM2. It starts:
 
 - Memurai on `127.0.0.1:6379`
+- NATS Core on `127.0.0.1:4222` (HTTP monitor on `127.0.0.1:8222`)
 - backend on `127.0.0.1:9050`
 - frontend on `127.0.0.1:3001`
 - admin portal on `127.0.0.1:3002` (`/admin/`)
 - DXNet worker (`msh-worker`) connected to local backend/Redis
-- four real sdgb worker processes (`msh-sdgb-stable-*` /
-  `msh-sdgb-recoverable-*`) connected to local Backend/Redis. Normal real mode
-  activates one preferred worker per lane and keeps the second process standby.
+- SDGB workers depending on `SDGB_TRANSPORT`:
+  - **`SDGB_TRANSPORT=nats` (default)**: builds `sdgb-worker/go/bin/sdgb-worker.exe`
+    using `.local-dev/tools/go/bin/go.exe` and starts two Go workers under PM2:
+    `msh-sdgb-go-stable` (`stable` class, primary Interactive) and
+    `msh-sdgb-go-recoverable` (`recoverable` class, primary Probe Pull + Interactive
+    fallback). Both load `sdgb-worker/.env` for real cabinet credentials.
+  - **`SDGB_TRANSPORT=legacy`**: builds and starts the four legacy TypeScript sdgb
+    worker processes (`msh-sdgb-stable-*` / `msh-sdgb-recoverable-*`) over BullMQ.
 - Microsoft Dev Tunnels for frontend and admin portal public access
 
 First-time setup:
@@ -86,9 +132,16 @@ Edit `.env.local-dev`:
 - Set `CLICKHOUSE_PASSWORD` to the 101 ClickHouse writer password.
 - Set `FRONTEND_API_PROXY_TARGET` to the backend the Vite frontend should use;
   use `https://api.maiscorehub.bakapiano.com` to test against production.
-- Keep `SDGB_FAKE_UPSTREAM=0` for real QR/Probe calls. Set it to `1` only for
-  local failover/fault-injection testing; fake mode activates two workers per
-  preferred lane.
+- Set `SDGB_TRANSPORT=nats` (default) for Go `sdgb-worker` over NATS Core, or
+  `SDGB_TRANSPORT=legacy` to run the legacy TS/BullMQ workers.
+- Set `NATS_URL=nats://127.0.0.1:4222` (and optional `NATS_TOKEN=` if auth is enabled).
+- **Real SDGB mode (`SDGB_FAKE_UPSTREAM=0`)**: real QR/Probe/Session calls against
+  the cabinet upstream using runtime credentials loaded from `sdgb-worker/.env`.
+- **Fake SDGB mode (`SDGB_FAKE_UPSTREAM=1`)**: deterministic fake upstream responses
+  for local failover, edge-hash diff, and Probe Pull/Report testing without touching
+  real cabinet endpoints.
+- Set `SDGB_PROBE_PULL_ENABLED=true|false` to override active probe pulling
+  (defaults to `true` on `recoverable` and `false` on `stable`).
 
 Start everything:
 
@@ -107,6 +160,8 @@ Show logs:
 ```powershell
 npm run dev:local:logs
 npm run dev:local:logs -- msh-backend
+npm run dev:local:logs -- msh-sdgb-go-stable
+npm run dev:local:logs -- msh-sdgb-go-recoverable
 npm run dev:local:logs -- msh-devtunnel
 npm run dev:local:logs -- msh-admin-devtunnel
 ```
@@ -119,13 +174,14 @@ npm run dev:local:stop
 
 Notes:
 
-- `start-local.ps1` builds `shared` and `backend` once, then starts backend
-  from `backend/dist/main.js`. This avoids repeatedly triggering
+- `start-local.ps1` builds `shared`, `backend`, and (in `nats` mode) Go `sdgb-worker.exe`
+  once, then starts backend from `backend/dist/main.js`. This avoids repeatedly triggering
   `prestart -> openapi:generate` just to boot local dev.
 - `sdgb-worker\` is still untracked and secret-bearing. The supervisor starts it
-  only if the directory and its dependencies exist on this machine.
-- The scripts only stop PM2-managed processes. They do not kill unrelated
-  `node.exe` processes by name.
+  only if the directory and its source/dependencies exist on this machine.
+- The scripts only stop PM2-managed processes plus the PIDs recorded in
+  `.local-dev/memurai.pid` and `.local-dev/nats.pid`. They do not kill unrelated
+  processes by name.
 - The frontend Dev Tunnel URL is printed in `msh-devtunnel` logs. The first
   startup creates a tunnel and stores its ID in the Git-ignored
   `.local-dev/devtunnel.json`; later startups reuse that ID and URL. If the
@@ -159,6 +215,10 @@ REDIS_DB=0
 REDIS_PASSWORD=
 REDIS_KEY_PREFIX=maimai:
 BULLMQ_PREFIX=
+
+SDGB_TRANSPORT=nats
+NATS_URL=nats://127.0.0.1:4222
+NATS_TOKEN=
 
 AUTH_JWT_SECRET=change-me-local
 ADMIN_PASSWORD=
@@ -194,13 +254,16 @@ picked up by the worker.
 
 The top-level `sdgb-worker\` directory is intentionally untracked because it
 contains cabinet protocol configuration. For local startup, make sure
-`sdgb-worker\.env` points at the local backend and Redis:
+`sdgb-worker\.env` points at the local NATS/backend/Redis:
 
 ```env
+NATS_URL=nats://127.0.0.1:4222
+NATS_TOKEN=
 BACKEND_URL=http://127.0.0.1:9050
 WORKER_ID=sdgb-worker-local-dev
 SDGB_WORKER_CLASS=stable
 SDGB_WORKER_CAPABILITIES=probe,interactive
+SDGB_PROBE_PULL_ENABLED=true
 SDGB_FAKE_UPSTREAM=0
 
 REDIS_URL=
@@ -229,6 +292,11 @@ npm run build
 Then start the services in separate terminals:
 
 ```powershell
+# NATS Core (required when SDGB_TRANSPORT=nats)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/run-nats.ps1
+```
+
+```powershell
 cd D:\maimaidx-prober-proxy-updater\backend
 npm run start:dev
 ```
@@ -249,19 +317,39 @@ npm run start:dev
 ```
 
 ```powershell
+# Go sdgb-worker (SDGB_TRANSPORT=nats)
+cd D:\maimaidx-prober-proxy-updater\sdgb-worker\go
+$env:GOTOOLCHAIN = "local"
+..\..\.local-dev\tools\go\bin\go.exe build -gcflags="all=-N -l" -o bin\sdgb-worker.exe ./cmd/sdgb-worker
+
+# Run in fake mode (no real cabinet traffic):
+$env:NATS_URL = "nats://127.0.0.1:4222"
+$env:WORKER_ID = "sdgb-go-stable-local"
+$env:SDGB_WORKER_CLASS = "stable"
+$env:SDGB_FAKE_UPSTREAM = "1"
+.\bin\sdgb-worker.exe
+
+# Run in real mode (loads credentials from sdgb-worker\.env):
+$env:ENV_PATH = "D:\maimaidx-prober-proxy-updater\sdgb-worker\.env"
+$env:SDGB_FAKE_UPSTREAM = "0"
+.\bin\sdgb-worker.exe
+```
+
+```powershell
+# Legacy TS sdgb-worker (SDGB_TRANSPORT=legacy)
 cd D:\maimaidx-prober-proxy-updater\sdgb-worker
 npm run start:dev
 ```
 
-Alternatively, use the VS Code `dev:all` task after MongoDB and Memurai are
+Alternatively, use the VS Code `dev:all` task after MongoDB, Memurai, and NATS are
 running.
 
 ## Docker Compose note
 
 `backend\docker-compose.yml` is for deployed backend infrastructure. It now
 includes MongoDB, Redis, backend, and nginx. For local Windows npm-based
-development, prefer the native MongoDB service and Memurai process described
-above.
+development, prefer the native MongoDB service, Memurai process, and portable
+NATS Core process described above.
 
 ## Backend / sdgb-worker E2E tests
 

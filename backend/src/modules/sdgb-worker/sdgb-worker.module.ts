@@ -15,6 +15,10 @@ import { SdgbWorkerIncidentService } from './services/sdgb-worker-incident.servi
 import { SdgbMaintenanceService } from './services/sdgb-maintenance.service';
 import { SdgbJobAdminQueryService } from './services/sdgb-job-admin-query.service';
 import { SdgbProbeBacklogMonitorService } from './services/sdgb-probe-backlog-monitor.service';
+import { SdgbNatsClientService } from './services/sdgb-nats-client.service';
+import { SdgbNatsRpcService } from './services/sdgb-nats-rpc.service';
+import { SdgbNatsMusicScoreRunnerService } from './services/sdgb-nats-music-score-runner.service';
+import { SdgbProbeQueueService } from './services/sdgb-probe-queue.service';
 
 @Module({
   imports: [
@@ -27,6 +31,10 @@ import { SdgbProbeBacklogMonitorService } from './services/sdgb-probe-backlog-mo
     ]),
   ],
   providers: [
+    SdgbNatsClientService,
+    SdgbNatsRpcService,
+    SdgbNatsMusicScoreRunnerService,
+    SdgbProbeQueueService,
     SdgbJobService,
     SdgbJobResultStore,
     SdgbJobDispatcher,
@@ -38,6 +46,10 @@ import { SdgbProbeBacklogMonitorService } from './services/sdgb-probe-backlog-mo
     SdgbProbeBacklogMonitorService,
   ],
   exports: [
+    SdgbNatsClientService,
+    SdgbNatsRpcService,
+    SdgbNatsMusicScoreRunnerService,
+    SdgbProbeQueueService,
     SdgbJobService,
     SdgbJobDispatcher,
     SdgbWorkerRegistryService,

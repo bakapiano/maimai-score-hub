@@ -799,17 +799,23 @@ export class AutoUpdateSchedulerService
     await this.createRivalTask(taskId, state);
 
     try {
-      const { hash, music } = await this.sdgb.getRivalHash(
+      const {
+        hash,
+        music,
+        unchanged,
+        musicCount: remoteMusicCount,
+      } = await this.sdgb.getRivalHash(
         { cabinetUserId: state.cabinetUserId },
         {
           tag: `auto-rival:${state.friendCode}`,
           timeoutMs: this.timing.rivalTimeoutMs,
+          prevHash: state.lastRivalHash ?? undefined,
         },
       );
       const now = new Date();
       const durationMs = Date.now() - startedAt;
-      const hashChanged = hash !== state.lastRivalHash;
-      const musicCount = music.length;
+      const hashChanged = !unchanged && hash !== state.lastRivalHash;
+      const musicCount = remoteMusicCount ?? music.length;
       const detailCount = countRivalDetails(music);
 
       if (hashChanged) {
@@ -1057,16 +1063,32 @@ export class AutoUpdateSchedulerService
     });
 
     try {
-      const { maps } = await this.sdgb.getUserMap(
+      const {
+        maps,
+        unchanged,
+        fingerprint: remoteFingerprint,
+        distanceSum,
+        mapCount,
+      } = await this.sdgb.getUserMap(
         { cabinetUserId: state.cabinetUserId },
         {
           tag: `auto-map:${state.friendCode}`,
           timeoutMs: this.timing.mapTimeoutMs,
+          prevFingerprint: state.mapFingerprint ?? undefined,
         },
       );
       const now = new Date();
-      const fingerprint = this.timing.mapFingerprint(maps);
+      const resolvedFingerprint = remoteFingerprint || state.mapFingerprint;
+      const fingerprint =
+        unchanged && resolvedFingerprint
+          ? {
+              mapFingerprint: resolvedFingerprint,
+              mapDistanceSum: distanceSum ?? state.mapDistanceSum ?? 0,
+              rowCount: mapCount ?? maps.length,
+            }
+          : this.timing.mapFingerprint(maps);
       const changed =
+        !unchanged &&
         state.mapFingerprint !== null &&
         state.mapFingerprint !== undefined &&
         state.mapFingerprint !== fingerprint.mapFingerprint;
@@ -1116,41 +1138,50 @@ export class AutoUpdateSchedulerService
         message: changed ? 'map changed' : 'map unchanged',
       };
     } catch (err) {
-      const now = new Date();
-      const msg = err instanceof Error ? err.message : String(err);
-      const failureCount = (state.mapErrorCount ?? 0) + 1;
-      const backoffUntil = new Date(
-        now.getTime() + this.timing.mapBackoffDelayMs(failureCount),
-      );
-      await Promise.all([
-        this.stateModel.updateOne(
-          { friendCode: state.friendCode },
-          {
-            $set: {
-              mapErrorCount: failureCount,
-              nextMapProbeAt: backoffUntil,
-              schedulerVersion: SCHEDULER_VERSION,
-            },
-          },
-        ),
-        this.taskModel.updateOne(
-          { id: taskId },
-          {
-            $set: {
-              status: 'failed',
-              lastError: msg,
-              updatedAt: now,
-              metrics: { durationMs: Date.now() - startedAt },
-            },
-          },
-        ),
-      ]);
-      return {
-        friendCode: state.friendCode,
-        cabinetUserId: state.cabinetUserId,
-        action: 'failed',
-        message: msg,
-      };
+      return await this.failMapProbe(state, taskId, startedAt, err);
     }
+  }
+
+  private async failMapProbe(
+    state: AutoUpdateProbeStateEntity,
+    taskId: string,
+    startedAt: number,
+    err: unknown,
+  ): Promise<AutoUpdateProbeResult> {
+    const now = new Date();
+    const msg = err instanceof Error ? err.message : String(err);
+    const failureCount = (state.mapErrorCount ?? 0) + 1;
+    const backoffUntil = new Date(
+      now.getTime() + this.timing.mapBackoffDelayMs(failureCount),
+    );
+    await Promise.all([
+      this.stateModel.updateOne(
+        { friendCode: state.friendCode },
+        {
+          $set: {
+            mapErrorCount: failureCount,
+            nextMapProbeAt: backoffUntil,
+            schedulerVersion: SCHEDULER_VERSION,
+          },
+        },
+      ),
+      this.taskModel.updateOne(
+        { id: taskId },
+        {
+          $set: {
+            status: 'failed',
+            lastError: msg,
+            updatedAt: now,
+            metrics: { durationMs: Date.now() - startedAt },
+          },
+        },
+      ),
+    ]);
+    return {
+      friendCode: state.friendCode,
+      cabinetUserId: state.cabinetUserId,
+      action: 'failed',
+      message: msg,
+    };
   }
 }

@@ -3,18 +3,22 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import {
   GetMusicScoreResultSchema,
   type CabinetScoreJob,
+  type GetMusicScoreResult,
   type SdgbJobPatchBody,
 } from '@maimai-score-hub/shared';
 
 import { RedisService } from '../../common/redis/redis.service';
 import { RedisLeaseService } from '../../common/redis/redis-lease.service';
 import { ProberExportService } from '../prober-export/services/prober-export.service';
+import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
+import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
 import {
   SdgbJobService,
   type SdgbJobView,
@@ -25,7 +29,7 @@ import { UsersService } from '../users/services/users.service';
 const CREATE_LOCK_TTL_MS = 10_000;
 
 @Injectable()
-export class CabinetScoreSyncService {
+export class CabinetScoreSyncService implements OnModuleInit {
   private readonly logger = new Logger(CabinetScoreSyncService.name);
 
   constructor(
@@ -36,6 +40,55 @@ export class CabinetScoreSyncService {
     private readonly proberExports: ProberExportService,
     private readonly leases: RedisLeaseService,
   ) {}
+
+  onModuleInit(): void {
+    this.sdgbJobs.registerMusicScorePersister((job, result) =>
+      this.persistNatsMusicScoreResult(job, result),
+    );
+  }
+
+  private async persistNatsMusicScoreResult(
+    job: SdgbJobEntity,
+    rawResult: GetMusicScoreResult,
+  ): Promise<{ syncId: string; scoreCount: number }> {
+    const result = GetMusicScoreResultSchema.parse(rawResult);
+    if (!job.ownerUserId || !job.ownerFriendCode) {
+      throw new SdgbMusicScorePersistError(
+        'SYNC_PERSIST_FAILED',
+        'job owner missing',
+      );
+    }
+    const user = await this.users.getById(job.ownerUserId);
+    const expected = Number(job.payload.expectedCabinetUserId);
+    if (user.cabinetUserId !== expected || result.cabinetUserId !== expected) {
+      throw new SdgbMusicScorePersistError(
+        'CABINET_USER_MISMATCH',
+        'cabinet user id mismatch',
+      );
+    }
+    const sync = await this.syncs.createFromUserMusic({
+      friendCode: job.ownerFriendCode,
+      sourceId: job.id,
+      musicDetails: result.musicDetails,
+      ownerUserId: job.ownerUserId,
+    });
+    if (!sync?.id) {
+      throw new SdgbMusicScorePersistError('NO_SCORE_DATA', 'no usable scores');
+    }
+    if (sync.changedChartCount > 0) {
+      void this.proberExports
+        .ensureAutoExportWake(job.ownerFriendCode)
+        .catch((err: Error) =>
+          this.logger.warn(
+            `cabinet score auto-export wake failed: ${err.message}`,
+          ),
+        );
+    }
+    return {
+      syncId: sync.id,
+      scoreCount: Array.isArray(sync.scores) ? sync.scores.length : 0,
+    };
+  }
 
   async create(ownerUserId: string, qrCode: string) {
     const user = await this.users.getById(ownerUserId);

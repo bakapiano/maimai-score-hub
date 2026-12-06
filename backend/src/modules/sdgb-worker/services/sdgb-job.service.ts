@@ -6,6 +6,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -54,6 +55,14 @@ import {
   requireExecution,
   type WorkerExecutionGuard,
 } from './sdgb-job-patch';
+import {
+  SdgbNatsMusicScoreRunnerService,
+  type SdgbMusicScorePersister,
+} from './sdgb-nats-music-score-runner.service';
+import type {
+  CleanupSessionInput,
+  CleanupSessionRpcResult,
+} from './sdgb-nats-rpc.service';
 
 export type {
   SdgbAdminJobView,
@@ -84,6 +93,8 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
     private readonly adminQueries: SdgbJobAdminQueryService,
     config: ConfigService,
     private readonly results: SdgbJobResultStore,
+    @Optional()
+    private readonly natsMusicScore?: SdgbNatsMusicScoreRunnerService,
   ) {
     const queueOptions = createBullmqQueueOptions(config);
     this.sdgbQueues = {
@@ -109,7 +120,24 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit(): void {
-    this.ensureSdgbQueueEvents();
+    if (!this.natsMusicScore?.isEnabled()) {
+      this.ensureSdgbQueueEvents();
+    }
+  }
+
+  registerMusicScorePersister(persister: SdgbMusicScorePersister): void {
+    this.natsMusicScore?.registerPersister(persister);
+  }
+
+  async cleanupMusicScoreSession(
+    input: CleanupSessionInput,
+  ): Promise<CleanupSessionRpcResult> {
+    if (!this.natsMusicScore?.isEnabled()) {
+      throw new BadRequestException(
+        'cleanupMusicScoreSession requires SDGB_TRANSPORT=nats',
+      );
+    }
+    return this.natsMusicScore.cleanupSession(input);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -183,7 +211,15 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
       doc = await this.recoverQueueEnqueueFailure(doc);
       return toView(doc.toObject() as SdgbJobEntity);
     }
-    await this.enqueueBullmqDelivery(doc);
+    const entity = doc.toObject() as SdgbJobEntity;
+    if (
+      input.jobType === 'get_music_score' &&
+      this.natsMusicScore?.isEnabled()
+    ) {
+      void this.natsMusicScore.startExecution(entity);
+    } else {
+      await this.enqueueBullmqDelivery(doc);
+    }
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId: id,
@@ -196,7 +232,7 @@ export class SdgbJobService implements OnModuleInit, OnModuleDestroy {
         priority,
       },
     });
-    return toView(doc.toObject() as SdgbJobEntity);
+    return toView(entity);
   }
 
   private async createOrReuseJob(
