@@ -205,9 +205,6 @@ export class SdgbProbeQueueService implements OnModuleInit {
   }
 
   onModuleInit(): void {
-    if (!this.nats.isNatsEnabled()) {
-      return;
-    }
     this.nats.queueSubscribe(
       SDGB_PROBE_PULL_SUBJECT,
       SDGB_PROBE_DISPATCHER_QUEUE,

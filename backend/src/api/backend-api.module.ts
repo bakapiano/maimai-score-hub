@@ -55,9 +55,6 @@ import { WorkerDxnetJobsController } from './workers/worker-dxnet-jobs.controlle
 import { WorkerDxnetTempCacheController } from './workers/worker-dxnet-temp-cache.controller';
 import { WorkerExternalApiCallsController } from './workers/worker-external-api-calls.controller';
 import { WorkerLogIngestController } from './workers/worker-logs.controller';
-import { WorkerSdgbJobsController } from './workers/worker-sdgb-jobs.controller';
-import { WorkerSdgbControlController } from './workers/worker-sdgb-control.controller';
-import { WorkerSdgbMaintenanceController } from './workers/worker-sdgb-maintenance.controller';
 import { APP_FILTER } from '@nestjs/core';
 import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exceptions';
 
@@ -119,9 +116,6 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     WorkerDxnetTempCacheController,
     WorkerExternalApiCallsController,
     WorkerLogIngestController,
-    WorkerSdgbJobsController,
-    WorkerSdgbControlController,
-    WorkerSdgbMaintenanceController,
   ],
   providers: [
     SharedSecretGuard,

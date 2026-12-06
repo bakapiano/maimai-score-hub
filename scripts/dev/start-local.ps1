@@ -5,12 +5,6 @@ $root = Get-RepoRoot
 Import-LocalDevEnv
 $env:NODE_OPTIONS = "--max-old-space-size=4096"
 
-$sdgbTransport = if ($env:SDGB_TRANSPORT) {
-  $env:SDGB_TRANSPORT.Trim().ToLowerInvariant()
-} else {
-  "nats"
-}
-[Environment]::SetEnvironmentVariable("SDGB_TRANSPORT", $sdgbTransport, "Process")
 Set-DefaultEnv NATS_URL "nats://127.0.0.1:4222"
 
 Write-Host "== Checking local prerequisites =="
@@ -24,11 +18,11 @@ if (-not (Test-Path $memuraiBinary)) {
 }
 $natsBinary = Join-Path $root ".local-dev\tools\nats\nats-server.exe"
 $goBinary = Join-Path $root ".local-dev\tools\go\bin\go.exe"
-if ($sdgbTransport -eq "nats" -and -not (Test-Path -LiteralPath $natsBinary)) {
+if (-not (Test-Path -LiteralPath $natsBinary)) {
   throw "NATS server binary not found at $natsBinary"
 }
 
-Write-Host "== Building shared, backend, and sdgb-worker ($sdgbTransport) =="
+Write-Host "== Building shared, backend, and Go sdgb-worker =="
 $ocrApiRoot = Join-Path $root "ocr-api"
 $automationRoot = Join-Path $root "automation"
 $ocrMode = if ($env:OCR_MODE) { $env:OCR_MODE } else { "real" }
@@ -68,7 +62,6 @@ $sdgbWorkerGoDir = Join-Path $root "sdgb-worker\go"
 $sdgbWorkerGoBin = Join-Path $sdgbWorkerGoDir "bin\sdgb-worker.exe"
 $hasGoSdgbWorker = (Test-Path -LiteralPath (Join-Path $sdgbWorkerGoDir "go.mod")) -and `
   (Test-Path -LiteralPath (Join-Path $sdgbWorkerGoDir "cmd\sdgb-worker\main.go"))
-$hasLegacySdgbWorker = Test-Path -LiteralPath (Join-Path $root "sdgb-worker\package.json")
 
 Push-Location $root
 try {
@@ -76,37 +69,32 @@ try {
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   npm --prefix backend run build
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  if ($sdgbTransport -eq "nats") {
-    if ($hasGoSdgbWorker) {
-      if (-not (Test-Path -LiteralPath $goBinary)) {
-        throw "Portable Go binary not found at $goBinary"
-      }
-      New-Item -ItemType Directory -Force -Path (Join-Path $sdgbWorkerGoDir "bin") | Out-Null
-      Write-Host "== Building Go sdgb-worker =="
-      Push-Location $sdgbWorkerGoDir
-      try {
-        $prevGoToolchain = $env:GOTOOLCHAIN
-        $env:GOTOOLCHAIN = "local"
-        try {
-          # Disable optimizations/inlining for local Windows dev builds so
-          # local AV engines do not false-positive quarantine the unsigned exe.
-          & $goBinary build -gcflags="all=-N -l" -o $sdgbWorkerGoBin ./cmd/sdgb-worker
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        } finally {
-          $env:GOTOOLCHAIN = $prevGoToolchain
-        }
-      } finally {
-        Pop-Location
-      }
-      if (-not (Test-Path -LiteralPath $sdgbWorkerGoBin)) {
-        throw "Go sdgb-worker binary missing immediately after build ($sdgbWorkerGoBin). Check local antivirus quarantine."
-      }
-    } else {
-      Write-Warning "sdgb-worker/go not found; skipping Go sdgb-worker build and startup."
+  if ($hasGoSdgbWorker) {
+    if (-not (Test-Path -LiteralPath $goBinary)) {
+      throw "Portable Go binary not found at $goBinary"
     }
-  } elseif ($hasLegacySdgbWorker) {
-    npm --prefix sdgb-worker run build
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    New-Item -ItemType Directory -Force -Path (Join-Path $sdgbWorkerGoDir "bin") | Out-Null
+    Write-Host "== Building Go sdgb-worker =="
+    Push-Location $sdgbWorkerGoDir
+    try {
+      $prevGoToolchain = $env:GOTOOLCHAIN
+      $env:GOTOOLCHAIN = "local"
+      try {
+        # Disable optimizations/inlining for local Windows dev builds so
+        # local AV engines do not false-positive quarantine the unsigned exe.
+        & $goBinary build -gcflags="all=-N -l" -o $sdgbWorkerGoBin ./cmd/sdgb-worker
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      } finally {
+        $env:GOTOOLCHAIN = $prevGoToolchain
+      }
+    } finally {
+      Pop-Location
+    }
+    if (-not (Test-Path -LiteralPath $sdgbWorkerGoBin)) {
+      throw "Go sdgb-worker binary missing immediately after build ($sdgbWorkerGoBin). Check local antivirus quarantine."
+    }
+  } else {
+    Write-Warning "sdgb-worker/go not found; skipping Go sdgb-worker build and startup."
   }
 } finally {
   Pop-Location
@@ -139,36 +127,34 @@ if (-not $redisReady) {
   throw "Memurai did not bind 127.0.0.1:6379"
 }
 
-if ($sdgbTransport -eq "nats" -or (Test-Path -LiteralPath $natsBinary)) {
-  Write-Host "== Starting local NATS Core =="
-  $natsPidFile = Join-Path $localDevDir "nats.pid"
-  $natsConf = Join-Path $PSScriptRoot "nats-local.conf"
-  $natsLog = Join-Path $localDevDir "nats.log"
-  $natsReady = Test-NetConnection -ComputerName 127.0.0.1 -Port 4222 -InformationLevel Quiet -WarningAction SilentlyContinue
-  if (-not $natsReady) {
-    $natsArgs = @("-c", $natsConf, "-l", $natsLog)
-    if (-not [string]::IsNullOrWhiteSpace($env:NATS_TOKEN)) {
-      $natsArgs += @("--auth", $env:NATS_TOKEN)
-    }
-    $natsProc = Start-Process `
-      -FilePath $natsBinary `
-      -ArgumentList $natsArgs `
-      -WorkingDirectory $root `
-      -WindowStyle Hidden `
-      -PassThru
-    Set-Content -LiteralPath $natsPidFile -Value $natsProc.Id
+Write-Host "== Starting local NATS Core =="
+$natsPidFile = Join-Path $localDevDir "nats.pid"
+$natsConf = Join-Path $PSScriptRoot "nats-local.conf"
+$natsLog = Join-Path $localDevDir "nats.log"
+$natsReady = Test-NetConnection -ComputerName 127.0.0.1 -Port 4222 -InformationLevel Quiet -WarningAction SilentlyContinue
+if (-not $natsReady) {
+  $natsArgs = @("-c", $natsConf, "-l", $natsLog)
+  if (-not [string]::IsNullOrWhiteSpace($env:NATS_TOKEN)) {
+    $natsArgs += @("--auth", $env:NATS_TOKEN)
   }
-  $natsReady = $false
-  for ($attempt = 0; $attempt -lt 40; $attempt++) {
-    if (Test-NetConnection -ComputerName 127.0.0.1 -Port 4222 -InformationLevel Quiet -WarningAction SilentlyContinue) {
-      $natsReady = $true
-      break
-    }
-    Start-Sleep -Milliseconds 250
+  $natsProc = Start-Process `
+    -FilePath $natsBinary `
+    -ArgumentList $natsArgs `
+    -WorkingDirectory $root `
+    -WindowStyle Hidden `
+    -PassThru
+  Set-Content -LiteralPath $natsPidFile -Value $natsProc.Id
+}
+$natsReady = $false
+for ($attempt = 0; $attempt -lt 40; $attempt++) {
+  if (Test-NetConnection -ComputerName 127.0.0.1 -Port 4222 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+    $natsReady = $true
+    break
   }
-  if (-not $natsReady) {
-    throw "NATS server did not bind 127.0.0.1:4222"
-  }
+  Start-Sleep -Milliseconds 250
+}
+if (-not $natsReady) {
+  throw "NATS server did not bind 127.0.0.1:4222"
 }
 
 Write-Host "== Starting PM2 local dev services =="
@@ -181,50 +167,26 @@ $serviceAppList = [System.Collections.Generic.List[string]]@(
   "msh-automation"
 )
 
-$staleSdgbApps = @()
-if ($sdgbTransport -eq "nats") {
-  $staleSdgbApps = @(
-    "msh-sdgb-stable-a",
-    "msh-sdgb-stable-b",
-    "msh-sdgb-recoverable-a",
-    "msh-sdgb-recoverable-b"
-  )
-  if ($hasGoSdgbWorker -and (Test-Path -LiteralPath $sdgbWorkerGoBin)) {
-    $serviceAppList.Add("msh-sdgb-go-stable")
-    $serviceAppList.Add("msh-sdgb-go-recoverable")
-  }
-} else {
-  $staleSdgbApps = @(
-    "msh-sdgb-go-stable",
-    "msh-sdgb-go-recoverable"
-  )
-  if ($hasLegacySdgbWorker) {
-    $serviceAppList.Add("msh-sdgb-stable-a")
-    $serviceAppList.Add("msh-sdgb-stable-b")
-    $serviceAppList.Add("msh-sdgb-recoverable-a")
-    $serviceAppList.Add("msh-sdgb-recoverable-b")
-  }
+if ($hasGoSdgbWorker -and (Test-Path -LiteralPath $sdgbWorkerGoBin)) {
+  $serviceAppList.Add("msh-sdgb-go-stable")
+  $serviceAppList.Add("msh-sdgb-go-recoverable")
 }
 
 $serviceAppList.Add("msh-devtunnel")
 $serviceAppList.Add("msh-admin-devtunnel")
 $serviceApps = $serviceAppList -join ","
 
-# PM2 keeps the original executable when an existing app changes Python env
-# or transport worker mode. Recreate msh-ocr-api and remove stale sdgb apps.
+# PM2 keeps the original executable when an existing app changes Python env.
 $previousErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = "SilentlyContinue"
 Invoke-Pm2 delete msh-ocr-api *> $null
-foreach ($stale in $staleSdgbApps) {
-  Invoke-Pm2 delete $stale *> $null
-}
 $ErrorActionPreference = $previousErrorActionPreference
 
 Invoke-Pm2 start ecosystem.local-dev.config.cjs --only $serviceApps --update-env
 Invoke-Pm2 status
 
 Write-Host ""
-Write-Host "Services started (SDGB_TRANSPORT=$sdgbTransport). Useful commands:"
+Write-Host "Services started (NATS Core + Go sdgb-worker). Useful commands:"
 Write-Host "  npm run dev:local:status"
 Write-Host "  npm run dev:local:logs"
 Write-Host "  npm run dev:local:stop"

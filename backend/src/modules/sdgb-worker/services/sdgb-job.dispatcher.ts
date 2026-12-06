@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
   AddRivalPayload,
@@ -11,7 +11,6 @@ import type {
   ScanQrResult,
 } from '@maimai-score-hub/shared';
 
-import { SdgbJobService } from './sdgb-job.service';
 import type { SdgbJobView } from './sdgb-job.view';
 import { SdgbNatsRpcError, SdgbNatsRpcService } from './sdgb-nats-rpc.service';
 
@@ -25,14 +24,8 @@ interface TrackedNatsAddRival {
 }
 
 /**
- * Sugar for backend-side producers that want to call sdgb-worker like a
- * function: enqueue + waitForCompletion in one shot. Keeps consumers
- * (CabinetService, AutoUpdateScheduler) free of the polling/error-handling
- * boilerplate.
- *
- * When `SDGB_TRANSPORT=nats` is enabled, interactive & stateless RPCs execute
- * directly over NATS Core Request-Reply with zero MongoDB `sdgb_jobs` writes
- * and zero 500ms polling.
+ * Backend RPC façade for calling Go sdgb-worker over NATS Core Request-Reply.
+ * Zero MongoDB `sdgb_jobs` writes and zero 500ms polling for all stateless RPCs.
  */
 @Injectable()
 export class SdgbJobDispatcher {
@@ -42,24 +35,18 @@ export class SdgbJobDispatcher {
     TrackedNatsAddRival
   >();
 
-  constructor(
-    private readonly jobs: SdgbJobService,
-    @Optional() private readonly natsRpc?: SdgbNatsRpcService,
-  ) {}
+  constructor(private readonly natsRpc: SdgbNatsRpcService) {}
 
   async scanQr(
     payload: ScanQrPayload,
     opts?: DispatcherOptions,
   ): Promise<ScanQrResult> {
-    if (this.natsRpc?.isEnabled()) {
-      return this.runNats('scan_qr', () =>
-        this.natsRpc!.scanQr(payload, {
-          timeoutMs: opts?.timeoutMs,
-          idempotencyKey: opts?.idempotencyKey,
-        }),
-      );
-    }
-    return this.run<ScanQrResult>('scan_qr', payload, opts);
+    return this.runNats('scan_qr', () =>
+      this.natsRpc.scanQr(payload, {
+        timeoutMs: opts?.timeoutMs,
+        idempotencyKey: opts?.idempotencyKey,
+      }),
+    );
   }
 
   async getRivalHash(
@@ -68,18 +55,15 @@ export class SdgbJobDispatcher {
   ): Promise<
     GetRivalHashResult & { unchanged?: boolean; musicCount?: number }
   > {
-    if (this.natsRpc?.isEnabled()) {
-      return this.runNats('get_rival_hash', () =>
-        this.natsRpc!.getRivalHash(
-          { ...payload, prevHash: opts?.prevHash },
-          {
-            timeoutMs: opts?.timeoutMs,
-            idempotencyKey: opts?.idempotencyKey,
-          },
-        ),
-      );
-    }
-    return this.run<GetRivalHashResult>('get_rival_hash', payload, opts);
+    return this.runNats('get_rival_hash', () =>
+      this.natsRpc.getRivalHash(
+        { ...payload, prevHash: opts?.prevHash },
+        {
+          timeoutMs: opts?.timeoutMs,
+          idempotencyKey: opts?.idempotencyKey,
+        },
+      ),
+    );
   }
 
   async getUserMap(
@@ -93,54 +77,44 @@ export class SdgbJobDispatcher {
       mapCount?: number;
     }
   > {
-    if (this.natsRpc?.isEnabled()) {
-      return this.runNats('get_user_map', () =>
-        this.natsRpc!.getUserMap(
-          { ...payload, prevFingerprint: opts?.prevFingerprint },
-          {
-            timeoutMs: opts?.timeoutMs,
-            idempotencyKey: opts?.idempotencyKey,
-          },
-        ),
-      );
-    }
-    return this.run<GetUserMapResult>('get_user_map', payload, opts);
+    return this.runNats('get_user_map', () =>
+      this.natsRpc.getUserMap(
+        { ...payload, prevFingerprint: opts?.prevFingerprint },
+        {
+          timeoutMs: opts?.timeoutMs,
+          idempotencyKey: opts?.idempotencyKey,
+        },
+      ),
+    );
   }
 
   async addRival(
     payload: AddRivalPayload,
     opts?: DispatcherOptions,
   ): Promise<AddRivalResult> {
-    if (this.natsRpc?.isEnabled()) {
-      return this.runNats('add_rival', () =>
-        this.natsRpc!.addRival(payload, {
-          timeoutMs: opts?.timeoutMs,
-          idempotencyKey: opts?.idempotencyKey,
-        }),
-      );
-    }
-    return this.run<AddRivalResult>('add_rival', payload, opts);
+    return this.runNats('add_rival', () =>
+      this.natsRpc.addRival(payload, {
+        timeoutMs: opts?.timeoutMs,
+        idempotencyKey: opts?.idempotencyKey,
+      }),
+    );
   }
 
   async addRivalTerminal(
     payload: AddRivalPayload,
     opts: DispatcherOptions & { idempotencyKey: string },
   ): Promise<SdgbJobView> {
-    if (this.natsRpc?.isEnabled()) {
-      const tracked = this.startTrackedNatsAddRival(payload, opts);
-      return this.awaitTracked(tracked, opts.timeoutMs);
-    }
-    const enqueued = await this.enqueueAddRival(payload, opts);
-    return this.waitForTerminal(enqueued.id, opts);
+    const tracked = this.startTrackedNatsAddRival(payload, opts);
+    return this.awaitTracked(tracked, opts.timeoutMs);
   }
 
-  async enqueueAddRival(
+  enqueueAddRival(
     payload: AddRivalPayload,
     opts: DispatcherOptions & { idempotencyKey: string },
   ): Promise<SdgbJobView> {
-    if (this.natsRpc?.isEnabled()) {
-      const tracked = this.startTrackedNatsAddRival(payload, opts);
-      return buildSyntheticJobView({
+    const tracked = this.startTrackedNatsAddRival(payload, opts);
+    return Promise.resolve(
+      buildSyntheticJobView({
         id: tracked.jobId,
         jobType: 'add_rival',
         status: 'queued',
@@ -148,15 +122,8 @@ export class SdgbJobDispatcher {
         idempotencyKey: opts.idempotencyKey,
         requesterTag: opts.tag ?? null,
         priority: opts.priority ?? 0,
-      });
-    }
-    return this.jobs.enqueue({
-      jobType: 'add_rival',
-      payload,
-      requesterTag: opts.tag ?? null,
-      idempotencyKey: opts.idempotencyKey,
-      priority: opts.priority,
-    });
+      }),
+    );
   }
 
   async waitForTerminal(
@@ -164,10 +131,10 @@ export class SdgbJobDispatcher {
     opts: { timeoutMs?: number } = {},
   ): Promise<SdgbJobView> {
     const tracked = this.natsAddRivalByJobId.get(jobId);
-    if (tracked) {
-      return this.awaitTracked(tracked, opts.timeoutMs);
+    if (!tracked) {
+      throw new Error(`No tracked NATS add_rival job found for ${jobId}`);
     }
-    return this.jobs.waitForTerminal(jobId, opts);
+    return this.awaitTracked(tracked, opts.timeoutMs);
   }
 
   private async runNats<T>(
@@ -207,10 +174,11 @@ export class SdgbJobDispatcher {
     }
     const jobId = `nats:${randomUUID()}`;
     const createdAtMs = Date.now();
-    const promise = this.natsRpc!.addRival(payload, {
-      timeoutMs: opts.timeoutMs,
-      idempotencyKey: opts.idempotencyKey,
-    })
+    const promise = this.natsRpc
+      .addRival(payload, {
+        timeoutMs: opts.timeoutMs,
+        idempotencyKey: opts.idempotencyKey,
+      })
       .then((result) =>
         buildSyntheticJobView({
           id: jobId,
@@ -292,31 +260,6 @@ export class SdgbJobDispatcher {
         this.natsAddRivalByIdemKey.delete(entry.idempotencyKey);
       }
     }
-  }
-
-  private async run<T>(
-    jobType: 'scan_qr' | 'get_rival_hash' | 'get_user_map' | 'add_rival',
-    payload: Record<string, unknown>,
-    opts?: DispatcherOptions,
-  ): Promise<T> {
-    const enqueued = await this.jobs.enqueue({
-      jobType,
-      payload,
-      requesterTag: opts?.tag ?? null,
-      idempotencyKey: opts?.idempotencyKey ?? null,
-      priority: opts?.priority,
-    });
-    const finished = await this.jobs.waitForTerminal(enqueued.id, {
-      timeoutMs: opts?.timeoutMs,
-      deleteAfterRead: !opts?.idempotencyKey,
-    });
-    if (finished.status === 'failed') {
-      throw new SdgbJobFailedError(finished);
-    }
-    if (!finished.result) {
-      throw new Error(`sdgb job ${enqueued.id} returned no result`);
-    }
-    return finished.result as T;
   }
 }
 

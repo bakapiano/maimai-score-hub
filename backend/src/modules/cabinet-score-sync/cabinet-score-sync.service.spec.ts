@@ -1,112 +1,125 @@
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
+
+import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
+import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import { CabinetScoreSyncService } from './cabinet-score-sync.service';
 
 function setup() {
-  const job = {
-    id: 'job',
-    jobType: 'get_music_score',
-    ownerUserId: 'owner',
-    ownerFriendCode: 'friend',
-    payload: { expectedCabinetUserId: 123 },
-    cleanupStatus: 'succeeded',
+  const redis = {
+    key: jest.fn((k: string) => `maimai:${k}`),
+    setNx: jest.fn().mockResolvedValue(true),
+    compareAndDelete: jest.fn().mockResolvedValue(true),
   };
-  const jobs = {
-    getEntity: jest.fn().mockResolvedValue(job),
-    getMusicScoreCompletionForWorker: jest.fn().mockResolvedValue(null),
-    assertWorkerExecution: jest.fn().mockResolvedValue(undefined),
-    completeMusicScoreFinalization: jest
-      .fn()
-      .mockResolvedValue({ id: 'job', status: 'completed' }),
-    patchFromWorker: jest.fn().mockResolvedValue({ status: 'failed' }),
+  const sdgbJobs = {
+    registerMusicScorePersister: jest.fn(),
+    getActiveOwned: jest.fn().mockResolvedValue(null),
+    enqueue: jest.fn().mockResolvedValue({
+      id: 'job-1',
+      status: 'queued',
+      stage: 'queued',
+      cleanupStatus: 'not_required',
+      progress: null,
+      result: null,
+      error: null,
+      errorCode: null,
+      cleanupBlockedUntil: null,
+      createdAt: '2026-12-06T00:00:00.000Z',
+      updatedAt: '2026-12-06T00:00:00.000Z',
+    }),
+  };
+  const users = {
+    getById: jest.fn().mockResolvedValue({
+      friendCode: '123456789012345',
+      cabinetUserId: 123,
+    }),
   };
   const syncs = {
-    createFromUserMusic: jest
-      .fn()
-      .mockResolvedValue({ id: 'sync', scores: [], changedChartCount: 0 }),
+    createFromUserMusic: jest.fn().mockResolvedValue({
+      id: 'sync-1',
+      scores: [{ musicId: '834' }],
+      changedChartCount: 1,
+    }),
   };
-  const assertActive = jest.fn();
-  const leases = {
-    run: jest
-      .fn()
-      .mockImplementation(
-        async (
-          _options,
-          task: (ctx: { assertActive: () => void }) => Promise<unknown>,
-        ) => ({ acquired: true, value: await task({ assertActive }) }),
-      ),
+  const proberExports = {
+    ensureAutoExportWake: jest.fn().mockResolvedValue(undefined),
   };
   const service = new CabinetScoreSyncService(
-    {} as never,
-    jobs as never,
-    { getById: jest.fn().mockResolvedValue({ cabinetUserId: 123 }) } as never,
+    redis as never,
+    sdgbJobs as never,
+    users as never,
     syncs as never,
-    {} as never,
-    leases as never,
+    proberExports as never,
   );
-  return { service, jobs, syncs, leases, assertActive };
+  return { service, redis, sdgbJobs, users, syncs, proberExports };
 }
 
-const completion = {
-  status: 'completed' as const,
-  result: { cabinetUserId: 123, musicDetails: [] },
-};
-
-describe('cabinet score result commits', () => {
-  it('returns a verified receipt before checking the cleared active execution', async () => {
-    const { service, jobs, syncs } = setup();
-    jobs.getMusicScoreCompletionForWorker.mockResolvedValue({
-      id: 'job',
-      status: 'completed',
-    });
-    await expect(
-      service.patchFromWorker('job', completion),
-    ).resolves.toMatchObject({ status: 'completed' });
-    expect(jobs.assertWorkerExecution).not.toHaveBeenCalled();
-    expect(syncs.createFromUserMusic).not.toHaveBeenCalled();
-  });
-
-  it('protects an acknowledged commit from a late failure report', async () => {
-    const { service, jobs } = setup();
-    jobs.getMusicScoreCompletionForWorker.mockResolvedValue({
-      id: 'job',
-      status: 'completed',
-    });
-    await expect(
-      service.patchFromWorker('job', {
-        status: 'failed',
-        errorCode: 'RESULT_COMMIT_TIMEOUT',
-      }),
-    ).resolves.toMatchObject({ status: 'completed' });
-    expect(jobs.patchFromWorker).not.toHaveBeenCalled();
-  });
-
-  it('serializes duplicate commits across backend replicas', async () => {
-    const { service, leases, syncs } = setup();
-    leases.run.mockResolvedValue({ acquired: false });
-    await expect(
-      service.patchFromWorker('job', completion),
-    ).rejects.toBeInstanceOf(ServiceUnavailableException);
-    expect(syncs.createFromUserMusic).not.toHaveBeenCalled();
-  });
-
-  it('keeps the execution fence on all first-time writes', async () => {
-    const { service, jobs, syncs } = setup();
-    jobs.assertWorkerExecution.mockRejectedValue(
-      new ConflictException('stale execution'),
+describe('CabinetScoreSyncService', () => {
+  it('registers NATS music score persister on module init', () => {
+    const { service, sdgbJobs } = setup();
+    service.onModuleInit();
+    expect(sdgbJobs.registerMusicScorePersister).toHaveBeenCalledWith(
+      expect.any(Function),
     );
+  });
+
+  it('persists cabinet scores and wakes auto-export on changed charts', async () => {
+    const { service, syncs, proberExports } = setup();
+    const job = {
+      id: 'job-1',
+      ownerUserId: 'owner-1',
+      ownerFriendCode: '123456789012345',
+      payload: { expectedCabinetUserId: 123 },
+    } as unknown as SdgbJobEntity;
+
     await expect(
-      service.patchFromWorker('job', completion),
-    ).rejects.toBeInstanceOf(ConflictException);
+      service.persistNatsMusicScoreResult(job, {
+        cabinetUserId: 123,
+        musicDetails: [],
+      }),
+    ).resolves.toEqual({ syncId: 'sync-1', scoreCount: 1 });
+    expect(syncs.createFromUserMusic).toHaveBeenCalledWith({
+      friendCode: '123456789012345',
+      sourceId: 'job-1',
+      musicDetails: [],
+      ownerUserId: 'owner-1',
+    });
+    expect(proberExports.ensureAutoExportWake).toHaveBeenCalledWith(
+      '123456789012345',
+    );
+  });
+
+  it('rejects persistence on cabinetUserId mismatch', async () => {
+    const { service, syncs } = setup();
+    const job = {
+      id: 'job-1',
+      ownerUserId: 'owner-1',
+      ownerFriendCode: '123456789012345',
+      payload: { expectedCabinetUserId: 123 },
+    } as unknown as SdgbJobEntity;
+
+    await expect(
+      service.persistNatsMusicScoreResult(job, {
+        cabinetUserId: 999,
+        musicDetails: [],
+      }),
+    ).rejects.toMatchObject({
+      name: SdgbMusicScorePersistError.name,
+      code: 'CABINET_USER_MISMATCH',
+    });
     expect(syncs.createFromUserMusic).not.toHaveBeenCalled();
   });
 
-  it('requires cleanup and rechecks the execution before completing', async () => {
-    const { service, jobs, assertActive } = setup();
-    await expect(
-      service.patchFromWorker('job', completion),
-    ).resolves.toMatchObject({ status: 'completed' });
-    expect(jobs.assertWorkerExecution).toHaveBeenCalledTimes(2);
-    expect(assertActive).toHaveBeenCalledTimes(2);
-    expect(jobs.completeMusicScoreFinalization).toHaveBeenCalledTimes(1);
+  it('blocks new creation when an active or pending-cleanup session exists', async () => {
+    const { service, sdgbJobs } = setup();
+    sdgbJobs.getActiveOwned.mockResolvedValue({
+      id: 'old-job',
+      cleanupStatus: 'pending',
+      cleanupBlockedUntil: '2026-12-06T00:05:00.000Z',
+    });
+
+    await expect(service.create('owner-1', 'SGWCMAID-QR')).rejects.toThrow(
+      ConflictException,
+    );
+    expect(sdgbJobs.enqueue).not.toHaveBeenCalled();
   });
 });

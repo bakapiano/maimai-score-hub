@@ -17,7 +17,6 @@ import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { JobModule } from '../job/job.module';
 import { MusicAliasModule } from '../music-alias/music-alias.module';
-import { SdgbWorkerModule } from '../sdgb-worker/sdgb-worker.module';
 import { UsersModule } from '../users/users.module';
 
 @Module({
@@ -33,7 +32,6 @@ import { UsersModule } from '../users/users.module';
     CoverModule,
     JobModule,
     MusicAliasModule,
-    SdgbWorkerModule,
     UsersModule,
   ],
   providers: [

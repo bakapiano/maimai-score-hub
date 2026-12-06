@@ -109,14 +109,11 @@ avoids console windows flashing or detaching from PM2. It starts:
 - frontend on `127.0.0.1:3001`
 - admin portal on `127.0.0.1:3002` (`/admin/`)
 - DXNet worker (`msh-worker`) connected to local backend/Redis
-- SDGB workers depending on `SDGB_TRANSPORT`:
-  - **`SDGB_TRANSPORT=nats` (default)**: builds `sdgb-worker/go/bin/sdgb-worker.exe`
-    using `.local-dev/tools/go/bin/go.exe` and starts two Go workers under PM2:
-    `msh-sdgb-go-stable` (`stable` class, primary Interactive) and
-    `msh-sdgb-go-recoverable` (`recoverable` class, primary Probe Pull + Interactive
-    fallback). Both load `sdgb-worker/.env` for real cabinet credentials.
-  - **`SDGB_TRANSPORT=legacy`**: builds and starts the four legacy TypeScript sdgb
-    worker processes (`msh-sdgb-stable-*` / `msh-sdgb-recoverable-*`) over BullMQ.
+- Go `sdgb-worker`: builds `sdgb-worker/go/bin/sdgb-worker.exe`
+  using `.local-dev/tools/go/bin/go.exe` and starts two Go workers under PM2:
+  `msh-sdgb-go-stable` (`stable` class, primary Interactive) and
+  `msh-sdgb-go-recoverable` (`recoverable` class, primary Probe + Interactive
+  fallback). Both load `sdgb-worker/.env` for real cabinet credentials.
 - Microsoft Dev Tunnels for frontend and admin portal public access
 
 First-time setup:
@@ -132,8 +129,6 @@ Edit `.env.local-dev`:
 - Set `CLICKHOUSE_PASSWORD` to the 101 ClickHouse writer password.
 - Set `FRONTEND_API_PROXY_TARGET` to the backend the Vite frontend should use;
   use `https://api.maiscorehub.bakapiano.com` to test against production.
-- Set `SDGB_TRANSPORT=nats` (default) for Go `sdgb-worker` over NATS Core, or
-  `SDGB_TRANSPORT=legacy` to run the legacy TS/BullMQ workers.
 - Set `NATS_URL=nats://127.0.0.1:4222` (and optional `NATS_TOKEN=` if auth is enabled).
 - **Real SDGB mode (`SDGB_FAKE_UPSTREAM=0`)**: real QR/Probe/Session calls against
   the cabinet upstream using runtime credentials loaded from `sdgb-worker/.env`.
@@ -216,7 +211,6 @@ REDIS_PASSWORD=
 REDIS_KEY_PREFIX=maimai:
 BULLMQ_PREFIX=
 
-SDGB_TRANSPORT=nats
 NATS_URL=nats://127.0.0.1:4222
 NATS_TOKEN=
 
@@ -333,12 +327,6 @@ $env:SDGB_FAKE_UPSTREAM = "1"
 $env:ENV_PATH = "D:\maimaidx-prober-proxy-updater\sdgb-worker\.env"
 $env:SDGB_FAKE_UPSTREAM = "0"
 .\bin\sdgb-worker.exe
-```
-
-```powershell
-# Legacy TS sdgb-worker (SDGB_TRANSPORT=legacy)
-cd D:\maimaidx-prober-proxy-updater\sdgb-worker
-npm run start:dev
 ```
 
 Alternatively, use the VS Code `dev:all` task after MongoDB, Memurai, and NATS are

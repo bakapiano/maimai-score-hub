@@ -19,8 +19,6 @@ import {
   type Subscription,
 } from 'nats';
 
-export type SdgbTransportMode = 'legacy' | 'nats';
-
 export interface SdgbNatsRequestOptions {
   timeoutMs?: number;
   traceId?: string;
@@ -39,7 +37,7 @@ export type SdgbNatsMsgHandler = (
 ) => Promise<Uint8Array | void> | Uint8Array | void;
 
 export interface SdgbNatsStatusView {
-  transport: SdgbTransportMode;
+  transport: 'nats';
   enabled: boolean;
   connected: boolean;
   server: string | null;
@@ -87,16 +85,9 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const RETRY_CONNECT_INTERVAL_MS = 3_000;
 const DRAIN_TIMEOUT_MS = 5_000;
 
-export function parseSdgbTransportMode(
-  raw: string | undefined | null,
-): SdgbTransportMode {
-  return raw?.trim().toLowerCase() === 'nats' ? 'nats' : 'legacy';
-}
-
 @Injectable()
 export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SdgbNatsClientService.name);
-  private readonly transportMode: SdgbTransportMode;
   private readonly servers: string[];
   private readonly connectOptions: ConnectionOptions;
   private connection: NatsConnection | null = null;
@@ -109,9 +100,6 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
   private readonly activeSubs: Subscription[] = [];
 
   constructor(private readonly config: ConfigService) {
-    this.transportMode = parseSdgbTransportMode(
-      config.get<string>('SDGB_TRANSPORT', 'legacy'),
-    );
     const rawUrl = config.get<string>('NATS_URL', DEFAULT_NATS_URL);
     this.servers = rawUrl
       .split(',')
@@ -123,12 +111,8 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
     this.connectOptions = this.buildConnectionOptions(config, this.servers);
   }
 
-  getTransportMode(): SdgbTransportMode {
-    return this.transportMode;
-  }
-
   isNatsEnabled(): boolean {
-    return this.transportMode === 'nats';
+    return true;
   }
 
   isConnected(): boolean {
@@ -136,9 +120,6 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
-    if (!this.isNatsEnabled()) {
-      return;
-    }
     try {
       await this.ensureConnected();
     } catch (err) {
@@ -243,8 +224,8 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
 
   getStatus(): SdgbNatsStatusView {
     return {
-      transport: this.transportMode,
-      enabled: this.isNatsEnabled(),
+      transport: 'nats',
+      enabled: true,
       connected: this.isConnected(),
       server: this.connection?.getServer() ?? null,
       reconnectCount: this.reconnectCount,
