@@ -131,25 +131,16 @@ export class AdminSdgbNatsController {
     if (!Number.isInteger(cabinetUserId) || cabinetUserId <= 0) {
       throw new BadRequestException('cabinetUserId must be a positive int');
     }
-    if (this.natsRpc.isEnabled()) {
-      return this.natsRpc.getRivalHash(
-        {
-          cabinetUserId,
-          ...(body?.callerUid ? { callerUid: Number(body.callerUid) } : {}),
-          ...(body?.prevHash ? { prevHash: body.prevHash } : {}),
-        },
-        {
-          timeoutMs: body?.timeoutMs,
-          preferredClass: body?.preferredClass,
-        },
-      );
-    }
-    return this.dispatcher.getRivalHash(
+    return this.natsRpc.getRivalHash(
       {
         cabinetUserId,
         ...(body?.callerUid ? { callerUid: Number(body.callerUid) } : {}),
+        ...(body?.prevHash ? { prevHash: body.prevHash } : {}),
       },
-      { tag: 'admin-nats-rpc', timeoutMs: body?.timeoutMs },
+      {
+        timeoutMs: body?.timeoutMs,
+        preferredClass: body?.preferredClass,
+      },
     );
   }
 
@@ -168,23 +159,17 @@ export class AdminSdgbNatsController {
     if (!Number.isInteger(cabinetUserId) || cabinetUserId <= 0) {
       throw new BadRequestException('cabinetUserId must be a positive int');
     }
-    if (this.natsRpc.isEnabled()) {
-      return this.natsRpc.getUserMap(
-        {
-          cabinetUserId,
-          ...(body?.prevFingerprint
-            ? { prevFingerprint: body.prevFingerprint }
-            : {}),
-        },
-        {
-          timeoutMs: body?.timeoutMs,
-          preferredClass: body?.preferredClass,
-        },
-      );
-    }
-    return this.dispatcher.getUserMap(
-      { cabinetUserId },
-      { tag: 'admin-nats-rpc', timeoutMs: body?.timeoutMs },
+    return this.natsRpc.getUserMap(
+      {
+        cabinetUserId,
+        ...(body?.prevFingerprint
+          ? { prevFingerprint: body.prevFingerprint }
+          : {}),
+      },
+      {
+        timeoutMs: body?.timeoutMs,
+        preferredClass: body?.preferredClass,
+      },
     );
   }
 

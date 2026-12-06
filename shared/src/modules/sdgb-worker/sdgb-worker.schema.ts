@@ -23,8 +23,6 @@ export const UserMapEntrySchema = z.object({
 
 // ───────────────────────── job-type union ─────────────────────────
 
-export const SdgbWorkerLaneSchema = z.enum(["probe", "interactive"]);
-
 export const SdgbJobTypeSchema = z.enum([
   "scan_qr",
   "get_rival_hash",
@@ -71,7 +69,7 @@ export const SdgbFailureClassSchema = z.enum([
   "membership_lost",
 ]);
 
-// Per-job payloads (sent by backend, consumed by sdgb-worker).
+// Per-RPC payloads
 export const ScanQrPayloadSchema = z.object({
   qrCode: z.string().min(1),
   callerUid: z.number().int().positive().optional(),
@@ -107,13 +105,9 @@ export const UserMusicDetailSchema = z.object({
   extNum2: z.number().int().optional(),
 });
 
-// Per-job results (set by sdgb-worker via PATCH).
+// Per-RPC results
 export const ScanQrResultSchema = z.object({
   cabinetUserId: z.number().int().positive(),
-  /**
-   * Optional for backward compatibility with sdgb-worker instances that
-   * predate the QR-login feature; new workers always populate it.
-   */
   rivalName: z.string().optional(),
   music: z.array(MusicEntrySchema),
   hash: z.string(),
@@ -134,67 +128,6 @@ export const GetMusicScoreResultSchema = z.object({
   musicDetails: z.array(UserMusicDetailSchema).max(10_000),
 });
 
-// ───────────────────────── job document shape ─────────────────────────
-
-export const SdgbJobResponseSchema = z.object({
-  id: z.string(),
-  jobType: SdgbJobTypeSchema,
-  lane: SdgbWorkerLaneSchema,
-  routingVersion: z.number().int().positive(),
-  priority: z.number().int().min(0).max(4).optional(),
-  idempotencyKey: z.string().nullable().optional(),
-  status: SdgbJobStatusSchema,
-  stage: SdgbJobStageSchema.nullable().optional(),
-  cleanupStatus: SdgbSessionCleanupStatusSchema.optional(),
-  cleanupErrorCode: z.string().nullable().optional(),
-  cleanupUpdatedAt: z.string().nullable().optional(),
-  cleanupBlockedUntil: z.string().nullable().optional(),
-  progress: SdgbJobProgressSchema.nullable().optional(),
-  payload: z.record(z.unknown()),
-  result: z.record(z.unknown()).nullable(),
-  error: z.string().nullable(),
-  executionToken: z.string().nullable(),
-  executionWorkerId: z.string().nullable(),
-  executionMembershipEpoch: z.number().int().positive().nullable(),
-  executionNetworkEpoch: z.number().int().nonnegative().nullable(),
-  attempt: z.number().int().nonnegative(),
-  maxAttempts: z.number().int().positive(),
-  retryAt: z.string().nullable(),
-  retryReason: z.string().nullable(),
-  failureClass: SdgbFailureClassSchema.nullable(),
-  lastWorkerId: z.string().nullable(),
-  outcomeUnknown: z.boolean(),
-  requesterTag: z.string().nullable().optional(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-// ───────────────────────── patch ─────────────────────────
-
-export const SdgbJobPatchBodySchema = z.object({
-  executionToken: z.string().min(1).optional(),
-  executionWorkerId: z.string().min(1).optional(),
-  executionMembershipEpoch: z.number().int().positive().optional(),
-  executionNetworkEpoch: z.number().int().nonnegative().optional(),
-  status: SdgbJobStatusSchema.optional(),
-  stage: SdgbJobStageSchema.optional(),
-  cleanupStatus: SdgbSessionCleanupStatusSchema.optional(),
-  cleanupErrorCode: z.string().nullable().optional(),
-  cleanupBlockedUntil: z.string().nullable().optional(),
-  progress: SdgbJobProgressSchema.nullable().optional(),
-  result: z.record(z.unknown()).nullable().optional(),
-  error: z.string().nullable().optional(),
-  errorCode: z.string().nullable().optional(),
-  outcomeUnknown: z.boolean().optional(),
-  requeue: z
-    .object({
-      failureClass: SdgbFailureClassSchema,
-      retryReason: z.string().min(1).max(512),
-      retryAt: z.string().datetime(),
-    })
-    .optional(),
-});
-
 // ───────────────────────── inferred types ─────────────────────────
 
 export type SdgbJobType = z.infer<typeof SdgbJobTypeSchema>;
@@ -205,8 +138,6 @@ export type SdgbSessionCleanupStatus = z.infer<
 >;
 export type SdgbJobProgress = z.infer<typeof SdgbJobProgressSchema>;
 export type SdgbFailureClass = z.infer<typeof SdgbFailureClassSchema>;
-export type SdgbJobResponse = z.infer<typeof SdgbJobResponseSchema>;
-export type SdgbJobPatchBody = z.infer<typeof SdgbJobPatchBodySchema>;
 export type SdgbWorkerMusicEntry = z.infer<typeof MusicEntrySchema>;
 export type SdgbWorkerMusicDetail = z.infer<typeof MusicDetailSchema>;
 export type SdgbWorkerUserMapEntry = z.infer<typeof UserMapEntrySchema>;

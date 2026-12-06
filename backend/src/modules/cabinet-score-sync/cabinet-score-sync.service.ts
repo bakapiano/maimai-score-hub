@@ -1,24 +1,20 @@
 import {
-  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
   OnModuleInit,
-  ServiceUnavailableException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 import {
   GetMusicScoreResultSchema,
   type CabinetScoreJob,
   type GetMusicScoreResult,
-  type SdgbJobPatchBody,
 } from '@maimai-score-hub/shared';
 
 import { RedisService } from '../../common/redis/redis.service';
-import { RedisLeaseService } from '../../common/redis/redis-lease.service';
 import { ProberExportService } from '../prober-export/services/prober-export.service';
-import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
+import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import {
   SdgbJobService,
   type SdgbJobView,
@@ -38,7 +34,6 @@ export class CabinetScoreSyncService implements OnModuleInit {
     private readonly users: UsersService,
     private readonly syncs: SyncService,
     private readonly proberExports: ProberExportService,
-    private readonly leases: RedisLeaseService,
   ) {}
 
   onModuleInit(): void {
@@ -47,7 +42,7 @@ export class CabinetScoreSyncService implements OnModuleInit {
     );
   }
 
-  private async persistNatsMusicScoreResult(
+  async persistNatsMusicScoreResult(
     job: SdgbJobEntity,
     rawResult: GetMusicScoreResult,
   ): Promise<{ syncId: string; scoreCount: number }> {
@@ -155,151 +150,6 @@ export class CabinetScoreSyncService implements OnModuleInit {
     } finally {
       await this.redis.compareAndDelete(key, token).catch(() => undefined);
     }
-  }
-
-  async patchFromWorker(jobId: string, body: SdgbJobPatchBody) {
-    const job = await this.sdgbJobs.getEntity(jobId);
-    if (
-      job.jobType !== 'get_music_score' ||
-      (body.status !== 'completed' && body.status !== 'failed')
-    ) {
-      return this.sdgbJobs.patchFromWorker(jobId, body);
-    }
-    const finalized = await this.leases.run(
-      {
-        name: `cabinet-score-finalize:${jobId}`,
-        ttlMs: 30_000,
-        renewEveryMs: 10_000,
-        hardTimeoutMs: 90_000,
-        abortGraceMs: 15_000,
-      },
-      async ({ assertActive }) => {
-        if (body.status === 'completed') {
-          return this.finalize(jobId, body.result, body, assertActive);
-        }
-        // Serialize failure reports with commits as well: a lost response must
-        // never turn a successfully committed score result into a failure.
-        const receipt = await this.sdgbJobs.getMusicScoreCompletionForWorker(
-          jobId,
-          body,
-        );
-        if (receipt) {
-          return receipt;
-        }
-        assertActive();
-        return this.sdgbJobs.patchFromWorker(jobId, body);
-      },
-    );
-    if (!finalized.acquired) {
-      throw new ServiceUnavailableException(
-        'cabinet score finalization in progress',
-      );
-    }
-    return finalized.value;
-  }
-
-  private async finalize(
-    jobId: string,
-    rawResult: unknown,
-    body: SdgbJobPatchBody,
-    assertActive: () => void,
-  ) {
-    const receipt = await this.sdgbJobs.getMusicScoreCompletionForWorker(
-      jobId,
-      body,
-    );
-    if (receipt) {
-      return receipt;
-    }
-    await this.sdgbJobs.assertWorkerExecution(jobId, body);
-    const result = GetMusicScoreResultSchema.parse(rawResult);
-    const job = await this.sdgbJobs.getEntity(jobId);
-    if (!job.ownerUserId || !job.ownerFriendCode) {
-      return this.failFinalization(
-        jobId,
-        'SYNC_PERSIST_FAILED',
-        'job owner missing',
-        body,
-      );
-    }
-    if (job.cleanupStatus !== 'succeeded') {
-      throw new BadRequestException(
-        'cannot persist cabinet scores before session cleanup succeeds',
-      );
-    }
-    const user = await this.users.getById(job.ownerUserId);
-    const expected = Number(job.payload.expectedCabinetUserId);
-    if (user.cabinetUserId !== expected || result.cabinetUserId !== expected) {
-      return this.failFinalization(
-        jobId,
-        'CABINET_USER_MISMATCH',
-        'cabinet user id mismatch',
-        body,
-      );
-    }
-
-    try {
-      assertActive();
-      const sync = await this.syncs.createFromUserMusic({
-        friendCode: job.ownerFriendCode,
-        sourceId: jobId,
-        musicDetails: result.musicDetails,
-        ownerUserId: job.ownerUserId,
-      });
-      assertActive();
-      await this.sdgbJobs.assertWorkerExecution(jobId, body);
-      if (!sync?.id) {
-        return this.failFinalization(
-          jobId,
-          'NO_SCORE_DATA',
-          'no usable scores',
-          body,
-        );
-      }
-      const completed = await this.sdgbJobs.completeMusicScoreFinalization(
-        jobId,
-        {
-          syncId: sync.id,
-          scoreCount: Array.isArray(sync.scores) ? sync.scores.length : 0,
-        },
-        body,
-      );
-      if (sync.changedChartCount > 0) {
-        void this.proberExports
-          .ensureAutoExportWake(job.ownerFriendCode)
-          .catch((err: Error) =>
-            this.logger.warn(
-              `cabinet score auto-export wake failed: ${err.message}`,
-            ),
-          );
-      }
-      return completed;
-    } catch (err) {
-      assertActive();
-      return this.failFinalization(
-        jobId,
-        'SYNC_PERSIST_FAILED',
-        err instanceof Error ? err.message : String(err),
-        body,
-      );
-    }
-  }
-
-  private async failFinalization(
-    jobId: string,
-    errorCode: string,
-    message: string,
-    execution: SdgbJobPatchBody,
-  ) {
-    return this.sdgbJobs.patchFromWorker(jobId, {
-      executionToken: execution.executionToken,
-      executionWorkerId: execution.executionWorkerId,
-      executionMembershipEpoch: execution.executionMembershipEpoch,
-      executionNetworkEpoch: execution.executionNetworkEpoch,
-      status: 'failed',
-      errorCode,
-      error: message,
-    });
   }
 
   private toPublicJob(job: SdgbJobView): CabinetScoreJob {

@@ -140,8 +140,6 @@ services:
       REDIS_DB: ${REDIS_DB:-0}
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set for production Redis}
       REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-maimai:}
-      SDGB_REDIS_RESULT_ENABLED: ${SDGB_REDIS_RESULT_ENABLED:-false}
-      SDGB_TRANSPORT: ${SDGB_TRANSPORT:-legacy}
       NATS_URL: ${NATS_URL:-tls://nats:4222}
       NATS_TOKEN: ${NATS_TOKEN:-}
       NATS_TLS_ENABLED: ${NATS_TLS_ENABLED:-true}

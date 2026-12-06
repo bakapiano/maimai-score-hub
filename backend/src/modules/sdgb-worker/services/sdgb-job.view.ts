@@ -1,11 +1,4 @@
 import {
-  getSdgbWorkerLaneForJobType,
-  type SdgbWorkerClass,
-  type SdgbWorkerLane,
-  type SdgbWorkerRole,
-} from '@maimai-score-hub/shared';
-
-import {
   type SdgbFailureClass,
   type SdgbJobEntity,
   type SdgbJobStage,
@@ -14,7 +7,6 @@ import {
   type SdgbSessionCleanupStatus,
   type SdgbWorkerLane as StoredSdgbWorkerLane,
 } from '../schemas/sdgb-job.schema';
-import type { StoredSdgbWorkerHeartbeat } from './sdgb-worker-registry.service';
 
 export interface SdgbJobView {
   id: string;
@@ -53,52 +45,6 @@ export interface SdgbJobView {
   updatedAt: string;
 }
 
-export interface SdgbAdminJobView extends SdgbJobView {
-  ageSeconds: number;
-  durationMs: number | null;
-}
-
-export interface SdgbAdminStatusView {
-  workers: Array<{
-    workerId: string;
-    workerClass: SdgbWorkerClass;
-    role: SdgbWorkerRole;
-    lanes: readonly SdgbWorkerLane[];
-    jobTypes: readonly SdgbJobType[];
-    laneMemberships: StoredSdgbWorkerHeartbeat['laneMemberships'];
-    lastSeenAt: string;
-    ageSeconds: number;
-    jobsClaimed: number;
-    alive: boolean;
-  }>;
-  queue: Record<SdgbJobStatus, number>;
-  byType: Array<{
-    jobType: SdgbJobType;
-    queued: number;
-    processing: number;
-    completedLastHour: number;
-    failedLastHour: number;
-  }>;
-  oldestQueuedAgeSeconds: number | null;
-  oldestProcessingAgeSeconds: number | null;
-  recentJobs: SdgbAdminJobView[];
-}
-
-export interface SdgbJobListOptions {
-  jobType?: SdgbJobType;
-  status?: SdgbJobStatus;
-  tag?: string;
-  page: number;
-  pageSize: number;
-}
-
-export interface SdgbJobListView {
-  items: SdgbAdminJobView[];
-  total: number;
-  page: number;
-  pageSize: number;
-}
-
 export function toSdgbJobView(
   doc: SdgbJobEntity,
   redactSensitive = false,
@@ -106,8 +52,12 @@ export function toSdgbJobView(
   return {
     id: doc.id,
     jobType: doc.jobType,
-    lane: doc.lane ?? getSdgbWorkerLaneForJobType(doc.jobType),
-    routingVersion: doc.routingVersion ?? 1,
+    lane:
+      doc.lane ??
+      (doc.jobType === 'get_rival_hash' || doc.jobType === 'get_user_map'
+        ? 'probe'
+        : 'interactive'),
+    routingVersion: doc.routingVersion ?? 2,
     priority: doc.priority ?? 0,
     idempotencyKey: doc.idempotencyKey ?? null,
     status: doc.status,
@@ -129,28 +79,6 @@ export function toSdgbJobView(
   };
 }
 
-export function toSdgbAdminView(
-  doc: SdgbJobEntity,
-  nowMs: number,
-): SdgbAdminJobView {
-  return {
-    ...toSdgbJobView(doc, true),
-    ageSeconds: secondsSince(doc.updatedAt, nowMs) ?? 0,
-    durationMs: durationMs(doc, nowMs),
-  };
-}
-
-export function secondsSince(
-  date: Date | null | undefined,
-  nowMs: number,
-): number | null {
-  return date ? Math.max(0, Math.floor((nowMs - date.getTime()) / 1000)) : null;
-}
-
-export function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export function sdgbTimelineEventName(status: SdgbJobStatus): string {
   if (status === 'processing') {
     return 'picked';
@@ -158,14 +86,6 @@ export function sdgbTimelineEventName(status: SdgbJobStatus): string {
   return status === 'completed' || status === 'failed'
     ? status
     : 'status_changed';
-}
-
-export function roleForCapabilities(
-  capabilities: readonly SdgbWorkerLane[],
-): SdgbWorkerRole {
-  return capabilities.includes('probe') && capabilities.includes('interactive')
-    ? 'all'
-    : (capabilities[0] ?? 'all');
 }
 
 function payloadView(
@@ -205,20 +125,11 @@ function executionView(doc: SdgbJobEntity) {
 function retryView(doc: SdgbJobEntity) {
   return {
     attempt: doc.attempt ?? 0,
-    maxAttempts: doc.maxAttempts ?? 3,
+    maxAttempts: doc.maxAttempts ?? 1,
     retryAt: doc.retryAt?.toISOString() ?? null,
     retryReason: doc.retryReason ?? null,
     failureClass: doc.failureClass ?? null,
     lastWorkerId: doc.lastWorkerId ?? null,
     outcomeUnknown: doc.outcomeUnknown ?? false,
   };
-}
-
-function durationMs(doc: SdgbJobEntity, nowMs: number): number | null {
-  if (doc.status === 'processing') {
-    return Math.max(0, nowMs - (doc.claimedAt ?? doc.updatedAt).getTime());
-  }
-  return doc.status === 'completed' || doc.status === 'failed'
-    ? Math.max(0, doc.updatedAt.getTime() - doc.createdAt.getTime())
-    : null;
 }

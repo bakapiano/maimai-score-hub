@@ -1,7 +1,5 @@
 export const DXNET_PINNED_QUEUE_PREFIX = "dxnet-worker";
 export const DXNET_SHARED_QUEUE_PREFIX = "dxnet-shared";
-export const SDGB_PROBE_QUEUE_NAME = "sdgb-worker-jobs";
-export const SDGB_INTERACTIVE_QUEUE_NAME = "sdgb-worker-interactive-jobs";
 
 export const DXNET_EXECUTION_LANES = [
   "interactive",
@@ -50,9 +48,4 @@ export function parseDxnetDeliveryJobId(
 export interface DxnetWorkerJobData {
   jobId: string;
   deliveryEpoch: number;
-}
-
-export interface SdgbWorkerJobData {
-  jobId: string;
-  attempt: number;
 }

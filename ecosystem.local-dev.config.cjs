@@ -16,16 +16,15 @@ const apiPythonCandidate = path.join(
 );
 const pipelinePythonCandidate =
   env.OCR_PYTHON || "D:\\ocr\\ocr\\.venv\\Scripts\\python.exe";
-const selectedOcrPython = ocrMode === "real" ? pipelinePythonCandidate : apiPythonCandidate;
+const selectedOcrPython =
+  ocrMode === "real" ? pipelinePythonCandidate : apiPythonCandidate;
 const ocrPython = fs.existsSync(selectedOcrPython)
   ? selectedOcrPython
   : "python";
 const ocrRunner = hiddenWindowsPython(ocrPython);
 const fakeSdgb = env.SDGB_FAKE_UPSTREAM === "1";
-const sdgbTransport = (env.SDGB_TRANSPORT || "nats").toLowerCase();
 const natsUrl = env.NATS_URL || "nats://127.0.0.1:4222";
 const natsToken = env.NATS_TOKEN || "";
-const sdgbDesiredActiveCount = fakeSdgb ? "2" : "1";
 
 function hiddenWindowsPython(pythonExecutable) {
   if (process.platform !== "win32") {
@@ -74,43 +73,6 @@ function goSdgbWorkerApp(name, workerId, workerClass) {
   };
 }
 
-function sdgbWorkerApp(name, workerId, workerClass) {
-  return {
-    name,
-    script: process.execPath,
-    args: "--enable-source-maps --experimental-strip-types src/index.ts",
-    cwd: path.join(root, "sdgb-worker"),
-    env: {
-      ...env,
-      NODE_ENV: "dev",
-      ENV_PATH: path.join(root, "sdgb-worker", ".env"),
-      WORKER_ID: workerId,
-      SDGB_WORKER_CLASS: workerClass,
-      SDGB_WORKER_CAPABILITIES: "probe,interactive",
-      SDGB_WORKER_HEARTBEAT_INTERVAL_MS: "1000",
-      SDGB_MEMBERSHIP_TTL_MS: "5000",
-      SDGB_MEMBERSHIP_RENEW_MS: "1000",
-      SDGB_RECOVERY_HEALTH_INTERVAL_MS: "100",
-      SDGB_RECOVERY_CLEAN_WINDOW_MS: "500",
-      ...(workerClass === "recoverable"
-        ? { SDGB_AUTO_RECOVERY_HOOK_KIND: "noop" }
-        : {}),
-      SDGB_FAKE_UPSTREAM: fakeSdgb ? "1" : "0",
-      BACKEND_URL: "http://127.0.0.1:9050",
-      REDIS_HOST: "127.0.0.1",
-      REDIS_PORT: "6379",
-      REDIS_DB: "0",
-      REDIS_KEY_PREFIX: "maimai:",
-      API_SHARED_SECRET:
-        env.API_SHARED_SECRET || env.ADMIN_PASSWORD || "change-me-local-admin",
-      ADMIN_PASSWORD:
-        env.ADMIN_PASSWORD || env.API_SHARED_SECRET || "change-me-local-admin",
-    },
-    autorestart: true,
-    max_restarts: 5,
-  };
-}
-
 function resolveEnv(fileEnv) {
   const merged = { ...fileEnv };
   const runtimeKeys = [
@@ -121,7 +83,6 @@ function resolveEnv(fileEnv) {
     "OCR_PADDLE_DEVICE",
     "OCR_CATALOG_ENABLED",
     "OCR_CATALOG_ROOT",
-    "SDGB_TRANSPORT",
     "SDGB_FAKE_UPSTREAM",
     "SDGB_PROBE_PULL_ENABLED",
     "SDGB_WORKER_CAPABILITIES",
@@ -166,9 +127,6 @@ module.exports = {
   apps: [
     {
       name: "msh-ocr-api",
-      // A Windows venv's python.exe launcher creates a second visible console
-      // process even when PM2 uses windowsHide. pythonw.exe keeps the OCR API
-      // fully backgrounded while PM2's stdout/stderr pipes remain available.
       script: ocrRunner,
       args: "-m uvicorn app.main:app --host 127.0.0.1 --port 19100",
       cwd: path.join(root, "ocr-api"),
@@ -205,7 +163,6 @@ module.exports = {
         REDIS_PORT: "6379",
         REDIS_DB: "0",
         REDIS_KEY_PREFIX: "maimai:",
-        SDGB_TRANSPORT: sdgbTransport,
         NATS_URL: natsUrl,
         NATS_TOKEN: natsToken,
         AUTH_JWT_SECRET: "change-me-local",
@@ -218,16 +175,6 @@ module.exports = {
         OBSERVABILITY_INSTANCE: "local-admin-dashboard",
         CLICKHOUSE_DATABASE: "maimai_observability",
         CLICKHOUSE_FLUSH_INTERVAL_MS: "1000",
-        SDGB_PROBE_PREFERRED_ACTIVE_COUNT: sdgbDesiredActiveCount,
-        SDGB_PROBE_FALLBACK_ACTIVE_COUNT: sdgbDesiredActiveCount,
-        SDGB_INTERACTIVE_PREFERRED_ACTIVE_COUNT: sdgbDesiredActiveCount,
-        SDGB_INTERACTIVE_FALLBACK_ACTIVE_COUNT: sdgbDesiredActiveCount,
-        SDGB_WORKER_STALE_MS: "3000",
-        SDGB_WORKER_REGISTRY_TTL_SECONDS: "10",
-        SDGB_DESIRED_MEMBERS_TTL_SECONDS: "10",
-        SDGB_MEMBERSHIP_RECONCILE_INTERVAL_MS: "1000",
-        SDGB_RECOVERY_HEALTH_INTERVAL_MS: "100",
-        SDGB_RECOVERY_CLEAN_WINDOW_MS: "500",
         ...env,
       },
       autorestart: true,
@@ -310,18 +257,6 @@ module.exports = {
     goSdgbWorkerApp(
       "msh-sdgb-go-recoverable",
       "sdgb-go-recoverable-local",
-      "recoverable",
-    ),
-    sdgbWorkerApp("msh-sdgb-stable-a", "sdgb-stable-local-a", "stable"),
-    sdgbWorkerApp("msh-sdgb-stable-b", "sdgb-stable-local-b", "stable"),
-    sdgbWorkerApp(
-      "msh-sdgb-recoverable-a",
-      "sdgb-recoverable-local-a",
-      "recoverable",
-    ),
-    sdgbWorkerApp(
-      "msh-sdgb-recoverable-b",
-      "sdgb-recoverable-local-b",
       "recoverable",
     ),
     {

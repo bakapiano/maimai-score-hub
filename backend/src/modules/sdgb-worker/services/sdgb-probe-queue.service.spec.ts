@@ -52,7 +52,7 @@ function makeProbeService(natsEnabled = true) {
 }
 
 describe('SdgbProbeQueueService subscriptions & pull leasing', () => {
-  it('subscribes to sdgb.probe.pull and sdgb.probe.report in queue group sdgb-dispatcher when NATS enabled', () => {
+  it('subscribes to sdgb.probe.pull and sdgb.probe.report in queue group sdgb-dispatcher', () => {
     const { service, nats } = makeProbeService(true);
     service.onModuleInit();
     expect(nats.queueSubscribe).toHaveBeenCalledWith(
@@ -65,12 +65,6 @@ describe('SdgbProbeQueueService subscriptions & pull leasing', () => {
       SDGB_PROBE_DISPATCHER_QUEUE,
       expect.any(Function),
     );
-  });
-
-  it('skips subscriptions in legacy mode', () => {
-    const { service, nats } = makeProbeService(false);
-    service.onModuleInit();
-    expect(nats.queueSubscribe).not.toHaveBeenCalled();
   });
 
   it('claims due items via Lua script prioritizing playing ZSET and hydrating prevHash', async () => {
