@@ -404,7 +404,7 @@ describe('AutoUpdateFcfsWindowService', () => {
     );
   });
 
-  it('records the minute backlog snapshot through ClickHouse observability', async () => {
+  it('records the minute backlog snapshot through structured observability', async () => {
     const { service, redis, observability } = createHarness();
     redis.setNx.mockResolvedValueOnce(true);
     const now = new Date('2026-08-18T02:47:00.000Z');

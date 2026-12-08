@@ -6,7 +6,7 @@ function aggregateResult<T>(value: T) {
 }
 
 describe('AutoUpdateMetricsService', () => {
-  it('records one ClickHouse pressure row per auto-update project', async () => {
+  it('records one structured observability pressure row per auto-update project', async () => {
     const stateModel = {
       countDocuments: jest.fn(() => aggregateResult(259)),
       aggregate: jest

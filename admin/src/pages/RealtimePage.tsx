@@ -48,16 +48,6 @@ type RealtimeOverview = {
   environment: string;
   recentMinutes?: number;
   generatedAt: string;
-  system?: {
-    clickhouse?: {
-      enabled: boolean;
-      ping: boolean;
-      bufferedRows: number;
-      droppedRows: number;
-      insertedRows: number;
-      lastError: string | null;
-    };
-  };
   bots?: {
     total: number;
     available: number;
@@ -207,7 +197,13 @@ export default function RealtimePage() {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const clickhouse = data?.system?.clickhouse;
+  const availableBots = data?.bots?.available ?? 0;
+  const totalBots = data?.bots?.total ?? 0;
+  const cabinetAvailableBots = data?.bots?.cabinetAvailable ?? 0;
+  const dxnetActiveQueue =
+    (data?.queues?.dxnet?.queued ?? 0) + (data?.queues?.dxnet?.processing ?? 0);
+  const sdgbActiveQueue =
+    (data?.queues?.sdgb?.queued ?? 0) + (data?.queues?.sdgb?.processing ?? 0);
 
   return (
     <div className="page-stack">
@@ -228,22 +224,18 @@ export default function RealtimePage() {
 
       <div className="metric-grid">
         <MetricCard
-          title="ClickHouse"
-          value={
-            clickhouse?.ping ? "正常" : clickhouse?.enabled ? "异常" : "关闭"
-          }
-          status={
-            clickhouse?.ping ? "OK" : clickhouse?.enabled ? "ERROR" : "OFF"
-          }
+          title="可用 Bot"
+          value={`${availableBots} / ${totalBots}`}
+          status={`机台可用 ${cabinetAvailableBots}`}
           color={
-            clickhouse?.ping ? "green" : clickhouse?.enabled ? "red" : "default"
+            availableBots >= 2 ? "green" : availableBots === 1 ? "orange" : "red"
           }
         />
         <MetricCard
-          title="ClickHouse 写入缓冲"
-          value={`${clickhouse?.bufferedRows ?? 0} / ${clickhouse?.droppedRows ?? 0}`}
-          status="待写 / 丢弃"
-          color={(clickhouse?.droppedRows ?? 0) > 0 ? "red" : "blue"}
+          title="活跃队列 (DXNet / SDGB)"
+          value={`${dxnetActiveQueue} / ${sdgbActiveQueue}`}
+          status="排队 + 执行中"
+          color={dxnetActiveQueue + sdgbActiveQueue > 0 ? "blue" : "default"}
         />
         <MetricCard
           title="今日外部调用类型"
@@ -267,12 +259,6 @@ export default function RealtimePage() {
           }
         />
       </div>
-
-      {clickhouse?.lastError ? (
-        <Card className="admin-card">
-          <Text type="danger">ClickHouse 最近错误：{clickhouse.lastError}</Text>
-        </Card>
-      ) : null}
 
       <WorkerOverviewCard groups={workerGroups?.groups ?? []} />
 

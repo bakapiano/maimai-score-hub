@@ -230,7 +230,7 @@ export default function WorkerLogsPage() {
     <div className="page-stack">
       <PageHeader
         title="实时日志流"
-        description={`ClickHouse structured_logs，统一展示 backend / dxnet / sdgb 日志流；当前显示 ${items.length} 条。`}
+        description={`VictoriaLogs structured_logs，统一展示 backend / dxnet / sdgb 日志流；当前显示 ${items.length} 条。`}
         extra={
           <>
             <Switch

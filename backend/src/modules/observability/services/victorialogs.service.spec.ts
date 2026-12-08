@@ -153,4 +153,35 @@ describe('VictoriaLogsService batching & shipping', () => {
     expect(service.getStatus().dropped).toBe(1);
     expect(service.getStatus().lastError).toContain('ECONNREFUSED');
   });
+
+  it('queries NDJSON rows via /select/logsql/query and pings /health', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: jest
+          .fn()
+          .mockResolvedValue(
+            '{"_time":"2026-12-08T14:00:00Z","_msg":"hello","service":"backend"}\n{"_time":"2026-12-08T14:01:00Z","_msg":"world","service":"dxnet-worker"}\n',
+          ),
+      })
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const service = new VictoriaLogsService(
+      makeConfig({
+        VLG_LOGS_URL: 'http://victorialogs:9428/insert/jsonline',
+        VLG_LOGS_TOKEN: 'tok-1',
+      }),
+    );
+
+    const rows = await service.queryLogs('stream:="structured_logs"', 50);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]._msg).toBe('hello');
+    const [queryUrl] = fetchMock.mock.calls[0] as [string];
+    expect(queryUrl).toBe('http://victorialogs:9428/select/logsql/query');
+
+    await expect(service.ping()).resolves.toEqual({ ok: true });
+  });
 });

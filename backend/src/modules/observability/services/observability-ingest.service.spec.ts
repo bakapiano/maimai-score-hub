@@ -4,7 +4,6 @@ import { MetricsService } from './metrics.service';
 import { ObservabilityIngestService } from './observability-ingest.service';
 
 function createIngestHarness() {
-  const clickhouse = { insert: jest.fn() };
   const config = { get: jest.fn(() => undefined) } as unknown as ConfigService;
   const metrics = new MetricsService();
   const vlg = { push: jest.fn() };
@@ -15,18 +14,17 @@ function createIngestHarness() {
   };
 
   const service = new ObservabilityIngestService(
-    clickhouse as never,
     config,
     metrics,
     vlg as never,
     dau as never,
   );
-  return { service, clickhouse, metrics, vlg, dau };
+  return { service, metrics, vlg, dau };
 }
 
-describe('ObservabilityIngestService (dual-write ClickHouse + VLG)', () => {
-  it('dual-writes RUM timings, ignores AbortError as JS error, separates networkError, and ships JS errors to VictoriaLogs', async () => {
-    const { service, clickhouse, metrics, vlg, dau } = createIngestHarness();
+describe('ObservabilityIngestService (RUM -> Metrics + VictoriaLogs)', () => {
+  it('records RUM timings, ignores AbortError as JS error, separates networkError, and ships JS errors to VictoriaLogs', async () => {
+    const { service, metrics, vlg, dau } = createIngestHarness();
 
     const res = service.recordFrontendRum(
       [
@@ -60,15 +58,6 @@ describe('ObservabilityIngestService (dual-write ClickHouse + VLG)', () => {
     );
 
     expect(res).toEqual({ accepted: 3 });
-    expect(clickhouse.insert).toHaveBeenCalledWith(
-      'frontend_rum',
-      expect.arrayContaining([
-        expect.objectContaining({
-          friendCode: '848172199864100',
-          routeTemplate: '/scores',
-        }),
-      ]),
-    );
     expect(vlg.push).toHaveBeenCalledTimes(1);
     expect(vlg.push).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -97,11 +86,11 @@ describe('ObservabilityIngestService (dual-write ClickHouse + VLG)', () => {
   });
 });
 
-describe('ObservabilityIngestService (analytics & external APIs)', () => {
-  it('dual-writes analytics events to ClickHouse, DauService, and prefers authedFriendCode', () => {
-    const { service, clickhouse, dau } = createIngestHarness();
+describe('ObservabilityIngestService (analytics, logs & external APIs)', () => {
+  it('routes analytics events to DauService and prefers authedFriendCode', () => {
+    const { service, dau } = createIngestHarness();
 
-    service.recordAnalyticsEvents(
+    const res = service.recordAnalyticsEvents(
       [
         {
           eventName: 'page_view',
@@ -120,15 +109,7 @@ describe('ObservabilityIngestService (analytics & external APIs)', () => {
       '123456789012345',
     );
 
-    expect(clickhouse.insert).toHaveBeenCalledWith(
-      'analytics_events',
-      expect.arrayContaining([
-        expect.objectContaining({
-          eventName: 'page_view',
-          friendCode: '123456789012345',
-        }),
-      ]),
-    );
+    expect(res).toEqual({ accepted: 2 });
     expect(dau.recordPageView).toHaveBeenCalledWith(
       '/scores',
       '123456789012345',
@@ -143,6 +124,35 @@ describe('ObservabilityIngestService (analytics & external APIs)', () => {
     expect(dau.recordActiveUser).toHaveBeenCalledWith(
       'site',
       '123456789012345',
+    );
+  });
+
+  it('ships workerKind and workerId on structured logs', () => {
+    const { service, vlg } = createIngestHarness();
+
+    const res = service.recordStructuredLogs({
+      service: 'dxnet-worker',
+      workerKind: 'dxnet',
+      workerId: 'dxnet-worker-aliyun-bot12',
+      entries: [
+        {
+          ts: '2026-12-08T12:00:00.000Z',
+          level: 'warn',
+          message: 'cookie near expiry',
+          jobId: 'job-123',
+        },
+      ],
+    });
+
+    expect(res).toEqual({ accepted: 1 });
+    expect(vlg.push).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: 'structured_logs',
+        service: 'dxnet-worker',
+        workerKind: 'dxnet',
+        workerId: 'dxnet-worker-aliyun-bot12',
+        jobId: 'job-123',
+      }),
     );
   });
 
@@ -170,6 +180,7 @@ describe('ObservabilityIngestService (analytics & external APIs)', () => {
           durationMs: 120,
           botFriendCode: '848172199864100',
           errorClass: 'http_567',
+          artifactKey: 'dxnet/job-1/567.html',
         },
       ],
     });
@@ -180,6 +191,7 @@ describe('ObservabilityIngestService (analytics & external APIs)', () => {
         stream: 'external_api_calls',
         level: 'error',
         errorCode: '567',
+        artifactKey: 'dxnet/job-1/567.html',
       }),
     );
     const text = await metrics.getMetricsText();

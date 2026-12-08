@@ -1,154 +1,206 @@
 import { ObservabilityQueryService } from './observability-query.service';
 
-describe('ObservabilityQueryService worker history', () => {
-  it('maps ClickHouse timeline aggregates into worker trends and errors', async () => {
-    const query = jest
+function makeQueryService(overrides?: {
+  queryLogs?: jest.Mock;
+  ping?: jest.Mock;
+  getStatus?: jest.Mock;
+  jobFindOne?: jest.Mock;
+  sdgbFindOne?: jest.Mock;
+  autoUpdateCount?: jest.Mock;
+}) {
+  const vlg = {
+    queryLogs: overrides?.queryLogs ?? jest.fn().mockResolvedValue([]),
+    ping: overrides?.ping ?? jest.fn().mockResolvedValue({ ok: true }),
+    getStatus:
+      overrides?.getStatus ??
+      jest.fn().mockReturnValue({
+        enabled: true,
+        urlConfigured: true,
+        buffered: 0,
+        sent: 10,
+        dropped: 0,
+        lastFlushAt: null,
+        lastError: null,
+      }),
+  };
+  const jobModel = {
+    findOne:
+      overrides?.jobFindOne ??
+      jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
+  };
+  const sdgbJobModel = {
+    findOne:
+      overrides?.sdgbFindOne ??
+      jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
+  };
+  const autoUpdateStateModel = {
+    countDocuments:
+      overrides?.autoUpdateCount ??
+      jest.fn(() => ({ exec: jest.fn().mockResolvedValue(259) })),
+  };
+  const service = new ObservabilityQueryService(
+    vlg as never,
+    jobModel as never,
+    sdgbJobModel as never,
+    {} as never,
+    autoUpdateStateModel as never,
+    {} as never,
+    {} as never,
+  );
+  return { service, vlg, autoUpdateStateModel };
+}
+
+describe('ObservabilityQueryService VictoriaLogs queries', () => {
+  it('queries VictoriaLogs for structured logs and maps rows for WorkerLogsPage', async () => {
+    const queryLogs = jest.fn().mockResolvedValue([
+      {
+        _time: '2026-12-08T14:00:00.000Z',
+        _msg: 'job claimed',
+        service: 'dxnet-worker',
+        workerKind: 'dxnet',
+        workerId: 'dxnet-worker-aliyun-bot12',
+        level: 'info',
+        jobId: 'job-1',
+        event: 'claim',
+      },
+    ]);
+    const { service } = makeQueryService({ queryLogs });
+
+    const rows = await service.getStructuredLogs({
+      environment: 'prod',
+      service: 'dxnet-worker',
+      workerKind: 'dxnet',
+      level: 'info',
+      q: 'claimed',
+      sinceMinutes: 30,
+      limit: 100,
+    });
+
+    expect(queryLogs).toHaveBeenCalledWith(
+      expect.stringContaining('stream:="structured_logs"'),
+      100,
+    );
+    expect(queryLogs).toHaveBeenCalledWith(
+      expect.stringContaining('service:="dxnet-worker"'),
+      100,
+    );
+    expect(rows).toEqual([
+      expect.objectContaining({
+        ts: '2026-12-08T14:00:00.000Z',
+        service: 'dxnet-worker',
+        workerKind: 'dxnet',
+        workerId: 'dxnet-worker-aliyun-bot12',
+        instance: 'dxnet-worker-aliyun-bot12',
+        level: 'info',
+        message: 'job claimed',
+        jobId: 'job-1',
+        eventName: 'claim',
+      }),
+    ]);
+  });
+
+  it('queries VictoriaLogs for active log workers', async () => {
+    const queryLogs = jest.fn().mockResolvedValue([
+      {
+        workerId: 'dxnet-worker-aliyun-bot12',
+        workerKind: 'dxnet',
+        lastSeenAt: '2026-12-08T14:10:00.000Z',
+      },
+    ]);
+    const { service } = makeQueryService({ queryLogs });
+
+    const workers = await service.getStructuredLogWorkers({
+      sinceMinutes: 60,
+    });
+
+    expect(queryLogs).toHaveBeenCalledWith(
+      expect.stringContaining('stats by (workerId, workerKind)'),
+      1000,
+    );
+    expect(workers).toEqual([
+      {
+        workerId: 'dxnet-worker-aliyun-bot12',
+        workerKind: 'dxnet',
+        lastSeenAt: '2026-12-08T14:10:00.000Z',
+      },
+    ]);
+  });
+
+  it('queries MongoDB + VictoriaLogs for JobDebugPage and extracts artifact keys', async () => {
+    const queryLogs = jest
       .fn()
       .mockResolvedValueOnce([
         {
-          jobKind: 'dxnet',
-          bucket: '2026-08-25T01:35:00.000Z',
-          jobType: 'update_score',
-          completed: '12',
-          failed: '3',
-          total: '15',
-          successRate: 80,
-          avgMs: 1200,
-          p50Ms: 1100,
-          p95Ms: 1800,
-        },
-        {
-          jobKind: 'sdgb',
-          bucket: '2026-08-25T01:35:00.000Z',
-          jobType: 'get_user_map',
-          completed: '20',
-          failed: '0',
-          total: '20',
-          successRate: 100,
-          avgMs: 600,
-          p50Ms: 580,
-          p95Ms: 800,
+          _time: '2026-12-08T14:01:00.000Z',
+          jobId: 'job-42',
+          workerKind: 'dxnet',
+          event: 'update_score',
+          toStatus: 'completed',
+          durationMs: 1200,
+          _msg: 'done',
         },
       ])
       .mockResolvedValueOnce([
         {
-          jobKind: 'dxnet',
-          jobType: 'update_score',
-          message: 'request timeout',
-          count: '3',
+          _time: '2026-12-08T14:00:30.000Z',
+          jobId: 'job-42',
+          workerKind: 'dxnet',
+          event: 'friend_vs',
+          errorCode: '567',
+          artifactKey: 'dxnet/job-42/err.html',
+          _msg: 'dxnet GET friend_vs status=567',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          _time: '2026-12-08T14:00:31.000Z',
+          jobId: 'job-42',
+          service: 'dxnet-worker',
+          level: 'warn',
+          _msg: 'retrying after 567',
         },
       ]);
-    const service = new ObservabilityQueryService(
-      { query } as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-    );
-    const since = new Date('2026-08-25T00:00:00.000Z');
-    const result = await service.getClickHouseWorkerHistory(
-      'prod',
-      since,
-      5 * 60_000,
-    );
+    const { service } = makeQueryService({
+      queryLogs,
+      jobFindOne: jest.fn(() => ({
+        lean: jest
+          .fn()
+          .mockResolvedValue({ id: 'job-42', status: 'completed' }),
+      })),
+    });
 
-    expect(query).toHaveBeenCalledTimes(2);
-    expect(query).toHaveBeenNthCalledWith(
-      1,
-      expect.stringContaining('INTERVAL 5 MINUTE'),
-      {
-        environment: 'prod',
-        sinceMs: since.getTime(),
-      },
-    );
-    expect(result.dxnet.successRateTrend).toEqual([
-      expect.objectContaining({
-        jobType: 'update_score',
-        completed: 12,
-        failed: 3,
-        total: 15,
-        successRate: 80,
-      }),
-    ]);
-    expect(result.dxnet.durationTrend).toEqual([
-      expect.objectContaining({ p50Ms: 1100, p95Ms: 1800 }),
-    ]);
-    expect(result.dxnet.recentErrors).toEqual([
-      expect.objectContaining({ errorClass: 'timeout', count: 3 }),
-    ]);
-    expect(result.sdgb.successRateTrend).toHaveLength(1);
+    const debug = await service.getJobDebug('job-42', 'prod');
+
+    expect(debug.job).toEqual({ id: 'job-42', status: 'completed' });
+    expect(debug.timeline).toHaveLength(1);
+    expect(debug.externalApiCalls).toHaveLength(1);
+    expect(debug.logs).toHaveLength(1);
+    expect(debug.artifacts).toEqual(['dxnet/job-42/err.html']);
   });
 });
 
-describe('ObservabilityQueryService auto-update overview', () => {
-  it('returns normalized auto-update pressure and queue latency trends', async () => {
-    const query = jest
-      .fn()
-      .mockResolvedValueOnce([
-        {
-          project: 'fcfs',
-          pending: '92',
-          p50Ms: '1066267',
-          p95Ms: '2266477',
-          completePerMinute: '7.8',
-          drainEtaMinutes: '11.8',
-          recentFailures: '0',
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          bucket: '2026-08-27T12:15:00.000Z',
-          project: 'fcfs',
-          pending: '92',
-          p50Ms: '1066267',
-          p95Ms: '2266477',
-          completePerMinute: '7.8',
-          drainEtaMinutes: '11.8',
-          recentFailures: '0',
-        },
-      ]);
-    const countDocuments = jest.fn(() => ({
-      exec: jest.fn().mockResolvedValue(259),
-    }));
-    const service = new ObservabilityQueryService(
-      { query } as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      { countDocuments } as never,
-      {} as never,
-      {} as never,
-    );
+describe('ObservabilityQueryService operational overviews & legacy history stubs', () => {
+  it('returns MongoDB enabledUsers for auto-update overview and empty arrays for retired history endpoints', async () => {
+    const { service, autoUpdateStateModel } = makeQueryService();
 
-    const result = await service.getAutoUpdateOverview('prod', '6h');
+    const overview = await service.getAutoUpdateOverview('prod', '6h');
 
-    expect(countDocuments).toHaveBeenCalledWith({ enabled: true });
-    expect(result.enabledUsers).toBe(259);
-    expect(result.projects).toEqual([
-      expect.objectContaining({
-        project: 'fcfs',
-        pending: 92,
-        p50Ms: 1066267,
-        p95Ms: 2266477,
-        completePerMinute: 7.8,
-        drainEtaMinutes: 11.8,
-      }),
-      expect.objectContaining({ project: 'settled', pending: 0 }),
-      expect.objectContaining({ project: 'daily', pending: 0 }),
-    ]);
-    expect(result.trend).toEqual([
-      expect.objectContaining({
-        project: 'fcfs',
-        bucket: '2026-08-27T12:15:00.000Z',
-        p50Ms: 1066267,
-      }),
-    ]);
-    expect(query).toHaveBeenNthCalledWith(
-      2,
-      expect.stringContaining('INTERVAL 5 MINUTE'),
-      { environment: 'prod', sinceMinutes: 360 },
-    );
+    expect(autoUpdateStateModel.countDocuments).toHaveBeenCalledWith({
+      enabled: true,
+    });
+    expect(overview.enabledUsers).toBe(259);
+    expect(overview.projects).toHaveLength(3);
+    expect(overview.trend).toEqual([]);
+    expect(service.getApiHistory()).toEqual([]);
+    expect(service.getRumHistory()).toEqual([]);
+    expect(service.getAnalyticsHistory()).toEqual([]);
+    expect(service.getWorkersHistory()).toEqual([]);
+  });
+
+  it('reports VictoriaLogs status and ping health', async () => {
+    const { service } = makeQueryService();
+    const status = await service.getStatus();
+    expect(status.victorialogs.enabled).toBe(true);
+    expect(status.victorialogs.ping).toEqual({ ok: true });
   });
 });

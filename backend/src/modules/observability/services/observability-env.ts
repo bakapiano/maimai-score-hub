@@ -30,11 +30,3 @@ export function getPositiveInt(
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
-
-export function isObservabilityEnabled(config: ConfigService): boolean {
-  const explicit = config.get<string>('OBSERVABILITY_ENABLED');
-  if (explicit !== undefined && explicit !== null && explicit !== '') {
-    return ['1', 'true', 'yes', 'on'].includes(explicit.toLowerCase());
-  }
-  return Boolean(config.get<string>('CLICKHOUSE_URL'));
-}
