@@ -48,7 +48,7 @@ services:
         max-file: "3"
 
   victorialogs:
-    image: victoriametrics/victoria-logs:v1.15.0
+    image: victoriametrics/victoria-logs:v1.15.0-victorialogs
     container_name: maimai-vlg-victorialogs
     restart: unless-stopped
     command:
@@ -157,7 +157,7 @@ services:
       victorialogs:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/grafana/api/health"]
       interval: 15s
       timeout: 5s
       retries: 10

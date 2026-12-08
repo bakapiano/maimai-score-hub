@@ -9,5 +9,9 @@ policies:
     group_wait: 30s
     group_interval: 5m
     repeat_interval: 4h
-    mute_time_intervals:
-      - daily-101-redial-window
+    routes:
+      - receiver: grafana-default-email
+        object_matchers:
+          - [team, "=", msh]
+        mute_time_intervals:
+          - daily-101-redial-window
