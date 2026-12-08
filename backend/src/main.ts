@@ -87,7 +87,7 @@ async function bootstrap() {
     .map((origin) => origin.trim().replace(/\/$/, ''))
     .filter(Boolean);
   const corsOptions: CorsOptions = {
-    exposedHeaders: ['ETag'],
+    exposedHeaders: ['ETag', 'X-Trace-Id'],
     origin(origin, callback) {
       if (!origin || corsOrigins.includes(origin.replace(/\/$/, ''))) {
         callback(null, true);

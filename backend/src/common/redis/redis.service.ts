@@ -240,6 +240,73 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.hDel(key, fields);
   }
 
+  async hGetAll(key: string): Promise<Record<string, string>> {
+    return this.client.hGetAll(key);
+  }
+
+  async hIncrByWithExpiry(
+    key: string,
+    field: string,
+    increment: number,
+    ttlSeconds: number,
+  ): Promise<number> {
+    const result = await this.client.eval(
+      "local n = redis.call('HINCRBY', KEYS[1], ARGV[1], tonumber(ARGV[2])); if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3])); end; return n",
+      {
+        keys: [key],
+        arguments: [field, String(increment), String(ttlSeconds)],
+      },
+    );
+    return Number(result);
+  }
+
+  async sAddWithExpiry(
+    key: string,
+    member: string,
+    ttlSeconds: number,
+  ): Promise<number> {
+    const result = await this.client.eval(
+      "local added = redis.call('SADD', KEYS[1], ARGV[1]); if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])); end; return added",
+      {
+        keys: [key],
+        arguments: [member, String(ttlSeconds)],
+      },
+    );
+    return Number(result);
+  }
+
+  async sCard(key: string): Promise<number> {
+    return this.client.sCard(key);
+  }
+
+  async sMembers(key: string): Promise<string[]> {
+    return this.client.sMembers(key);
+  }
+
+  async sUnionCard(keys: string[], tempKey: string): Promise<number> {
+    if (keys.length === 0) {
+      return 0;
+    }
+    if (keys.length === 1) {
+      return this.client.sCard(keys[0]);
+    }
+    const result = await this.client.eval(
+      [
+        'local tmp = KEYS[1]',
+        'local src = {}',
+        'for i = 2, #KEYS do src[i - 1] = KEYS[i] end',
+        "local count = redis.call('SUNIONSTORE', tmp, unpack(src))",
+        "redis.call('DEL', tmp)",
+        'return count',
+      ].join('\n'),
+      {
+        keys: [tempKey, ...keys],
+        arguments: [],
+      },
+    );
+    return Number(result);
+  }
+
   private getRedisUrl(): string {
     const explicit = this.config.get<string>('REDIS_URL');
     if (explicit) {

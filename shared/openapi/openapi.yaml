@@ -6664,10 +6664,27 @@ paths:
                         minimum: 0
                       jsError:
                         type: boolean
+                      networkError:
+                        type: boolean
                       errorName:
                         type: string
+                      errorMessage:
+                        type: string
+                        maxLength: 1000
+                      errorStack:
+                        type: string
+                        maxLength: 4000
                       errorMessageHash:
                         type: string
+                      appVersion:
+                        type: string
+                        maxLength: 128
+                      displayMode:
+                        type: string
+                        enum:
+                          - pwa
+                          - browser
+                          - unknown
                       traceId:
                         type: string
                       attrs:
@@ -6744,6 +6761,12 @@ paths:
                         type: string
                       appVersion:
                         type: string
+                      displayMode:
+                        type: string
+                        enum:
+                          - pwa
+                          - browser
+                          - unknown
                       properties:
                         type: object
                         additionalProperties:

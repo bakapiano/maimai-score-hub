@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { JobEntity } from '../../job/schemas/job.schema';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { BotStatusEntity } from '../schemas/bot-status.schema';
 import { getDxnetWorkerQueueNames } from '@maimai-score-hub/shared';
 
@@ -49,6 +50,7 @@ export class BotStatusService implements OnModuleDestroy {
     @InjectModel(BotStatusEntity.name)
     private readonly botStatusModel: Model<BotStatusEntity>,
     private readonly leases: RedisLeaseService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     this.startCleanup();
   }
@@ -110,6 +112,24 @@ export class BotStatusService implements OnModuleDestroy {
     });
 
     await this.botStatusModel.bulkWrite(ops);
+
+    for (const bot of bots) {
+      const prev = previousMap.get(bot.friendCode);
+      const worker = bot.workerId ?? prev?.workerId ?? 'unknown';
+      this.metrics?.setDxnetBotStatus({
+        bot: bot.friendCode,
+        worker,
+        available: bot.available,
+        friends: bot.friendCount ?? prev?.friendCount ?? null,
+      });
+      if (prev?.available && !bot.available) {
+        this.metrics?.incDxnetBotCookieExpired(
+          bot.friendCode,
+          worker,
+          'unavailable',
+        );
+      }
+    }
 
     this.logger.log(
       `Bot status reported: ${bots.length} bots (${bots.filter((b) => b.available).length} available)`,

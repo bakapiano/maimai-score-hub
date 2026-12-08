@@ -4,6 +4,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
@@ -15,6 +16,8 @@ import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { ProberExportService } from '../../prober-export/services/prober-export.service';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import { SyncService } from '../../sync/services/sync.service';
@@ -94,6 +97,8 @@ export class AutoUpdateSchedulerService
     private readonly fcfsWindow: AutoUpdateFcfsWindowService,
     private readonly dailyFullUpdate: AutoUpdateDailyFullUpdateService,
     private readonly leases: RedisLeaseService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {}
 
   onModuleInit() {
@@ -919,6 +924,13 @@ export class AutoUpdateSchedulerService
       friendCode: state.friendCode,
       at: now,
     });
+    this.metrics?.recordJobTerminal({
+      kind: 'auto_update',
+      type: 'rival_probe',
+      status: 'completed',
+      durationSeconds: durationMs / 1000,
+    });
+    this.dau?.recordActiveUser('auto_update', state.friendCode, now);
     return {
       friendCode: state.friendCode,
       cabinetUserId: state.cabinetUserId,
@@ -968,6 +980,12 @@ export class AutoUpdateSchedulerService
       musicCount,
       detailCount,
     });
+    this.metrics?.recordJobTerminal({
+      kind: 'auto_update',
+      type: 'rival_probe',
+      status: 'completed',
+      durationSeconds: durationMs / 1000,
+    });
     return {
       friendCode: state.friendCode,
       cabinetUserId: state.cabinetUserId,
@@ -1013,6 +1031,13 @@ export class AutoUpdateSchedulerService
         },
       ),
     ]);
+    this.metrics?.recordJobTerminal({
+      kind: 'auto_update',
+      type: 'rival_probe',
+      status: 'failed',
+      errorClass: 'rival_probe_failed',
+      durationSeconds: Math.max(0, (Date.now() - startedAt) / 1000),
+    });
     this.logger.warn(
       `rival-first auto-update failed fc=${state.friendCode}: ${msg}`,
     );
@@ -1117,18 +1142,26 @@ export class AutoUpdateSchedulerService
         { friendCode: state.friendCode },
         { $set: set },
       );
+      const durationMs = Date.now() - startedAt;
       await this.completeTask(taskId, {
-        durationMs: Date.now() - startedAt,
+        durationMs,
         changed,
         rowCount: fingerprint.rowCount,
         mapDistanceSum: fingerprint.mapDistanceSum,
       });
 
+      this.metrics?.recordJobTerminal({
+        kind: 'auto_update',
+        type: 'map_probe',
+        status: 'completed',
+        durationSeconds: Math.max(0, durationMs / 1000),
+      });
       if (changed) {
         await this.activity.recordActivitySignal({
           friendCode: state.friendCode,
           at: now,
         });
+        this.dau?.recordActiveUser('auto_update', state.friendCode, now);
       }
 
       return {
@@ -1177,6 +1210,13 @@ export class AutoUpdateSchedulerService
         },
       ),
     ]);
+    this.metrics?.recordJobTerminal({
+      kind: 'auto_update',
+      type: 'map_probe',
+      status: 'failed',
+      errorClass: 'map_probe_failed',
+      durationSeconds: Math.max(0, (Date.now() - startedAt) / 1000),
+    });
     return {
       friendCode: state.friendCode,
       cabinetUserId: state.cabinetUserId,

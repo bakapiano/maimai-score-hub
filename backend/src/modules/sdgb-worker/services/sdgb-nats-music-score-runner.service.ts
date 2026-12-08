@@ -1,8 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import type { GetMusicScoreResult } from '@maimai-score-hub/shared';
 
+import { DauService } from '../../observability/services/dau.service';
+import {
+  MetricsService,
+  type CleanupStatusLabel,
+} from '../../observability/services/metrics.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
 import {
   SdgbJobEntity,
@@ -37,12 +42,18 @@ export class SdgbNatsMusicScoreRunnerService {
   private readonly logger = new Logger(SdgbNatsMusicScoreRunnerService.name);
   private persister: SdgbMusicScorePersister | null = null;
   private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly stageTracker = new Map<
+    string,
+    { stage: string; startedAtMs: number }
+  >();
 
   constructor(
     @InjectModel(SdgbJobEntity.name)
     private readonly model: Model<SdgbJobDocument>,
     private readonly natsRpc: SdgbNatsRpcService,
     private readonly observability: ObservabilityIngestService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {}
 
   isEnabled(): boolean {
@@ -90,6 +101,10 @@ export class SdgbNatsMusicScoreRunnerService {
       typeof doc.payload?.qrCode === 'string' ? doc.payload.qrCode : '';
     const expectedCabinetUserId = Number(doc.payload?.expectedCabinetUserId);
     const startedAt = new Date();
+    this.stageTracker.set(jobId, {
+      stage: 'qr_auth',
+      startedAtMs: startedAt.getTime(),
+    });
 
     await this.model.updateOne(
       { id: jobId, status: 'queued' },
@@ -148,6 +163,8 @@ export class SdgbNatsMusicScoreRunnerService {
       }
 
       let result: Record<string, unknown>;
+      const persistStartMs = Date.now();
+      this.flushCurrentStage(jobId, persistStartMs);
       if (this.persister && doc.ownerUserId && doc.ownerFriendCode) {
         result = await this.persister(doc, {
           cabinetUserId: resp.cabinetUserId,
@@ -159,6 +176,11 @@ export class SdgbNatsMusicScoreRunnerService {
           detailsCount: resp.detailsCount,
         };
       }
+      this.metrics?.recordJobStageDuration(
+        'cabinet_qr',
+        'persist',
+        Math.max(0, (Date.now() - persistStartMs) / 1000),
+      );
 
       await this.markCompleted(jobId, doc, {
         ...baseSet,
@@ -182,6 +204,8 @@ export class SdgbNatsMusicScoreRunnerService {
         failureClass,
         outcomeUnknown,
       });
+    } finally {
+      this.stageTracker.delete(jobId);
     }
   }
 
@@ -193,6 +217,18 @@ export class SdgbNatsMusicScoreRunnerService {
     const set: Record<string, unknown> = { updatedAt: now };
     if (ev.stage) {
       set.stage = ev.stage;
+      const tracked = this.stageTracker.get(jobId);
+      if (tracked && tracked.stage !== ev.stage) {
+        this.metrics?.recordJobStageDuration(
+          'cabinet_qr',
+          tracked.stage,
+          Math.max(0, (now.getTime() - tracked.startedAtMs) / 1000),
+        );
+        this.stageTracker.set(jobId, {
+          stage: ev.stage,
+          startedAtMs: now.getTime(),
+        });
+      }
     }
     if (ev.cleanupStatus) {
       set.cleanupStatus = ev.cleanupStatus;
@@ -242,6 +278,17 @@ export class SdgbNatsMusicScoreRunnerService {
         $unset: { 'payload.qrCode': 1 },
       },
     );
+    const durationMs = Math.max(0, now.getTime() - doc.createdAt.getTime());
+    this.metrics?.recordJobTerminal({
+      kind: 'cabinet_qr',
+      type: 'get_music_score',
+      status: 'completed',
+      durationSeconds: durationMs / 1000,
+    });
+    this.recordCleanupStatusMetric(extra.cleanupStatus);
+    if (doc.ownerFriendCode) {
+      this.dau?.recordActiveUser('sync', doc.ownerFriendCode);
+    }
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId,
@@ -250,7 +297,7 @@ export class SdgbNatsMusicScoreRunnerService {
       eventName: sdgbTimelineEventName('completed'),
       fromStatus: 'processing',
       toStatus: 'completed',
-      durationMs: Math.max(0, now.getTime() - doc.createdAt.getTime()),
+      durationMs,
       errorClass: null,
       message: null,
     });
@@ -281,6 +328,15 @@ export class SdgbNatsMusicScoreRunnerService {
         $unset: { 'payload.qrCode': 1 },
       },
     );
+    const durationMs = Math.max(0, now.getTime() - doc.createdAt.getTime());
+    this.metrics?.recordJobTerminal({
+      kind: 'cabinet_qr',
+      type: 'get_music_score',
+      status: 'failed',
+      errorClass: errorCode || 'sdgb_job_failed',
+      durationSeconds: durationMs / 1000,
+    });
+    this.recordCleanupStatusMetric(extra.cleanupStatus);
     this.logger.warn(
       `NATS get_music_score failed job=${jobId} code=${errorCode}: ${message ?? ''}`,
     );
@@ -292,9 +348,33 @@ export class SdgbNatsMusicScoreRunnerService {
       eventName: sdgbTimelineEventName('failed'),
       fromStatus: 'processing',
       toStatus: 'failed',
-      durationMs: Math.max(0, now.getTime() - doc.createdAt.getTime()),
+      durationMs,
       errorClass: 'sdgb_job_failed',
       message,
     });
+  }
+
+  private flushCurrentStage(jobId: string, nowMs: number): void {
+    const tracked = this.stageTracker.get(jobId);
+    if (!tracked) {
+      return;
+    }
+    this.metrics?.recordJobStageDuration(
+      'cabinet_qr',
+      tracked.stage,
+      Math.max(0, (nowMs - tracked.startedAtMs) / 1000),
+    );
+    this.stageTracker.delete(jobId);
+  }
+
+  private recordCleanupStatusMetric(value: unknown): void {
+    if (
+      value === 'succeeded' ||
+      value === 'pending' ||
+      value === 'unconfirmed' ||
+      value === 'not_required'
+    ) {
+      this.metrics?.recordCabinetScoreCleanup(value as CleanupStatusLabel);
+    }
   }
 }

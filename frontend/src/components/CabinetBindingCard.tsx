@@ -131,10 +131,9 @@ export function CabinetBindingCard({
 
   const submitBind = useCallback(
     async (formData: FormData | string) => {
+      const inputType = typeof formData === "string" ? "text" : "image";
       setBusy("bind");
-      recordAnalyticsEvent("cabinet_bind_started", {
-        inputType: typeof formData === "string" ? "text" : "image",
-      });
+      recordAnalyticsEvent("cabinet_bind_started", { inputType });
       try {
         const res = await fetch(apiUrl("/me/cabinet"), {
           method: "PUT",
@@ -172,6 +171,7 @@ export function CabinetBindingCard({
             title: "绑定成功",
             message: "二维码已绑定",
           });
+          recordAnalyticsEvent("cabinet_bind_completed", { inputType });
           setQrText("");
           await refreshFromServer();
           return;
@@ -182,14 +182,15 @@ export function CabinetBindingCard({
             title: "绑定成功",
             message: "二维码已绑定",
           });
-          recordAnalyticsEvent("cabinet_bind_completed", {
-            inputType: typeof formData === "string" ? "text" : "image",
-          });
+          recordAnalyticsEvent("cabinet_bind_completed", { inputType });
           setQrText("");
           await refreshFromServer();
           return;
         }
         if (res.status === 409) {
+          recordAnalyticsEvent("cabinet_bind_failed", {
+            statusCode: 409,
+          });
           notifications.show({
             color: "red",
             title: "二维码与当前账号不匹配",

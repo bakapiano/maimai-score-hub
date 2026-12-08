@@ -45,6 +45,7 @@ import {
 } from "../../constants/versions";
 import { notifications } from "@mantine/notifications";
 import { downloadBlob } from "../../utils/downloadBlob";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
 import {
@@ -525,7 +526,17 @@ export function VersionScoresTab({
       }
       const blob = await res.blob();
       await downloadBlob(blob, `version-${current.versionKey}-${platePlan}.png`);
+      recordAnalyticsEvent("version_export", {
+        version: current.versionKey,
+        plan: platePlan,
+        outcome: "success",
+      });
     } catch (err) {
+      recordAnalyticsEvent("version_export", {
+        version: current.versionKey,
+        plan: platePlan,
+        outcome: "failed",
+      });
       console.error(err);
       notifications.show({
         title: "导出失败",

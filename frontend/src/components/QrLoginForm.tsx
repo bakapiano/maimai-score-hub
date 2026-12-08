@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { apiUrl } from "../api/baseUrl";
 import { formatRequestErrorMessage } from "../utils/fetch";
+import { recordAnalyticsEvent } from "../utils/observability";
 import { QrCredentialInput } from "./QrCredentialInput";
 import {
   LOGIN_TASK_CACHE_TTL_MS,
@@ -211,6 +212,10 @@ export function QrLoginForm({
           return;
         }
         clearPendingQrLogin();
+        recordAnalyticsEvent("login_failed", {
+          method: "cabinet_qr",
+          errorClass: pollErr instanceof Error ? pollErr.name : "Error",
+        });
         notifications.show({
           color: "red",
           title: "二维码登录失败",
@@ -312,6 +317,10 @@ export function QrLoginForm({
       // Backend returns BadRequestException({code,message}) for known
       // error categories so we can render targeted UI here.
       if (isExpiredQr(json)) {
+        recordAnalyticsEvent("login_failed", {
+          method: "cabinet_qr",
+          errorCode: "qr_expired",
+        });
         notifications.show({
           color: "orange",
           title: "二维码已过期",
@@ -325,12 +334,20 @@ export function QrLoginForm({
       // so we always prefer the inner message and only fall back to a
       // generic banner. Don't surface "Bad Request" itself — it leaks
       // framework noise to the end user.
+      recordAnalyticsEvent("login_failed", {
+        method: "cabinet_qr",
+        statusCode: res.status,
+      });
       notifications.show({
         color: "red",
         title: "二维码登录失败",
         message: getQrLoginMessage(json, res.status),
       });
     } catch (err) {
+      recordAnalyticsEvent("login_failed", {
+        method: "cabinet_qr",
+        errorClass: err instanceof Error ? err.name : "Error",
+      });
       notifications.show({
         color: "red",
         title: "二维码登录失败",

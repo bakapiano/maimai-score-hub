@@ -1,0 +1,181 @@
+services:
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.106.1
+    container_name: maimai-vlg-victoriametrics
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -retentionPeriod=2y
+      - -memory.allowedPercent=70
+      - -promscrape.config=/etc/vm/scrape.yml
+      - -promscrape.config.strictParse=false
+      - -selfScrapeInterval=30s
+      - -httpListenAddr=:8428
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 64M
+    mem_limit: 256m
+    mem_reservation: 64m
+    environment:
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?METRICS_SCRAPE_TOKEN must be set}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8428:8428"
+    volumes:
+      - vm_data:/victoria-metrics-data
+      - ./vm/scrape.yml:/etc/vm/scrape.yml:ro
+    networks:
+      vlg:
+        aliases:
+          - victoriametrics
+      backend_default:
+        aliases:
+          - victoriametrics
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8428/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.15.0
+    container_name: maimai-vlg-victorialogs
+    restart: unless-stopped
+    command:
+      - -storageDataPath=/victoria-logs-data
+      - -retentionPeriod=30d
+      - -memory.allowedPercent=70
+      - -httpListenAddr=:9428
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+        reservations:
+          memory: 64M
+    mem_limit: 300m
+    mem_reservation: 64m
+    ports:
+      - "127.0.0.1:9428:9428"
+    volumes:
+      - vl_data:/victoria-logs-data
+    networks:
+      vlg:
+        aliases:
+          - victorialogs
+      backend_default:
+        aliases:
+          - victorialogs
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9428/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: maimai-vlg-node-exporter
+    restart: unless-stopped
+    pid: host
+    network_mode: host
+    command:
+      - --web.listen-address=127.0.0.1:9100
+      - --web.listen-address=${NODE_EXPORTER_DOCKER_BIND:-172.17.0.1:9100}
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host/root
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run/docker|var/lib/docker)($|/)
+    deploy:
+      resources:
+        limits:
+          memory: 48M
+        reservations:
+          memory: 16M
+    mem_limit: 48m
+    mem_reservation: 16m
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  grafana:
+    image: grafana/grafana-oss:11.5.2
+    container_name: maimai-vlg-grafana
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+        reservations:
+          memory: 128M
+    mem_limit: 300m
+    mem_reservation: 128m
+    environment:
+      GF_SERVER_ROOT_URL: ${GF_SERVER_ROOT_URL:-https://maiscorehub.bakapiano.com/grafana/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_INSTALL_PLUGINS: victoriametrics-logs-datasource
+      GF_DATE_FORMATS_DEFAULT_TIMEZONE: Asia/Shanghai
+      GF_UNIFIED_ALERTING_ENABLED: "true"
+      GF_ALERTING_ENABLED: "false"
+      GF_LOG_LEVEL: warn
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - vlg
+    depends_on:
+      victoriametrics:
+        condition: service_healthy
+      victorialogs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  vm_data:
+  vl_data:
+  grafana_data:
+
+networks:
+  vlg:
+    driver: bridge
+  backend_default:
+    external: true
+    name: ${BACKEND_DOCKER_NETWORK:-backend_default}

@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +26,8 @@ import {
 
 import type { PasskeySummary } from '@maimai-score-hub/shared';
 import { RedisService } from '../../../common/redis/redis.service';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { UsersService } from '../../users/services/users.service';
 import { PasskeyCredentialEntity } from '../schemas/passkey-credential.schema';
 import { AuthService } from './auth.service';
@@ -74,6 +77,8 @@ export class PasskeyService {
     private readonly auth: AuthService,
     private readonly redis: RedisService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {
     const production = config.get<string>('NODE_ENV') === 'production';
     this.rpName = config.get<string>(
@@ -120,6 +125,7 @@ export class PasskeyService {
     await this.enforcePublicRateLimit(clientIp);
     const ceremony = await this.consumeCeremony(ceremonyId);
     if (ceremony.type !== 'authentication') {
+      this.recordAuthFailure('challenge_expired');
       throw new BadRequestException(
         passkeyError('challenge_expired', '登录请求已过期，请重试'),
       );
@@ -131,6 +137,7 @@ export class PasskeyService {
       .findOne({ credentialId })
       .select('+publicKey');
     if (!credential?.publicKey) {
+      this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
     }
 
@@ -138,6 +145,7 @@ export class PasskeyService {
     try {
       user = await this.users.getById(String(credential.userId));
     } catch {
+      this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
     }
 
@@ -147,6 +155,7 @@ export class PasskeyService {
       returnedUserHandle !==
         this.userHandle(String(user._id)).toString('base64url')
     ) {
+      this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
     }
 
@@ -168,6 +177,7 @@ export class PasskeyService {
         !verification.verified ||
         !verification.authenticationInfo.userVerified
       ) {
+        this.recordAuthFailure('invalid_passkey');
         throw this.invalidPasskey();
       }
 
@@ -184,11 +194,14 @@ export class PasskeyService {
         },
       );
       this.auth.updateLastActiveAt(String(user._id));
-      return this.auth.issueTokenForUser(user as never, meta);
+      const issued = await this.auth.issueTokenForUser(user as never, meta);
+      this.recordAuthSuccess(user.friendCode);
+      return issued;
     } catch (error) {
       if (error instanceof HttpException) {
         throw error;
       }
+      this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
     }
   }
@@ -490,6 +503,16 @@ export class PasskeyService {
     return new UnauthorizedException(
       passkeyError('invalid_passkey', 'Passkey 登录失败'),
     );
+  }
+
+  private recordAuthFailure(errorCode: string): void {
+    this.metrics?.recordAuthLogin('passkey', 'failed', errorCode);
+  }
+
+  private recordAuthSuccess(friendCode: string): void {
+    this.metrics?.recordAuthLogin('passkey', 'success');
+    this.dau?.recordActiveUser('login', friendCode);
+    this.dau?.recordActiveUser('site', friendCode);
   }
 
   private rateLimitError(message: string): HttpException {

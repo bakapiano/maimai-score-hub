@@ -1,10 +1,11 @@
-import { apiUrl } from "../api/baseUrl";
 import { createUuid } from "./uuid.ts";
 
 type AttrValue = string | number | boolean | null;
 type Attrs = Record<string, AttrValue | AttrValue[]>;
 
-type RumEvent = {
+export type DisplayMode = "pwa" | "browser";
+
+export type RumEvent = {
   ts?: string;
   sessionId?: string;
   friendCode?: string;
@@ -22,13 +23,18 @@ type RumEvent = {
   loadMs?: number;
   apiWaitMs?: number;
   jsError?: boolean;
+  networkError?: boolean;
   errorName?: string;
+  errorMessage?: string;
   errorMessageHash?: string;
+  errorStack?: string;
+  appVersion?: string;
+  displayMode?: DisplayMode;
   traceId?: string;
   attrs?: Attrs;
 };
 
-type AnalyticsEvent = {
+export type AnalyticsEvent = {
   ts?: string;
   eventName: string;
   friendCode?: string;
@@ -36,17 +42,27 @@ type AnalyticsEvent = {
   routeTemplate?: string;
   source?: string;
   appVersion?: string;
+  displayMode?: DisplayMode;
   properties?: Attrs;
 };
 
+const API_V1_PATH = "/api/v1";
+const ACCESS_TOKEN_KEY = "netbot_token";
 const SESSION_KEY = "msh_observability_session";
 const MAX_BATCH_SIZE = 50;
 const FLUSH_INTERVAL_MS = 10_000;
+const MAX_ERROR_MESSAGE_LENGTH = 300;
+const MAX_ERROR_STACK_LENGTH = 1500;
+const TRACE_HEADER = "X-Trace-Id";
 
 let currentRoute = "/";
 let currentFriendCode = "";
 let installed = false;
 let flushing = false;
+let flushTimerId: number | null = null;
+let rawFetch: typeof window.fetch | null = null;
+let maxInpMs = 0;
+let lastReportedInpMs = 0;
 const rumQueue: RumEvent[] = [];
 const analyticsQueue: AnalyticsEvent[] = [];
 
@@ -62,6 +78,37 @@ export function setObservabilityContext(input: {
   }
 }
 
+export function detectDisplayMode(): DisplayMode {
+  if (typeof window === "undefined") {
+    return "browser";
+  }
+  try {
+    const standaloneMedia =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(display-mode: standalone)").matches;
+    const iosStandalone =
+      typeof navigator !== "undefined" &&
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    return standaloneMedia || iosStandalone ? "pwa" : "browser";
+  } catch {
+    return "browser";
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  return "name" in err && (err as { name?: unknown }).name === "AbortError";
+}
+
+export function truncateText(value: string, maxLength: number): string {
+  if (!value) {
+    return "";
+  }
+  return value.length > maxLength ? value.slice(0, maxLength) : value;
+}
+
 export function installObservability(): void {
   if (installed || typeof window === "undefined") {
     return;
@@ -70,13 +117,18 @@ export function installObservability(): void {
   installFetchObserver();
   installErrorObservers();
   installWebVitalObservers();
-  window.setInterval(() => void flushObservability(), FLUSH_INTERVAL_MS);
+  flushTimerId = window.setInterval(
+    () => void flushObservability(),
+    FLUSH_INTERVAL_MS,
+  );
   window.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
+      flushPendingInp();
       void flushObservability(true);
     }
   });
   window.addEventListener("beforeunload", () => {
+    flushPendingInp();
     void flushObservability(true);
   });
 }
@@ -86,6 +138,35 @@ export function recordRumEvent(event: Omit<RumEvent, "sessionId">): void {
   if (rumQueue.length >= MAX_BATCH_SIZE) {
     void flushObservability();
   }
+}
+
+export function recordReactError(
+  error: unknown,
+  componentStack?: string | null,
+  attrs?: Attrs,
+): void {
+  if (isAbortError(error)) {
+    return;
+  }
+  const details = extractErrorDetails(error, "ReactError");
+  const combinedStack = componentStack
+    ? [details.stack, `ComponentStack:${componentStack.trim()}`]
+        .filter(Boolean)
+        .join("\n")
+    : details.stack;
+  recordRumEvent({
+    routeTemplate: currentRoute,
+    jsError: true,
+    networkError: false,
+    errorName: details.name,
+    errorMessage: truncateText(details.message, MAX_ERROR_MESSAGE_LENGTH),
+    errorMessageHash: hashString(details.message),
+    errorStack: truncateText(combinedStack, MAX_ERROR_STACK_LENGTH),
+    attrs: {
+      source: "error_boundary",
+      ...(attrs ?? {}),
+    },
+  });
 }
 
 export function recordAnalyticsEvent(
@@ -100,6 +181,7 @@ export function recordAnalyticsEvent(
     routeTemplate: currentRoute,
     source: "frontend",
     appVersion: getAppVersion(),
+    displayMode: detectDisplayMode(),
     properties,
   });
   if (analyticsQueue.length >= MAX_BATCH_SIZE) {
@@ -109,9 +191,14 @@ export function recordAnalyticsEvent(
 
 export function recordPageView(routeTemplate: string): void {
   setObservabilityContext({ routeTemplate });
-  recordAnalyticsEvent("page_view");
+  const displayMode = detectDisplayMode();
+  recordAnalyticsEvent("page_view", {
+    routeTemplate,
+    displayMode,
+  });
   recordRumEvent({
     routeTemplate,
+    displayMode,
     pageUrlHash: hashString(window.location.href),
     referrerHash: hashString(document.referrer),
     browser: getBrowser(),
@@ -122,7 +209,7 @@ export function recordPageView(routeTemplate: string): void {
   });
 }
 
-async function flushObservability(useBeacon = false): Promise<void> {
+export async function flushObservability(useBeacon = false): Promise<void> {
   if (flushing) {
     return;
   }
@@ -152,13 +239,14 @@ async function postBatch(
   if (!body.events.length) {
     return;
   }
-  const endpoint = apiUrl(path);
+  const endpoint = resolveApiUrl(path);
   const raw = JSON.stringify(body);
   const endpointOrigin = new URL(endpoint, window.location.href).origin;
   if (
     useBeacon &&
     endpointOrigin === window.location.origin &&
-    navigator.sendBeacon
+    typeof navigator !== "undefined" &&
+    typeof navigator.sendBeacon === "function"
   ) {
     const sent = navigator.sendBeacon(
       endpoint,
@@ -168,9 +256,17 @@ async function postBatch(
       return;
     }
   }
-  await fetch(endpoint, {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  const token = getAccessToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const fetchImpl = rawFetch ?? window.fetch.bind(window);
+  await fetchImpl(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: raw,
     keepalive: useBeacon,
   });
@@ -183,67 +279,234 @@ function withCommonRumFields(event: Omit<RumEvent, "sessionId">): RumEvent {
     friendCode: event.friendCode ?? currentFriendCode,
     sessionId: getSessionId(),
     routeTemplate: event.routeTemplate || currentRoute,
+    appVersion: event.appVersion ?? getAppVersion(),
+    displayMode: event.displayMode ?? detectDisplayMode(),
   };
 }
 
 function installFetchObserver(): void {
   const originalFetch = window.fetch.bind(window);
+  rawFetch = originalFetch;
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const startedAt = performance.now();
+    const requestUrl = getRequestUrl(input);
+    const { nextInit, traceId } = attachTraceHeaderIfAllowed(
+      input,
+      init,
+      requestUrl,
+    );
     try {
-      const response = await originalFetch(input, init);
-      recordFetchRum(input, init, performance.now() - startedAt, response.status);
+      const response = await originalFetch(input, nextInit);
+      const responseTraceId = readResponseTraceId(response) || traceId;
+      recordFetchRum(
+        input,
+        nextInit,
+        requestUrl,
+        performance.now() - startedAt,
+        response.status,
+        undefined,
+        responseTraceId,
+      );
       return response;
     } catch (err) {
-      recordFetchRum(input, init, performance.now() - startedAt, 0, err);
+      recordFetchRum(
+        input,
+        nextInit,
+        requestUrl,
+        performance.now() - startedAt,
+        0,
+        err,
+        traceId,
+      );
       throw err;
     }
   };
 }
 
+function attachTraceHeaderIfAllowed(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  requestUrl: string,
+): { nextInit: RequestInit | undefined; traceId: string } {
+  if (!shouldAttachTraceHeader(requestUrl)) {
+    return { nextInit: init, traceId: "" };
+  }
+  const existing = readExistingTraceId(input, init);
+  if (existing) {
+    return { nextInit: init, traceId: existing };
+  }
+  const traceId = createTraceId();
+  try {
+    const mergedHeaders = new Headers(
+      input instanceof Request ? input.headers : undefined,
+    );
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        mergedHeaders.set(key, value);
+      });
+    }
+    mergedHeaders.set(TRACE_HEADER, traceId);
+    return {
+      nextInit: {
+        ...(init ?? {}),
+        headers: mergedHeaders,
+      },
+      traceId,
+    };
+  } catch {
+    return { nextInit: init, traceId: "" };
+  }
+}
+
+function readExistingTraceId(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): string {
+  try {
+    if (init?.headers) {
+      const fromInit = new Headers(init.headers).get(TRACE_HEADER);
+      if (fromInit) {
+        return fromInit.trim();
+      }
+    }
+    if (input instanceof Request) {
+      const fromRequest = input.headers.get(TRACE_HEADER);
+      if (fromRequest) {
+        return fromRequest.trim();
+      }
+    }
+  } catch {
+    // Ignore malformed header bags.
+  }
+  return "";
+}
+
+function readResponseTraceId(response: Response): string {
+  try {
+    return response.headers?.get(TRACE_HEADER)?.trim() || "";
+  } catch {
+    return "";
+  }
+}
+
+function shouldAttachTraceHeader(requestUrl: string): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    const parsed = new URL(requestUrl, window.location.href);
+    if (
+      !parsed.pathname.includes("/api/") ||
+      parsed.pathname.includes("/observability/")
+    ) {
+      return false;
+    }
+    if (parsed.origin === window.location.origin) {
+      return true;
+    }
+    const configuredApiOrigin = getConfiguredApiOrigin();
+    return Boolean(configuredApiOrigin && parsed.origin === configuredApiOrigin);
+  } catch {
+    return false;
+  }
+}
+
 function recordFetchRum(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
+  requestUrl: string,
   durationMs: number,
   statusCode: number,
   err?: unknown,
+  traceId?: string,
 ): void {
-  const url = typeof input === "string" ? input : input.toString();
-  if (!url.includes("/api/") || url.includes("/observability/")) {
+  if (!requestUrl.includes("/api/") || requestUrl.includes("/observability/")) {
+    return;
+  }
+  // Never report caller-initiated AbortError as a JS or network error.
+  if (err && isAbortError(err)) {
+    return;
+  }
+  const method = getRequestMethod(input, init);
+  const baseAttrs: Attrs = {
+    apiRoute: normalizeApiPath(requestUrl),
+    method,
+    statusCode,
+  };
+  if (err) {
+    const details = extractErrorDetails(err, "NetworkError");
+    recordRumEvent({
+      routeTemplate: currentRoute,
+      apiWaitMs: durationMs,
+      jsError: false,
+      networkError: true,
+      errorName: details.name,
+      errorMessage: truncateText(details.message, MAX_ERROR_MESSAGE_LENGTH),
+      errorMessageHash: hashString(details.message),
+      errorStack: truncateText(details.stack, MAX_ERROR_STACK_LENGTH),
+      traceId: traceId || undefined,
+      attrs: baseAttrs,
+    });
     return;
   }
   recordRumEvent({
     routeTemplate: currentRoute,
     apiWaitMs: durationMs,
-    jsError: Boolean(err),
-    errorName: err instanceof Error ? err.name : "",
-    errorMessageHash: err instanceof Error ? hashString(err.message) : "",
-    attrs: {
-      apiRoute: normalizeApiPath(url),
-      method: init?.method ?? "GET",
-      statusCode,
-    },
+    jsError: false,
+    networkError: false,
+    traceId: traceId || undefined,
+    attrs: baseAttrs,
   });
 }
 
 function installErrorObservers(): void {
   window.addEventListener("error", (event) => {
+    if (isAbortError(event.error)) {
+      return;
+    }
+    const details = event.error
+      ? extractErrorDetails(event.error, "Error")
+      : {
+          name: "Error",
+          message: event.message || "",
+          stack: "",
+        };
+    const message = details.message || event.message || "";
     recordRumEvent({
       routeTemplate: currentRoute,
       jsError: true,
-      errorName: event.error?.name || "Error",
-      errorMessageHash: hashString(event.message || ""),
+      networkError: false,
+      errorName: details.name,
+      errorMessage: truncateText(message, MAX_ERROR_MESSAGE_LENGTH),
+      errorMessageHash: hashString(message),
+      errorStack: truncateText(details.stack, MAX_ERROR_STACK_LENGTH),
+      attrs: {
+        source: "window_error",
+        ...(event.filename
+          ? { filename: truncateText(event.filename, 200) }
+          : {}),
+        ...(event.lineno ? { lineno: event.lineno } : {}),
+        ...(event.colno ? { colno: event.colno } : {}),
+      },
     });
   });
   window.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
+    if (isAbortError(reason)) {
+      return;
+    }
+    const details = extractErrorDetails(reason, "UnhandledRejection");
     recordRumEvent({
       routeTemplate: currentRoute,
       jsError: true,
-      errorName: reason instanceof Error ? reason.name : "UnhandledRejection",
-      errorMessageHash: hashString(
-        reason instanceof Error ? reason.message : String(reason),
-      ),
+      networkError: false,
+      errorName: details.name,
+      errorMessage: truncateText(details.message, MAX_ERROR_MESSAGE_LENGTH),
+      errorMessageHash: hashString(details.message),
+      errorStack: truncateText(details.stack, MAX_ERROR_STACK_LENGTH),
+      attrs: {
+        source: "unhandledrejection",
+      },
     });
   });
 }
@@ -271,11 +534,38 @@ function installWebVitalObservers(): void {
       recordRumEvent({ routeTemplate: currentRoute, cls });
     }
   });
+  observePerformance(
+    "event",
+    (entry) => {
+      const eventTiming = entry as PerformanceEntry & {
+        interactionId?: number;
+      };
+      if (
+        typeof eventTiming.interactionId === "number" &&
+        eventTiming.interactionId > 0 &&
+        entry.duration > maxInpMs
+      ) {
+        maxInpMs = entry.duration;
+      }
+    },
+    { durationThreshold: 40 },
+  );
+}
+
+function flushPendingInp(): void {
+  if (maxInpMs > 0 && maxInpMs !== lastReportedInpMs) {
+    lastReportedInpMs = maxInpMs;
+    recordRumEvent({
+      routeTemplate: currentRoute,
+      inpMs: maxInpMs,
+    });
+  }
 }
 
 function observePerformance(
   type: string,
   callback: (entry: PerformanceEntry) => void,
+  extraOptions?: Record<string, unknown>,
 ): void {
   try {
     const observer = new PerformanceObserver((list) => {
@@ -283,9 +573,124 @@ function observePerformance(
         callback(entry);
       }
     });
-    observer.observe({ type, buffered: true });
+    observer.observe({
+      type,
+      buffered: true,
+      ...(extraOptions ?? {}),
+    } as PerformanceObserverInit);
   } catch {
     // Unsupported browser or entry type.
+  }
+}
+
+function extractErrorDetails(
+  err: unknown,
+  fallbackName: string,
+): { name: string; message: string; stack: string } {
+  if (err instanceof Error) {
+    return {
+      name: err.name || fallbackName,
+      message: err.message || "",
+      stack: err.stack || "",
+    };
+  }
+  if (err && typeof err === "object") {
+    const record = err as {
+      name?: unknown;
+      message?: unknown;
+      stack?: unknown;
+    };
+    return {
+      name:
+        typeof record.name === "string" && record.name
+          ? record.name
+          : fallbackName,
+      message:
+        typeof record.message === "string"
+          ? record.message
+          : safeStringify(err),
+      stack: typeof record.stack === "string" ? record.stack : "",
+    };
+  }
+  return {
+    name: fallbackName,
+    message: err === undefined || err === null ? "" : String(err),
+    stack: "",
+  };
+}
+
+function safeStringify(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return "";
+  }
+}
+
+function getRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") {
+    return input;
+  }
+  if (typeof Request !== "undefined" && input instanceof Request) {
+    return input.url;
+  }
+  return input.toString();
+}
+
+function getRequestMethod(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): string {
+  if (init?.method) {
+    return init.method.toUpperCase();
+  }
+  if (typeof Request !== "undefined" && input instanceof Request && input.method) {
+    return input.method.toUpperCase();
+  }
+  return "GET";
+}
+
+function createTraceId(): string {
+  return createUuid().replace(/-/g, "").slice(0, 16);
+}
+
+function getConfiguredApiBaseUrl(): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const configured = env?.VITE_API_BASE_URL?.trim();
+  return (configured || API_V1_PATH).replace(/\/+$/, "");
+}
+
+function getConfiguredApiOrigin(): string | null {
+  const baseUrl = getConfiguredApiBaseUrl();
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    return null;
+  }
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const baseUrl = getConfiguredApiBaseUrl();
+  const withoutApiPrefix = path.replace(/^\/?api\/v1(?=\/|$)/, "");
+  if (!withoutApiPrefix) {
+    return baseUrl;
+  }
+  return `${baseUrl}${withoutApiPrefix.startsWith("/") ? "" : "/"}${withoutApiPrefix}`;
+}
+
+function getAccessToken(): string | null {
+  try {
+    return typeof localStorage !== "undefined"
+      ? localStorage.getItem(ACCESS_TOKEN_KEY)
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -342,20 +747,38 @@ function hashString(value: string): string {
 
 function getBrowser(): string {
   const ua = navigator.userAgent;
-  if (ua.includes("Edg/")) {return "edge";}
-  if (ua.includes("Chrome/")) {return "chrome";}
-  if (ua.includes("Firefox/")) {return "firefox";}
-  if (ua.includes("Safari/")) {return "safari";}
+  if (ua.includes("Edg/")) {
+    return "edge";
+  }
+  if (ua.includes("Chrome/")) {
+    return "chrome";
+  }
+  if (ua.includes("Firefox/")) {
+    return "firefox";
+  }
+  if (ua.includes("Safari/")) {
+    return "safari";
+  }
   return "other";
 }
 
 function getOs(): string {
   const ua = navigator.userAgent;
-  if (ua.includes("Windows")) {return "windows";}
-  if (ua.includes("Android")) {return "android";}
-  if (ua.includes("iPhone") || ua.includes("iPad")) {return "ios";}
-  if (ua.includes("Mac OS")) {return "macos";}
-  if (ua.includes("Linux")) {return "linux";}
+  if (ua.includes("Windows")) {
+    return "windows";
+  }
+  if (ua.includes("Android")) {
+    return "android";
+  }
+  if (ua.includes("iPhone") || ua.includes("iPad")) {
+    return "ios";
+  }
+  if (ua.includes("Mac OS")) {
+    return "macos";
+  }
+  if (ua.includes("Linux")) {
+    return "linux";
+  }
   return "other";
 }
 
@@ -365,6 +788,27 @@ function getDeviceType(): string {
     : "desktop";
 }
 
-function getAppVersion(): string {
-  return String(import.meta.env.VITE_APP_VERSION || "");
+export function getAppVersion(): string {
+  if (typeof __APP_VERSION__ !== "undefined" && __APP_VERSION__) {
+    return __APP_VERSION__;
+  }
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const fromEnv = env?.VITE_APP_VERSION?.trim();
+  return fromEnv || "dev";
+}
+
+export function __resetObservabilityForTests(): void {
+  if (flushTimerId !== null && typeof window !== "undefined") {
+    window.clearInterval(flushTimerId);
+    flushTimerId = null;
+  }
+  currentRoute = "/";
+  currentFriendCode = "";
+  installed = false;
+  flushing = false;
+  rawFetch = null;
+  maxInpMs = 0;
+  lastReportedInpMs = 0;
+  rumQueue.length = 0;
+  analyticsQueue.length = 0;
 }

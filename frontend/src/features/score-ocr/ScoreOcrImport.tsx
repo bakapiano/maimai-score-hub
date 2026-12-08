@@ -27,6 +27,7 @@ import {
 import { useAuth } from "../../providers/AuthContext";
 import type { MusicRow } from "../../types/music";
 import { SyncStatusSummary } from "../../components/SyncStatusSummary";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import { ScoreOcrResultEditor } from "./ScoreOcrResultEditor";
 import {
   buildManualScoreUpdates,
@@ -235,9 +236,11 @@ export function ScoreOcrImport({
         });
         if (!controller.signal.aborted) {
           setDrafts(buildScoreOcrDrafts(response.results, musics));
+          recordAnalyticsEvent("ocr_scan", { outcome: "success", imageCount: uploadFiles.length, resultCount: response.results.length });
         }
       } catch (recognitionError) {
         if (!controller.signal.aborted) {
+          recordAnalyticsEvent("ocr_scan", { outcome: "failed", imageCount: selected.length });
           setError(
             recognitionError instanceof Error
               ? recognitionError.message
@@ -294,6 +297,7 @@ export function ScoreOcrImport({
         token,
         scores: result.scores,
       });
+      recordAnalyticsEvent("ocr_submit", { submittedCount: response.submittedChartCount, changedCount: response.changedChartCount });
       notifications.show({
         title: "成绩已更新",
         message: `已提交 ${response.submittedChartCount} 条成绩，更新 ${response.changedChartCount} 条`,

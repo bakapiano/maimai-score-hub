@@ -1,0 +1,222 @@
+{
+  "uid": "msh-product-growth",
+  "title": "01 - 产品与核心转化 (Product & Growth)",
+  "tags": ["msh", "product", "growth", "dau"],
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "1m",
+  "editable": true,
+  "time": { "from": "now-7d", "to": "now" },
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "核心活跃指标 (DAU / WAU / MAU & 用户规模)",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "全站 DAU (Site)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
+      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"site\"})", "legendFormat": "Site DAU" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "同步 DAU (Sync)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
+      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"sync\"})", "legendFormat": "Sync DAU" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "登录 DAU (Login)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "purple", "value": null }] } } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
+      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"login\"})", "legendFormat": "Login DAU" }]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "自动更新 DAU",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }] } } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
+      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"auto_update\"})", "legendFormat": "AutoUpdate DAU" }]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "WAU / MAU (Site)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "none", "textMode": "value_and_name" },
+      "targets": [
+        { "refId": "A", "expr": "max(msh_wau_users{type=\"site\"})", "legendFormat": "WAU" },
+        { "refId": "B", "expr": "max(msh_mau_users{type=\"site\"})", "legendFormat": "MAU" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "用户粘性 (DAU / MAU)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "yellow", "value": 15 }, { "color": "green", "value": 25 }] } } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area" },
+      "targets": [{ "refId": "A", "expr": "100 * max(msh_dau_users{type=\"site\"}) / clamp_min(max(msh_mau_users{type=\"site\"}), 1)", "legendFormat": "Stickiness" }]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "DAU / WAU / MAU 趋势",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 5, "w": 16, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max", "mean"] } },
+      "targets": [
+        { "refId": "A", "expr": "max by (type) (msh_dau_users)", "legendFormat": "DAU {{type}}" },
+        { "refId": "B", "expr": "max(msh_wau_users{type=\"site\"})", "legendFormat": "WAU site" },
+        { "refId": "C", "expr": "max(msh_mau_users{type=\"site\"})", "legendFormat": "MAU site" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "全站用户存量盘点",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 16, "y": 5, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "orientation": "horizontal", "textMode": "value_and_name", "graphMode": "area" },
+      "targets": [
+        { "refId": "A", "expr": "max(msh_users_total)", "legendFormat": "总注册用户" },
+        { "refId": "B", "expr": "max(msh_users_cabinet_bound_total)", "legendFormat": "已绑定机台 UID" },
+        { "refId": "C", "expr": "max(msh_users_auto_update_enabled_total)", "legendFormat": "已开启自动更新" },
+        { "refId": "D", "expr": "max(msh_users_prober_configured_total)", "legendFormat": "已配置水鱼/落雪查分器" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "页面访问与功能使用分布 (PV / UV & PWA)",
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "热门页面 PV Top 15 ($__range)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 14, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "continuous-BlPu" } } },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "topk(15, sum by (route) (increase(msh_page_views_total[$__range])))", "legendFormat": "{{route}}", "instant": true }]
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "热门页面今日 UV (Page DAU Top 15)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 8, "y": 14, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "continuous-GrYlRd" } } },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "topk(15, max by (route) (msh_page_dau_users))", "legendFormat": "{{route}}", "instant": true }]
+    },
+    {
+      "id": 13,
+      "type": "piechart",
+      "title": "PWA vs Browser 访问占比 ($__range)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 16, "y": 14, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "options": { "pieType": "donut", "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] }, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "sum by (display_mode) (increase(msh_page_views_total[$__range]))", "legendFormat": "{{display_mode}}", "instant": true }]
+    },
+    {
+      "id": 14,
+      "type": "bargauge",
+      "title": "热门功能今日 UV (Feature DAU Top 15)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 22, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "palette-classic" } } },
+      "options": { "orientation": "horizontal", "displayMode": "lcd", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "topk(15, max by (feature) (msh_feature_dau_users))", "legendFormat": "{{feature}}", "instant": true }]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "核心功能事件触发次数趋势 (按小时)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 22, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
+      "targets": [{ "refId": "A", "expr": "topk(10, sum by (event) (increase(msh_product_events_total[1h])))", "legendFormat": "{{event}}" }]
+    },
+    {
+      "id": 16,
+      "type": "row",
+      "title": "核心转化漏斗 (登录 / 绑定 / 同步 / 查分器导出)",
+      "gridPos": { "x": 0, "y": 30, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "登录成功率 (按方式 password / passkey / dxnet_qr / cabinet_qr)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 31, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "min", "lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "100 * sum by (method) (increase(msh_auth_login_total{outcome=\"success\"}[1h])) / clamp_min(sum by (method) (increase(msh_auth_login_total[1h])), 1)", "legendFormat": "{{method}}" }]
+    },
+    {
+      "id": 18,
+      "type": "bargauge",
+      "title": "登录失败错误码 Top 10 ($__range)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 31, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }, { "color": "red", "value": 20 }] } } },
+      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "refId": "A", "expr": "topk(10, sum by (method, error_code) (increase(msh_auth_login_total{outcome=\"failed\"}[$__range])))", "legendFormat": "{{method}} / {{error_code}}", "instant": true }]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "机台绑定 (cabinet_bind) 与成绩同步 (dxnet / cabinet_qr) 成功率",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 39, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "min", "lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "100 * sum(increase(msh_cabinet_bind_total{outcome=\"success\"}[1h])) / clamp_min(sum(increase(msh_cabinet_bind_total[1h])), 1)", "legendFormat": "cabinet_bind" },
+        { "refId": "B", "expr": "100 * sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr\",status=\"completed\"}[1h])) / clamp_min(sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr\"}[1h])), 1)", "legendFormat": "sync {{kind}}" }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "查分器导出 (水鱼 / 落雪) 成功率与失败分布",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 39, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (provider, kind, status, error_class) (increase(msh_prober_export_total[1h]))", "legendFormat": "{{provider}} ({{kind}}) {{status}} {{error_class}}" }
+      ]
+    }
+  ]
+}

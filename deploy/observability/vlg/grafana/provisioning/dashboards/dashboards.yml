@@ -1,0 +1,15 @@
+apiVersion: 1
+
+providers:
+  - name: maimai-score-hub
+    orgId: 1
+    folder: maimai Score Hub
+    folderUid: msh-observability
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
+      foldersFromFilesStructure: false

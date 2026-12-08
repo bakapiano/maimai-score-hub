@@ -10,6 +10,7 @@ import { IconBrandWechat } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 
 import { AppCard } from "../../components/AppCard";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   ANDROID_STATUS_EVENT,
   getAndroidHostBridge,
@@ -60,6 +61,12 @@ export function AndroidAutoLoginPanel() {
       }
       setStatus(next);
       setRunning(!next.terminal);
+      if (next.terminal) {
+        recordAnalyticsEvent(
+          next.success ? "login_success" : "login_failed",
+          { method: "android_dxnet" },
+        );
+      }
     };
 
     window.addEventListener(ANDROID_STATUS_EVENT, handleStatus);

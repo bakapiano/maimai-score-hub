@@ -830,6 +830,7 @@ export default function SyncPage() {
     clearPreviousDxnetJob();
     setDxnetSyncing(true);
     recordAnalyticsEvent("sync_started", {
+      method: "dxnet",
       friendCode: profile.friendCode,
     });
 
@@ -878,6 +879,7 @@ export default function SyncPage() {
     completed: (job) => {
       invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_completed", {
+        method: "dxnet",
         jobId: job.id,
         jobType: job.jobType,
       });
@@ -892,6 +894,7 @@ export default function SyncPage() {
     failed: (job) => {
       invalidateCachedActiveJobs(token);
       recordAnalyticsEvent("sync_failed", {
+        method: "dxnet",
         jobId: job.id,
         jobType: job.jobType,
         status: job.status,
