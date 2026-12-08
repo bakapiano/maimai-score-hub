@@ -1,30 +1,4 @@
 services:
-  clickhouse:
-    image: clickhouse/clickhouse-server:24.8
-    container_name: maimai-observability-clickhouse
-    restart: unless-stopped
-    environment:
-      CLICKHOUSE_DB: maimai_observability
-      CLICKHOUSE_USER: maimai_dev_writer
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?required}
-      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
-    ports:
-      - "8123:8123"
-      - "127.0.0.1:9000:9000"
-    volumes:
-      - clickhouse_data:/var/lib/clickhouse
-      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
-      - ./clickhouse/config.d/observability-retention.xml:/etc/clickhouse-server/config.d/observability-retention.xml:ro
-    ulimits:
-      nofile:
-        soft: 262144
-        hard: 262144
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 12
-
   artifact-service:
     build: ./artifact-service
     container_name: maimai-observability-artifact
@@ -46,6 +20,3 @@ services:
       interval: 10s
       timeout: 3s
       retries: 12
-
-volumes:
-  clickhouse_data:

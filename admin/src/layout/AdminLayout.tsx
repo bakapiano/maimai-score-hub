@@ -31,7 +31,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { adminHeaders, createAdminApi, getApiBaseUrl } from "../api/client";
 import {
   type AdminEnvironment,
-  type HistoryWindow,
   type LogWindow,
   type RealtimeWindow,
   getDefaultAdminEnvironment,
@@ -46,7 +45,6 @@ const { useBreakpoint } = Grid;
 
 const ADMIN_ENVIRONMENT_KEY = "admin_environment";
 const ADMIN_REALTIME_WINDOW_KEY = "admin_realtime_window";
-const ADMIN_HISTORY_WINDOW_KEY = "admin_history_window";
 const ADMIN_LOG_WINDOW_KEY = "admin_log_window";
 
 const realtimeWindowOptions: Array<{ value: RealtimeWindow; label: string }> = [
@@ -54,12 +52,6 @@ const realtimeWindowOptions: Array<{ value: RealtimeWindow; label: string }> = [
   { value: "1h", label: "近 1 小时" },
   { value: "6h", label: "近 6 小时" },
   { value: "24h", label: "近 24 小时" },
-];
-
-const historyWindowOptions: Array<{ value: HistoryWindow; label: string }> = [
-  { value: "24h", label: "24h" },
-  { value: "7d", label: "7d" },
-  { value: "30d", label: "30d" },
 ];
 
 const logWindowOptions: Array<{ value: LogWindow; label: string }> = [
@@ -144,13 +136,6 @@ export default function AdminLayout() {
       "1h",
     ),
   );
-  const [historyWindow, setHistoryWindow] = useState<HistoryWindow>(() =>
-    readStorageEnum<HistoryWindow>(
-      ADMIN_HISTORY_WINDOW_KEY,
-      ["24h", "7d", "30d"],
-      "24h",
-    ),
-  );
   const [logWindow, setLogWindow] = useState<LogWindow>(() =>
     readStorageEnum<LogWindow>(
       ADMIN_LOG_WINDOW_KEY,
@@ -179,10 +164,6 @@ export default function AdminLayout() {
   useEffect(() => {
     writeStorage(ADMIN_REALTIME_WINDOW_KEY, realtimeWindow);
   }, [realtimeWindow]);
-
-  useEffect(() => {
-    writeStorage(ADMIN_HISTORY_WINDOW_KEY, historyWindow);
-  }, [historyWindow]);
 
   useEffect(() => {
     writeStorage(ADMIN_LOG_WINDOW_KEY, logWindow);
@@ -241,14 +222,6 @@ export default function AdminLayout() {
         value={realtimeWindow}
         onChange={setRealtimeWindow}
         options={realtimeWindowOptions}
-        className="admin-header-select"
-      />
-    ) : selectedKey === "/admin/history" ? (
-      <Select<HistoryWindow>
-        aria-label="历史窗口"
-        value={historyWindow}
-        onChange={setHistoryWindow}
-        options={historyWindowOptions}
         className="admin-header-select"
       />
     ) : selectedKey === "/admin/live-logs" ? (
@@ -389,7 +362,7 @@ export default function AdminLayout() {
         </Header>
         <Content className="admin-content">
           <Outlet
-            context={{ password, environment, realtimeWindow, historyWindow, logWindow }}
+            context={{ password, environment, realtimeWindow, historyWindow: "24h", logWindow }}
           />
         </Content>
       </Layout>

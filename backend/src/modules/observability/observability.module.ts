@@ -26,7 +26,6 @@ import {
   DailyProductMetricsSchema,
 } from './schemas/daily-product-metrics.schema';
 import { BackendLoggerService } from './services/backend-logger.service';
-import { ClickHouseService } from './services/clickhouse.service';
 import { DauService } from './services/dau.service';
 import { MetricsService } from './services/metrics.service';
 import { ObservabilityIngestService } from './services/observability-ingest.service';
@@ -54,7 +53,6 @@ import { VictoriaLogsService } from './services/victorialogs.service';
   ],
   providers: [
     BackendLoggerService,
-    ClickHouseService,
     MetricsService,
     VictoriaLogsService,
     DauService,
@@ -67,7 +65,6 @@ import { VictoriaLogsService } from './services/victorialogs.service';
   ],
   exports: [
     BackendLoggerService,
-    ClickHouseService,
     MetricsService,
     VictoriaLogsService,
     DauService,

@@ -38,29 +38,23 @@ export class AdminObservabilityController {
   }
 
   @Get('history/api')
-  getApiHistory(@Query('env') env?: string, @Query('window') window?: string) {
-    return this.observability.getApiHistory(env, window);
+  getApiHistory() {
+    return this.observability.getApiHistory();
   }
 
   @Get('history/rum')
-  getRumHistory(@Query('env') env?: string, @Query('window') window?: string) {
-    return this.observability.getRumHistory(env, window);
+  getRumHistory() {
+    return this.observability.getRumHistory();
   }
 
   @Get('history/analytics')
-  getAnalyticsHistory(
-    @Query('env') env?: string,
-    @Query('window') window?: string,
-  ) {
-    return this.observability.getAnalyticsHistory(env, window);
+  getAnalyticsHistory() {
+    return this.observability.getAnalyticsHistory();
   }
 
   @Get('history/workers')
-  getWorkersHistory(
-    @Query('env') env?: string,
-    @Query('window') window?: string,
-  ) {
-    return this.observability.getWorkersHistory(env, window);
+  getWorkersHistory() {
+    return this.observability.getWorkersHistory();
   }
 
   @Get('history/logs')

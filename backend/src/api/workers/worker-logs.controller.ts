@@ -40,12 +40,11 @@ export class WorkerLogIngestController {
     if (!Array.isArray(body.entries)) {
       throw new BadRequestException('entries must be an array');
     }
-    const clickhouseResult = this.observability.recordStructuredLogs({
+    return this.observability.recordStructuredLogs({
       service: `${kind}-worker`,
       workerKind: kind,
       workerId,
       entries: body.entries as WorkerStructuredLogEntry[],
     });
-    return clickhouseResult;
   }
 }

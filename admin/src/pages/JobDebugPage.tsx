@@ -201,7 +201,7 @@ export default function JobDebugPage() {
     <div className="page-stack">
       <PageHeader
         title="任务调试"
-        description="按好友码和状态搜索任务，查看原始 job、ClickHouse timeline、外部 API 调用和结构化日志。"
+        description="按好友码和状态搜索任务，查看原始 job、VictoriaLogs 时间线、外部 API 调用和结构化日志。"
       />
 
       <Card className="admin-card filter-card">
@@ -380,7 +380,7 @@ export default function JobDebugPage() {
           ) : (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="暂无 ClickHouse debug 数据"
+              description="暂无日志与调试数据"
               style={{ marginTop: 16 }}
             />
           )}

@@ -8,7 +8,7 @@ type BackendLogLevel = 'log' | 'error' | 'warn' | 'debug' | 'verbose';
 
 @Injectable()
 export class BackendLoggerService extends ConsoleLogger {
-  private readonly clickhouseEnabled: boolean;
+  private readonly structuredLogEnabled: boolean;
   private readonly debugEnabled: boolean;
   private readonly instance: string;
 
@@ -17,8 +17,8 @@ export class BackendLoggerService extends ConsoleLogger {
     config: ConfigService,
   ) {
     super();
-    this.clickhouseEnabled =
-      config.get<string>('BACKEND_LOG_CLICKHOUSE_ENABLED') !== 'false';
+    this.structuredLogEnabled =
+      config.get<string>('BACKEND_LOG_ENABLED') !== 'false';
     this.debugEnabled =
       config.get<string>('BACKEND_LOG_DEBUG_ENABLED') === 'true';
     this.instance =
@@ -92,7 +92,7 @@ export class BackendLoggerService extends ConsoleLogger {
   }
 
   private shouldRecord(level: LogLevel | BackendLogLevel): boolean {
-    if (!this.clickhouseEnabled) {
+    if (!this.structuredLogEnabled) {
       return false;
     }
     return (

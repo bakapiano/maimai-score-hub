@@ -9,13 +9,12 @@ import { JobEntity } from '../../job/schemas/job.schema';
 import { ProberExportJobEntity } from '../../prober-export/schemas/prober-export-job.schema';
 import { RedisService } from '../../../common/redis/redis.service';
 import { SdgbJobEntity } from '../../sdgb-worker/schemas/sdgb-job.schema';
-import { ClickHouseService } from './clickhouse.service';
 import {
   parseObservabilityEnvironment,
   type ObservabilityEnvironment,
 } from './observability-env';
+import { VictoriaLogsService } from './victorialogs.service';
 
-type HistoryWindow = '24h' | '7d' | '30d';
 type WorkerKind = 'dxnet' | 'sdgb' | 'prober_export';
 type RealtimeWorkerWindow = '15m' | '1h' | '6h' | '24h';
 type AutoUpdateWindow = '6h' | '24h' | '7d';
@@ -87,40 +86,6 @@ type WorkerHistory = Pick<
   'successRateTrend' | 'durationTrend' | 'recentErrors'
 >;
 
-type ClickHouseWorkerTrendRow = {
-  jobKind: string;
-  bucket: string;
-  jobType: string;
-  completed: number | string;
-  failed: number | string;
-  total: number | string;
-  successRate: number | string;
-  avgMs: number | string;
-  p50Ms: number | string;
-  p95Ms: number | string;
-};
-
-type ClickHouseWorkerErrorRow = {
-  jobKind: string;
-  jobType: string;
-  message: string;
-  count: number | string;
-};
-
-type ClickHouseAutoUpdateRow = {
-  project: string;
-  pending: number | string;
-  p50Ms: number | string;
-  p95Ms: number | string;
-  completePerMinute: number | string;
-  drainEtaMinutes: number | string;
-  recentFailures: number | string;
-};
-
-type ClickHouseAutoUpdateTrendRow = ClickHouseAutoUpdateRow & {
-  bucket: string;
-};
-
 const AUTO_UPDATE_PROJECTS: Array<{
   key: AutoUpdateProject;
   label: string;
@@ -133,7 +98,7 @@ const AUTO_UPDATE_PROJECTS: Array<{
 @Injectable()
 export class ObservabilityQueryService {
   constructor(
-    private readonly clickhouse: ClickHouseService,
+    private readonly vlg: VictoriaLogsService,
     @InjectModel(JobEntity.name)
     private readonly jobModel: Model<JobEntity>,
     @InjectModel(SdgbJobEntity.name)
@@ -149,10 +114,10 @@ export class ObservabilityQueryService {
 
   async getStatus() {
     const [ping, status] = await Promise.all([
-      this.clickhouse.ping(),
-      Promise.resolve(this.clickhouse.getStatus()),
+      this.vlg.ping(),
+      Promise.resolve(this.vlg.getStatus()),
     ]);
-    return { clickhouse: { ...status, ping } };
+    return { victorialogs: { ...status, ping } };
   }
 
   async getRealtimeOverview(
@@ -162,11 +127,9 @@ export class ObservabilityQueryService {
     const environment = parseObservabilityEnvironment(environmentInput);
     const recentMinutes = clampRecentMinutes(recentMinutesInput);
     const now = new Date();
-    const todayStart = new Date(now);
-    todayStart.setHours(0, 0, 0, 0);
 
     const [
-      clickhouseStatus,
+      systemStatus,
       botTotal,
       botAvailable,
       botCabinetAvailable,
@@ -174,9 +137,6 @@ export class ObservabilityQueryService {
       sdgbQueue,
       oldestDxnetQueued,
       oldestSdgbQueued,
-      recentHttpErrors,
-      recentExternalErrors,
-      usageToday,
     ] = await Promise.all([
       this.getStatus(),
       this.botStatusModel.countDocuments({}),
@@ -197,16 +157,13 @@ export class ObservabilityQueryService {
         .sort({ createdAt: 1 })
         .select('createdAt')
         .lean<SdgbJobEntity>(),
-      this.queryRecentHttpErrors(environment, recentMinutes),
-      this.queryRecentExternalErrors(environment, recentMinutes),
-      this.queryUsageToday(environment),
     ]);
 
     return {
       environment,
       recentMinutes,
       generatedAt: now.toISOString(),
-      system: clickhouseStatus,
+      system: systemStatus,
       bots: {
         total: botTotal,
         available: botAvailable,
@@ -223,10 +180,10 @@ export class ObservabilityQueryService {
         },
       },
       recentErrors: {
-        http: recentHttpErrors,
-        externalApi: recentExternalErrors,
+        http: [],
+        externalApi: [],
       },
-      usageToday,
+      usageToday: [],
     };
   }
 
@@ -245,8 +202,7 @@ export class ObservabilityQueryService {
     const since = new Date(now.getTime() - realtimeWindowMs(window));
     const bucketMs = getTrendBucketMs(window);
 
-    const [clickhouseHistory, dxnet, sdgb, proberExport] = await Promise.all([
-      this.getClickHouseWorkerHistory(environment, since, bucketMs),
+    const [dxnet, sdgb, proberExport] = await Promise.all([
       this.buildDxnetWorkerGroup(now),
       this.buildSdgbWorkerGroup(now),
       this.buildProberExportWorkerGroup(now, since, bucketMs),
@@ -257,8 +213,8 @@ export class ObservabilityQueryService {
       generatedAt: now.toISOString(),
       window,
       groups: [
-        attachWorkerHistory(dxnet, clickhouseHistory.dxnet),
-        attachWorkerHistory(sdgb, clickhouseHistory.sdgb),
+        dxnet,
+        sdgb,
         attachWorkerHistory(proberExport, pickWorkerHistory(proberExport)),
       ],
     };
@@ -267,54 +223,10 @@ export class ObservabilityQueryService {
   async getAutoUpdateOverview(environmentInput: unknown, windowInput: unknown) {
     const environment = parseObservabilityEnvironment(environmentInput);
     const window = parseAutoUpdateWindow(windowInput);
-    const { minutes, bucketMinutes } = autoUpdateWindowConfig(window);
-    const rawRowsSql = autoUpdateRawRowsSql();
-    const [enabledUsers, currentRows, trendRows] = await Promise.all([
-      this.autoUpdateStateModel.countDocuments({ enabled: true }).exec(),
-      this.clickhouse.query<ClickHouseAutoUpdateRow>(
-        `
-        SELECT
-          project,
-          argMax(pending, (sourcePriority, ts)) AS pending,
-          argMax(p50Ms, (sourcePriority, ts)) AS p50Ms,
-          argMax(p95Ms, (sourcePriority, ts)) AS p95Ms,
-          argMax(completePerMinute, (sourcePriority, ts)) AS completePerMinute,
-          argMax(drainEtaMinutes, (sourcePriority, ts)) AS drainEtaMinutes,
-          argMax(recentFailures, (sourcePriority, ts)) AS recentFailures
-        FROM (${rawRowsSql})
-        GROUP BY project
-        ORDER BY project ASC
-        `,
-        { environment, sinceMinutes: 2 * 24 * 60 },
-      ),
-      this.clickhouse.query<ClickHouseAutoUpdateTrendRow>(
-        `
-        SELECT
-          formatDateTime(
-            toTimeZone(
-              toStartOfInterval(ts, INTERVAL ${bucketMinutes} MINUTE),
-              'UTC'
-            ),
-            '%Y-%m-%dT%H:%i:%S.000Z'
-          ) AS bucket,
-          project,
-          argMax(pending, (sourcePriority, ts)) AS pending,
-          argMax(p50Ms, (sourcePriority, ts)) AS p50Ms,
-          argMax(p95Ms, (sourcePriority, ts)) AS p95Ms,
-          argMax(completePerMinute, (sourcePriority, ts)) AS completePerMinute,
-          argMax(drainEtaMinutes, (sourcePriority, ts)) AS drainEtaMinutes,
-          argMax(recentFailures, (sourcePriority, ts)) AS recentFailures
-        FROM (${rawRowsSql})
-        GROUP BY bucket, project
-        ORDER BY bucket ASC, project ASC
-        `,
-        { environment, sinceMinutes: minutes },
-      ),
-    ]);
+    const enabledUsers = await this.autoUpdateStateModel
+      .countDocuments({ enabled: true })
+      .exec();
 
-    const currentByProject = new Map(
-      currentRows.map((row) => [row.project, normalizeAutoUpdateRow(row)]),
-    );
     return {
       environment,
       generatedAt: new Date().toISOString(),
@@ -323,208 +235,26 @@ export class ObservabilityQueryService {
       projects: AUTO_UPDATE_PROJECTS.map(({ key, label }) => ({
         project: key,
         label,
-        ...(currentByProject.get(key) ?? emptyAutoUpdateMetrics()),
+        ...emptyAutoUpdateMetrics(),
       })),
-      trend: trendRows
-        .filter((row) => isAutoUpdateProject(row.project))
-        .map((row) => ({
-          bucket: row.bucket,
-          project: row.project,
-          ...normalizeAutoUpdateRow(row),
-        })),
+      trend: [],
     };
   }
 
-  async getClickHouseWorkerHistory(
-    environment: ObservabilityEnvironment,
-    since: Date,
-    bucketMs: number,
-  ): Promise<Record<'dxnet' | 'sdgb', WorkerHistory>> {
-    const bucketMinutes = bucketMs === 60_000 ? 1 : 5;
-    const params = { environment, sinceMs: since.getTime() };
-    const [trendRows, errorRows] = await Promise.all([
-      this.clickhouse.query<ClickHouseWorkerTrendRow>(
-        `
-        SELECT
-          jobKind,
-          formatDateTime(
-            toTimeZone(
-              toStartOfInterval(ts, INTERVAL ${bucketMinutes} MINUTE),
-              'UTC'
-            ),
-            '%Y-%m-%dT%H:%i:%S.000Z'
-          ) AS bucket,
-          jobType,
-          countIf(eventName = 'completed') AS completed,
-          countIf(eventName = 'failed') AS failed,
-          completed + failed AS total,
-          round(if(total = 0, 0, completed / total * 100), 2) AS successRate,
-          round(avg(durationMs)) AS avgMs,
-          round(quantile(0.50)(durationMs)) AS p50Ms,
-          round(quantile(0.95)(durationMs)) AS p95Ms
-        FROM job_timeline_events
-        WHERE environment = {environment:String}
-          AND ts >= fromUnixTimestamp64Milli({sinceMs:Int64}, 'Asia/Shanghai')
-          AND jobKind IN ('dxnet', 'sdgb')
-          AND eventName IN ('completed', 'failed')
-        GROUP BY jobKind, bucket, jobType
-        ORDER BY bucket ASC, jobType ASC
-        `,
-        params,
-      ),
-      this.clickhouse.query<ClickHouseWorkerErrorRow>(
-        `
-        SELECT
-          jobKind,
-          jobType,
-          if(empty(message), 'unknown', message) AS message,
-          count() AS count
-        FROM job_timeline_events
-        WHERE environment = {environment:String}
-          AND ts >= fromUnixTimestamp64Milli({sinceMs:Int64}, 'Asia/Shanghai')
-          AND jobKind IN ('dxnet', 'sdgb')
-          AND eventName = 'failed'
-        GROUP BY jobKind, jobType, message
-        ORDER BY jobKind ASC, count DESC
-        LIMIT 20 BY jobKind
-        `,
-        params,
-      ),
-    ]);
-
-    const histories = {
-      dxnet: emptyWorkerHistory(),
-      sdgb: emptyWorkerHistory(),
-    };
-    for (const row of trendRows) {
-      if (row.jobKind !== 'dxnet' && row.jobKind !== 'sdgb') {
-        continue;
-      }
-      const history = histories[row.jobKind];
-      history.successRateTrend.push({
-        bucket: row.bucket,
-        jobType: row.jobType,
-        completed: numericValue(row.completed),
-        failed: numericValue(row.failed),
-        total: numericValue(row.total),
-        successRate: numericValue(row.successRate),
-      });
-      history.durationTrend.push({
-        bucket: row.bucket,
-        jobType: row.jobType,
-        avgMs: numericValue(row.avgMs),
-        p50Ms: numericValue(row.p50Ms),
-        p95Ms: numericValue(row.p95Ms),
-      });
-    }
-    for (const row of errorRows) {
-      if (row.jobKind !== 'dxnet' && row.jobKind !== 'sdgb') {
-        continue;
-      }
-      const message = row.message || 'unknown';
-      histories[row.jobKind].recentErrors.push({
-        jobType: row.jobType,
-        errorClass: classifyError(message),
-        message,
-        count: numericValue(row.count),
-      });
-    }
-    return histories;
+  getApiHistory() {
+    return [];
   }
 
-  async getApiHistory(environmentInput: unknown, windowInput: unknown) {
-    const environment = parseObservabilityEnvironment(environmentInput);
-    const interval = windowToInterval(windowInput);
-    return this.clickhouse.query(
-      `
-      SELECT
-        routeTemplate,
-        method,
-        count() AS requests,
-        quantile(0.50)(durationMs) AS p50,
-        quantile(0.95)(durationMs) AS p95,
-        quantile(0.99)(durationMs) AS p99,
-        countIf(statusCode >= 400) AS errors,
-        countIf(statusCode >= 500) AS serverErrors,
-        round(errors / requests * 100, 2) AS errorRate
-      FROM http_requests
-      WHERE environment = {environment:String}
-        AND ts >= now() - INTERVAL ${interval}
-      GROUP BY routeTemplate, method
-      ORDER BY requests DESC
-      LIMIT 200
-      `,
-      { environment },
-    );
+  getRumHistory() {
+    return [];
   }
 
-  async getRumHistory(environmentInput: unknown, windowInput: unknown) {
-    const environment = parseObservabilityEnvironment(environmentInput);
-    const interval = windowToInterval(windowInput);
-    return this.clickhouse.query(
-      `
-      SELECT
-        routeTemplate,
-        count() AS samples,
-        quantile(0.75)(lcpMs) AS lcpP75,
-        quantile(0.95)(lcpMs) AS lcpP95,
-        quantile(0.75)(inpMs) AS inpP75,
-        quantile(0.95)(loadMs) AS loadP95,
-        countIf(jsError = 1) AS jsErrors
-      FROM frontend_rum
-      WHERE environment = {environment:String}
-        AND ts >= now() - INTERVAL ${interval}
-      GROUP BY routeTemplate
-      ORDER BY samples DESC
-      LIMIT 200
-      `,
-      { environment },
-    );
+  getAnalyticsHistory() {
+    return [];
   }
 
-  async getAnalyticsHistory(environmentInput: unknown, windowInput: unknown) {
-    const environment = parseObservabilityEnvironment(environmentInput);
-    const interval = windowToInterval(windowInput);
-    return this.clickhouse.query(
-      `
-      SELECT
-        toDate(ts) AS day,
-        eventName,
-        count() AS events,
-        uniqExactIf(friendCode, friendCode != '') AS users
-      FROM analytics_events
-      WHERE environment = {environment:String}
-        AND ts >= now() - INTERVAL ${interval}
-      GROUP BY day, eventName
-      ORDER BY day DESC, events DESC
-      LIMIT 500
-      `,
-      { environment },
-    );
-  }
-
-  async getWorkersHistory(environmentInput: unknown, windowInput: unknown) {
-    const environment = parseObservabilityEnvironment(environmentInput);
-    const interval = windowToInterval(windowInput);
-    return this.clickhouse.query(
-      `
-      SELECT
-        target,
-        apiGroup,
-        statusClass,
-        errorClass,
-        count() AS calls,
-        quantile(0.95)(durationMs) AS p95,
-        sum(bodySize) AS bodyBytes
-      FROM external_api_calls
-      WHERE environment = {environment:String}
-        AND ts >= now() - INTERVAL ${interval}
-      GROUP BY target, apiGroup, statusClass, errorClass
-      ORDER BY calls DESC
-      LIMIT 500
-      `,
-      { environment },
-    );
+  getWorkersHistory() {
+    return [];
   }
 
   async getStructuredLogs(input: {
@@ -538,129 +268,76 @@ export class ObservabilityQueryService {
     sinceMinutes?: unknown;
     limit?: unknown;
   }) {
-    const environment = parseObservabilityEnvironment(input.environment);
+    parseObservabilityEnvironment(input.environment);
     const limit = Math.min(2000, Math.max(1, Number(input.limit) || 500));
     const sinceMinutes = clampSinceMinutes(input.sinceMinutes);
-    const conditions = ['environment = {environment:String}'];
-    const params: Record<string, string | number | boolean> = {
-      environment,
-      limit,
-      sinceMinutes,
-    };
-    if (input.service) {
-      conditions.push('service = {service:String}');
-      params.service = input.service;
+    const filters = [
+      `_time:${sinceMinutes}m`,
+      'stream:="structured_logs"',
+      ...buildExactFilters({
+        service: input.service,
+        workerKind: input.workerKind,
+        workerId: input.workerId,
+        level: input.level,
+        jobId: input.jobId,
+      }),
+    ];
+    if (input.q?.trim()) {
+      filters.push(`_msg:${quoteLogsQl(input.q.trim())}`);
     }
-    if (input.workerKind) {
-      conditions.push('workerKind = {workerKind:String}');
-      params.workerKind = input.workerKind;
-    }
-    if (input.workerId) {
-      conditions.push('workerId = {workerId:String}');
-      params.workerId = input.workerId;
-    }
-    if (input.level) {
-      conditions.push('level = {level:String}');
-      params.level = input.level;
-    }
-    if (input.jobId) {
-      conditions.push('jobId = {jobId:String}');
-      params.jobId = input.jobId;
-    }
-    if (input.q) {
-      conditions.push('positionCaseInsensitive(message, {q:String}) > 0');
-      params.q = input.q;
-    }
-    return this.clickhouse.query(
-      `
-      SELECT
-        ts,
-        service,
-        instance,
-        level,
-        message,
-        traceId,
-        requestId,
-        jobId,
-        workerKind,
-        workerId,
-        botFriendCode,
-        eventName,
-        errorClass,
-        attrs
-      FROM structured_logs
-      WHERE ${conditions.join(' AND ')}
-        AND ts >= now() - toIntervalMinute({sinceMinutes:UInt32})
-      ORDER BY ts DESC
-      LIMIT {limit:UInt32}
-      `,
-      params,
-    );
+    const query = `${filters.join(' ')} | sort by (_time) desc`;
+    const rows = await this.vlg.queryLogs(query, limit);
+    return rows.map((row) => mapStructuredLogRow(row));
   }
 
   async getStructuredLogWorkers(input: {
     environment?: unknown;
     sinceMinutes?: unknown;
   }) {
-    const environment = parseObservabilityEnvironment(input.environment);
+    parseObservabilityEnvironment(input.environment);
     const sinceMinutes = clampSinceMinutes(input.sinceMinutes);
-    return this.clickhouse.query(
-      `
-      SELECT
-        workerId,
-        workerKind,
-        max(ts) AS lastSeenAt
-      FROM structured_logs
-      WHERE environment = {environment:String}
-        AND ts >= now() - toIntervalMinute({sinceMinutes:UInt32})
-        AND workerId != ''
-      GROUP BY workerId, workerKind
-      ORDER BY lastSeenAt DESC
-      LIMIT 1000
-      `,
-      { environment, sinceMinutes },
-    );
+    const query = [
+      `_time:${sinceMinutes}m`,
+      'stream:="structured_logs"',
+      'workerId:*',
+      '| stats by (workerId, workerKind) max(_time) as lastSeenAt',
+      '| sort by (lastSeenAt) desc',
+    ].join(' ');
+    const rows = await this.vlg.queryLogs(query, 1000);
+    return rows
+      .map((row) => ({
+        workerId: getStringField(row, 'workerId'),
+        workerKind: getStringField(row, 'workerKind'),
+        lastSeenAt: getStringField(row, 'lastSeenAt'),
+      }))
+      .filter((row) => row.workerId.length > 0);
   }
 
   async getJobDebug(jobId: string, environmentInput: unknown) {
     const environment = parseObservabilityEnvironment(environmentInput);
-    const [job, sdgbJob, timeline, externalApiCalls, logs] = await Promise.all([
-      this.jobModel.findOne({ id: jobId }).lean<JobEntity>(),
-      this.sdgbJobModel.findOne({ id: jobId }).lean<SdgbJobEntity>(),
-      this.clickhouse.query(
-        `
-        SELECT *
-        FROM job_timeline_events
-        WHERE environment = {environment:String}
-          AND jobId = {jobId:String}
-        ORDER BY ts ASC
-        LIMIT 1000
-        `,
-        { environment, jobId },
-      ),
-      this.clickhouse.query(
-        `
-        SELECT *
-        FROM external_api_calls
-        WHERE environment = {environment:String}
-          AND jobId = {jobId:String}
-        ORDER BY ts ASC
-        LIMIT 2000
-        `,
-        { environment, jobId },
-      ),
-      this.clickhouse.query(
-        `
-        SELECT *
-        FROM structured_logs
-        WHERE environment = {environment:String}
-          AND jobId = {jobId:String}
-        ORDER BY ts ASC
-        LIMIT 2000
-        `,
-        { environment, jobId },
-      ),
-    ]);
+    const escapedJobId = quoteLogsQl(jobId);
+    const [job, sdgbJob, rawTimeline, rawExternal, rawLogs] = await Promise.all(
+      [
+        this.jobModel.findOne({ id: jobId }).lean<JobEntity>(),
+        this.sdgbJobModel.findOne({ id: jobId }).lean<SdgbJobEntity>(),
+        this.vlg.queryLogs(
+          `stream:="job_timeline" jobId:=${escapedJobId} | sort by (_time) asc`,
+          1000,
+        ),
+        this.vlg.queryLogs(
+          `stream:="external_api_calls" jobId:=${escapedJobId} | sort by (_time) asc`,
+          2000,
+        ),
+        this.vlg.queryLogs(
+          `stream:="structured_logs" jobId:=${escapedJobId} | sort by (_time) asc`,
+          2000,
+        ),
+      ],
+    );
+
+    const timeline = rawTimeline.map((row) => mapTimelineRow(row));
+    const externalApiCalls = rawExternal.map((row) => mapExternalCallRow(row));
+    const logs = rawLogs.map((row) => mapStructuredLogRow(row));
 
     return {
       environment,
@@ -670,7 +347,7 @@ export class ObservabilityQueryService {
       externalApiCalls,
       logs,
       artifacts: externalApiCalls
-        .map((row: Record<string, unknown>) => row.artifactKey)
+        .map((row) => row.artifactKey)
         .filter((key): key is string => typeof key === 'string' && key !== ''),
     };
   }
@@ -695,59 +372,6 @@ export class ObservabilityQueryService {
       ),
     );
     return Object.fromEntries(pairs);
-  }
-
-  private queryRecentHttpErrors(
-    environment: ObservabilityEnvironment,
-    recentMinutes: number,
-  ) {
-    return this.clickhouse.query(
-      `
-      SELECT routeTemplate, statusCode, count() AS count
-      FROM http_requests
-      WHERE environment = {environment:String}
-        AND ts >= now() - toIntervalMinute({recentMinutes:UInt32})
-        AND statusCode >= 500
-      GROUP BY routeTemplate, statusCode
-      ORDER BY count DESC
-      LIMIT 20
-      `,
-      { environment, recentMinutes },
-    );
-  }
-
-  private queryRecentExternalErrors(
-    environment: ObservabilityEnvironment,
-    recentMinutes: number,
-  ) {
-    return this.clickhouse.query(
-      `
-      SELECT target, apiGroup, statusCode, errorClass, count() AS count
-      FROM external_api_calls
-      WHERE environment = {environment:String}
-        AND ts >= now() - toIntervalMinute({recentMinutes:UInt32})
-        AND (statusCode >= 400 OR errorClass != '')
-      GROUP BY target, apiGroup, statusCode, errorClass
-      ORDER BY count DESC
-      LIMIT 20
-      `,
-      { environment, recentMinutes },
-    );
-  }
-
-  private queryUsageToday(environment: ObservabilityEnvironment) {
-    return this.clickhouse.query(
-      `
-      SELECT target, apiGroup, count() AS calls, quantile(0.95)(durationMs) AS p95
-      FROM external_api_calls
-      WHERE environment = {environment:String}
-        AND ts >= toStartOfDay(now())
-      GROUP BY target, apiGroup
-      ORDER BY calls DESC
-      LIMIT 100
-      `,
-      { environment },
-    );
   }
 
   private async buildDxnetWorkerGroup(now: Date): Promise<WorkerGroup> {
@@ -840,8 +464,6 @@ export class ObservabilityQueryService {
     since: Date,
     bucketMs: number,
   ): Promise<WorkerGroup> {
-    // Compatibility bridge while prober_export timeline events accumulate a
-    // complete 24-hour window in ClickHouse.
     const [queueByJobType, activeJobs, terminalJobs] = await Promise.all([
       this.getQueueByJobType({
         model: this.proberExportJobModel,
@@ -1034,6 +656,80 @@ export class ObservabilityQueryService {
   }
 }
 
+function buildExactFilters(
+  fields: Record<string, string | undefined>,
+): string[] {
+  const result: string[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    const trimmed = value?.trim();
+    if (trimmed) {
+      result.push(`${key}:=${quoteLogsQl(trimmed)}`);
+    }
+  }
+  return result;
+}
+
+function quoteLogsQl(value: string): string {
+  const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function mapStructuredLogRow(row: Record<string, unknown>) {
+  const workerId = getStringField(row, 'workerId');
+  return {
+    ts: getStringField(row, '_time'),
+    service: getStringField(row, 'service'),
+    instance: getStringField(row, 'instance') || workerId,
+    level: getStringField(row, 'level') || 'info',
+    message: getStringField(row, '_msg'),
+    traceId: getStringField(row, 'traceId'),
+    requestId: getStringField(row, 'requestId'),
+    jobId: getStringField(row, 'jobId'),
+    workerKind: getStringField(row, 'workerKind'),
+    workerId,
+    botFriendCode: getStringField(row, 'botFriendCode'),
+    eventName: getStringField(row, 'event'),
+    errorClass: getStringField(row, 'errorName'),
+    attrs: {},
+  };
+}
+
+function mapTimelineRow(row: Record<string, unknown>) {
+  return {
+    ts: getStringField(row, '_time'),
+    jobId: getStringField(row, 'jobId'),
+    jobKind: getStringField(row, 'workerKind'),
+    jobType: getStringField(row, 'event'),
+    fromStatus: getStringField(row, 'fromStatus'),
+    toStatus: getStringField(row, 'toStatus'),
+    fromStage: getStringField(row, 'fromStage'),
+    toStage: getStringField(row, 'toStage'),
+    workerId: getStringField(row, 'workerId'),
+    botFriendCode: getStringField(row, 'botFriendCode'),
+    durationMs: numericValue(row.durationMs),
+    errorClass: getStringField(row, 'errorName'),
+    message: getStringField(row, '_msg'),
+  };
+}
+
+function mapExternalCallRow(row: Record<string, unknown>) {
+  return {
+    ts: getStringField(row, '_time'),
+    traceId: getStringField(row, 'traceId'),
+    jobId: getStringField(row, 'jobId'),
+    workerKind:
+      getStringField(row, 'workerKind') || getStringField(row, 'service'),
+    workerId: getStringField(row, 'workerId'),
+    botFriendCode: getStringField(row, 'botFriendCode'),
+    urlGroup: getStringField(row, 'event'),
+    statusCode: numericValue(row.errorCode),
+    durationMs: numericValue(row.durationMs),
+    errorClass: getStringField(row, 'errorName'),
+    artifactKey: getStringField(row, 'artifactKey'),
+    message: getStringField(row, '_msg'),
+  };
+}
+
 function emptyWorkerHistory(): WorkerHistory {
   return {
     successRateTrend: [],
@@ -1080,7 +776,7 @@ function attachWorkerHistory(
   };
 }
 
-function numericValue(value: number | string): number {
+function numericValue(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -1088,18 +784,6 @@ function numericValue(value: number | string): number {
 function getStringField(row: Record<string, unknown>, key: string): string {
   const value = row[key];
   return typeof value === 'string' ? value : '';
-}
-
-function windowToInterval(input: unknown): string {
-  const value: HistoryWindow =
-    input === '7d' || input === '30d' ? input : '24h';
-  if (value === '30d') {
-    return '30 DAY';
-  }
-  if (value === '7d') {
-    return '7 DAY';
-  }
-  return '1 DAY';
 }
 
 function parseRealtimeWorkerWindow(input: unknown): RealtimeWorkerWindow {
@@ -1133,10 +817,6 @@ function getTrendBucketMs(window: RealtimeWorkerWindow): number {
     return 60 * 1000;
   }
   return 5 * 60 * 1000;
-}
-
-function isFailureStatus(status: string): boolean {
-  return status === 'failed';
 }
 
 function buildSuccessRateTrend(
@@ -1237,7 +917,7 @@ function buildRecentErrors(jobs: TerminalJob[]) {
     { jobType: string; errorClass: string; message: string; count: number }
   >();
   for (const job of jobs) {
-    if (!isFailureStatus(job.status) && job.status !== 'partial_failed') {
+    if (job.status !== 'failed' && job.status !== 'partial_failed') {
       continue;
     }
     const message = job.error || 'unknown';
@@ -1319,82 +999,6 @@ function parseAutoUpdateWindow(input: unknown): AutoUpdateWindow {
   return '6h';
 }
 
-function autoUpdateWindowConfig(window: AutoUpdateWindow) {
-  if (window === '7d') {
-    return { minutes: 7 * 24 * 60, bucketMinutes: 60 };
-  }
-  if (window === '24h') {
-    return { minutes: 24 * 60, bucketMinutes: 15 };
-  }
-  return { minutes: 6 * 60, bucketMinutes: 5 };
-}
-
-function autoUpdateRawRowsSql(): string {
-  return `
-    SELECT
-      ts,
-      if(eventName = 'auto_update_pressure_snapshot', 1, 0) AS sourcePriority,
-      if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        'fcfs',
-        attrs['project']
-      ) AS project,
-      toUInt64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        attrs['dueUsers'],
-        attrs['pending']
-      )) AS pending,
-      toUInt64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        attrs['p50DueAgeMs'],
-        attrs['queueP50Ms']
-      )) AS p50Ms,
-      toUInt64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        attrs['p95DueAgeMs'],
-        attrs['queueP95Ms']
-      )) AS p95Ms,
-      toFloat64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        '0',
-        attrs['completePerMinute']
-      )) AS completePerMinute,
-      toFloat64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        '-1',
-        attrs['drainEtaMinutes']
-      )) AS drainEtaMinutes,
-      toUInt64OrZero(if(
-        eventName = 'auto_update_fcfs_backlog_snapshot',
-        '0',
-        attrs['recentFailures']
-      )) AS recentFailures
-    FROM structured_logs
-    WHERE environment = {environment:String}
-      AND ts >= now() - toIntervalMinute({sinceMinutes:UInt32})
-      AND eventName IN (
-        'auto_update_pressure_snapshot',
-        'auto_update_fcfs_backlog_snapshot'
-      )
-      AND (
-        eventName = 'auto_update_fcfs_backlog_snapshot'
-        OR attrs['project'] IN ('fcfs', 'settled', 'daily')
-      )
-  `;
-}
-
-function normalizeAutoUpdateRow(row: ClickHouseAutoUpdateRow) {
-  const rawEta = numericValue(row.drainEtaMinutes);
-  return {
-    pending: numericValue(row.pending),
-    p50Ms: numericValue(row.p50Ms),
-    p95Ms: numericValue(row.p95Ms),
-    completePerMinute: numericValue(row.completePerMinute),
-    drainEtaMinutes: rawEta < 0 ? null : rawEta,
-    recentFailures: numericValue(row.recentFailures),
-  };
-}
-
 function emptyAutoUpdateMetrics() {
   return {
     pending: 0,
@@ -1404,8 +1008,4 @@ function emptyAutoUpdateMetrics() {
     drainEtaMinutes: 0,
     recentFailures: 0,
   };
-}
-
-function isAutoUpdateProject(value: string): value is AutoUpdateProject {
-  return value === 'fcfs' || value === 'settled' || value === 'daily';
 }

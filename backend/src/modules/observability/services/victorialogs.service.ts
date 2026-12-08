@@ -22,7 +22,11 @@ export interface VictoriaLogRecord {
   level: 'debug' | 'info' | 'warn' | 'error';
   event?: string;
   traceId?: string;
+  requestId?: string;
   jobId?: string;
+  workerKind?: string;
+  workerId?: string;
+  instance?: string;
   friendCode?: string;
   botFriendCode?: string;
   route?: string;
@@ -31,6 +35,11 @@ export interface VictoriaLogRecord {
   errorMessage?: string;
   errorStack?: string;
   appVersion?: string;
+  artifactKey?: string;
+  fromStatus?: string;
+  toStatus?: string;
+  fromStage?: string;
+  toStage?: string;
   durationMs?: number;
   [extra: string]: unknown;
 }
@@ -54,6 +63,7 @@ const REQUEST_TIMEOUT_MS = 5_000;
 export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(VictoriaLogsService.name);
   private readonly enabled: boolean;
+  private readonly baseUrl: string | null;
   private readonly endpoint: string | null;
   private readonly token: string | null;
   private readonly flushIntervalMs: number;
@@ -74,6 +84,7 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
       vlgFlag === undefined || vlgFlag === null || vlgFlag === ''
         ? true
         : !['0', 'false', 'no', 'off'].includes(vlgFlag.trim().toLowerCase());
+    this.baseUrl = rawUrl ? extractBaseUrl(rawUrl) : null;
     this.endpoint = rawUrl ? buildJsonLineEndpoint(rawUrl) : null;
     this.token = config.get<string>('VLG_LOGS_TOKEN')?.trim() || null;
     this.enabled = flagEnabled && Boolean(this.endpoint);
@@ -134,7 +145,11 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
     };
     copyOptionalString(payload, 'event', record.event, 128);
     copyOptionalString(payload, 'traceId', record.traceId, 128);
+    copyOptionalString(payload, 'requestId', record.requestId, 128);
     copyOptionalString(payload, 'jobId', record.jobId, 128);
+    copyOptionalString(payload, 'workerKind', record.workerKind, 64);
+    copyOptionalString(payload, 'workerId', record.workerId, 256);
+    copyOptionalString(payload, 'instance', record.instance, 256);
     copyOptionalString(payload, 'friendCode', record.friendCode, 64);
     copyOptionalString(payload, 'botFriendCode', record.botFriendCode, 64);
     copyOptionalString(payload, 'route', record.route, 256);
@@ -143,6 +158,11 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
     copyOptionalString(payload, 'errorMessage', record.errorMessage, 512);
     copyOptionalString(payload, 'errorStack', record.errorStack, 2000);
     copyOptionalString(payload, 'appVersion', record.appVersion, 64);
+    copyOptionalString(payload, 'artifactKey', record.artifactKey, 512);
+    copyOptionalString(payload, 'fromStatus', record.fromStatus, 64);
+    copyOptionalString(payload, 'toStatus', record.toStatus, 64);
+    copyOptionalString(payload, 'fromStage', record.fromStage, 64);
+    copyOptionalString(payload, 'toStage', record.toStage, 64);
     if (
       typeof record.durationMs === 'number' &&
       Number.isFinite(record.durationMs)
@@ -187,6 +207,71 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  async ping(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.enabled || !this.baseUrl) {
+      return { ok: false, error: 'VictoriaLogs is disabled' };
+    }
+    try {
+      const headers: Record<string, string> = {};
+      if (this.token) {
+        headers.authorization = `Bearer ${this.token}`;
+      }
+      const response = await fetch(`${this.baseUrl}/health`, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        return { ok: false, error: `HTTP ${response.status}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async queryLogs(
+    logsql: string,
+    limit = 500,
+  ): Promise<Array<Record<string, unknown>>> {
+    if (!this.enabled || !this.baseUrl || !logsql.trim()) {
+      return [];
+    }
+    const headers: Record<string, string> = {
+      'content-type': 'application/x-www-form-urlencoded',
+    };
+    if (this.token) {
+      headers.authorization = `Bearer ${this.token}`;
+    }
+    const clampedLimit = Math.min(2000, Math.max(1, Math.floor(limit) || 500));
+    const body = new URLSearchParams({
+      query: logsql,
+      limit: String(clampedLimit),
+    });
+    try {
+      const response = await fetch(`${this.baseUrl}/select/logsql/query`, {
+        method: 'POST',
+        headers,
+        body,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        this.logger.warn(`VictoriaLogs query failed: HTTP ${response.status}`);
+        return [];
+      }
+      const text = await response.text();
+      return parseNdjsonLines(text);
+    } catch (err) {
+      this.logger.warn(
+        `VictoriaLogs query error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return [];
+    }
+  }
+
   private async sendBatch(lines: string[]): Promise<void> {
     if (!this.endpoint || lines.length === 0) {
       return;
@@ -216,6 +301,33 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
       this.lastError = err instanceof Error ? err.message : String(err);
     }
   }
+}
+
+function extractBaseUrl(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function parseNdjsonLines(text: string): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        rows.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // Ignore malformed NDJSON line
+    }
+  }
+  return rows;
 }
 
 function buildJsonLineEndpoint(rawUrl: string): string {
