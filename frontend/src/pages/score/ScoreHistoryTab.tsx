@@ -21,6 +21,7 @@ import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
 import type { MusicRow } from "../../types/music";
 import { downloadBlob } from "../../utils/downloadBlob";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   getDxStarForScore,
   getMaxDxScoreFromNotes,
@@ -328,6 +329,10 @@ export function ScoreHistoryTab() {
   const dayRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    recordAnalyticsEvent("score_history_view");
+  }, []);
+
+  useEffect(() => {
     saveScoreHistorySettings(settings);
   }, [settings]);
 
@@ -517,7 +522,15 @@ export function ScoreHistoryTab() {
         timeZone,
         keyChangesOnly: settings.keyChangesOnly,
       });
+      recordAnalyticsEvent("history_export", {
+        outcome: "success",
+        keyChangesOnly: settings.keyChangesOnly,
+      });
     } catch (cause) {
+      recordAnalyticsEvent("history_export", {
+        outcome: "failed",
+        keyChangesOnly: settings.keyChangesOnly,
+      });
       setError(cause instanceof Error ? cause.message : "导出失败");
     } finally {
       setExporting(false);

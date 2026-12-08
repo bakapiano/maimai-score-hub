@@ -8,6 +8,7 @@ import { SdgbNatsClientService } from './services/sdgb-nats-client.service';
 import { SdgbNatsMusicScoreRunnerService } from './services/sdgb-nats-music-score-runner.service';
 import { SdgbNatsRpcService } from './services/sdgb-nats-rpc.service';
 import { SdgbProbeQueueService } from './services/sdgb-probe-queue.service';
+import { SdgbWorkerHealthMonitorService } from './services/sdgb-worker-health-monitor.service';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { SdgbProbeQueueService } from './services/sdgb-probe-queue.service';
   providers: [
     SdgbNatsClientService,
     SdgbNatsRpcService,
+    SdgbWorkerHealthMonitorService,
     SdgbNatsMusicScoreRunnerService,
     SdgbProbeQueueService,
     SdgbJobService,
@@ -26,6 +28,7 @@ import { SdgbProbeQueueService } from './services/sdgb-probe-queue.service';
   exports: [
     SdgbNatsClientService,
     SdgbNatsRpcService,
+    SdgbWorkerHealthMonitorService,
     SdgbNatsMusicScoreRunnerService,
     SdgbProbeQueueService,
     SdgbJobService,

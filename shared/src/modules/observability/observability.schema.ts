@@ -15,6 +15,8 @@ export const ObservabilityIngestResponseSchema = z.object({
   accepted: z.number().int().nonnegative(),
 });
 
+export const DisplayModeSchema = z.enum(["pwa", "browser", "unknown"]);
+
 export const RumEventSchema = z.object({
   ts: z.string().optional(),
   sessionId: z.string().optional(),
@@ -33,8 +35,13 @@ export const RumEventSchema = z.object({
   loadMs: z.number().nonnegative().optional(),
   apiWaitMs: z.number().nonnegative().optional(),
   jsError: z.boolean().optional(),
+  networkError: z.boolean().optional(),
   errorName: z.string().optional(),
+  errorMessage: z.string().max(1000).optional(),
+  errorStack: z.string().max(4000).optional(),
   errorMessageHash: z.string().optional(),
+  appVersion: z.string().max(128).optional(),
+  displayMode: DisplayModeSchema.optional(),
   traceId: z.string().optional(),
   attrs: ObservabilityAttrsSchema.optional(),
 });
@@ -51,6 +58,7 @@ export const AnalyticsEventSchema = z.object({
   routeTemplate: z.string().optional(),
   source: z.string().optional(),
   appVersion: z.string().optional(),
+  displayMode: DisplayModeSchema.optional(),
   properties: ObservabilityAttrsSchema.optional(),
 });
 
@@ -101,6 +109,7 @@ export const ExternalApiCallBatchBodySchema = z.object({
   calls: z.array(ExternalApiCallEntrySchema).max(1000),
 });
 
+export type DisplayMode = z.infer<typeof DisplayModeSchema>;
 export type RumEvent = z.infer<typeof RumEventSchema>;
 export type RumBatchBody = z.infer<typeof RumBatchBodySchema>;
 export type AnalyticsEvent = z.infer<typeof AnalyticsEventSchema>;

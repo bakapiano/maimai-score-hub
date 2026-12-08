@@ -1,0 +1,176 @@
+{
+  "uid": "msh-infra-fleet",
+  "title": "03 - 系统健康与排障 (Infra & Worker Fleet)",
+  "tags": ["msh", "infra", "sdgb", "dxnet", "server5"],
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "15s",
+  "editable": true,
+  "time": { "from": "now-6h", "to": "now" },
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "SDGB Go Worker + NATS Core RPC 集群",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "SDGB Worker 在线 & 熔断状态",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 1, "w": 6, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "mappings": [{ "type": "value", "options": { "0": { "text": "DOWN / CLOSED", "color": "yellow" }, "1": { "text": "UP / OPEN", "color": "green" } } }] } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "orientation": "horizontal", "textMode": "value_and_name" },
+      "targets": [
+        { "refId": "A", "expr": "max by (worker, worker_class) (msh_sdgb_worker_up)", "legendFormat": "UP {{worker}} ({{worker_class}})" },
+        { "refId": "B", "expr": "max by (worker, worker_class) (msh_sdgb_worker_circuit_open)", "legendFormat": "BREAKER {{worker}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "SDGB RPC QPS (按 method / worker_class / status)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 6, "y": 1, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (method, worker_class, status) (rate(msh_sdgb_rpc_total[5m]))", "legendFormat": "{{method}} ({{worker_class}}) {{status}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "SDGB Probe 边缘 Hash 命中率 (unchanged %) & P95 延迟",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 14, "y": 1, "w": 10, "h": 7 },
+      "fieldConfig": {
+        "defaults": { "unit": "s", "custom": { "lineWidth": 2 } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Unchanged %" }, "properties": [{ "id": "unit", "value": "percent" }, { "id": "custom.axisPlacement", "value": "right" }, { "id": "min", "value": 0 }, { "id": "max", "value": 100 }] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "100 * sum(rate(msh_sdgb_rpc_total{lane=\"probe\",status=\"ok\",unchanged=\"true\"}[5m])) / clamp_min(sum(rate(msh_sdgb_rpc_total{lane=\"probe\",status=\"ok\"}[5m])), 0.001)", "legendFormat": "Unchanged %" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, method) (rate(msh_sdgb_rpc_duration_seconds_bucket[5m])))", "legendFormat": "P95 {{method}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "DXNet Bot 池与外部接口健康",
+      "gridPos": { "x": 0, "y": 8, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "DXNet Bot 可用性时间线 (1=可用, 0=不可用)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 9, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "max": 1, "custom": { "drawStyle": "line", "lineInterpolation": "stepAfter", "fillOpacity": 20 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "mean"] } },
+      "targets": [
+        { "refId": "A", "expr": "max by (bot, worker) (msh_dxnet_bot_available)", "legendFormat": "{{bot}} ({{worker}})" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "DXNet Bot 好友数 & Cookie 失效事件",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 8, "y": 9, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "max by (bot) (msh_dxnet_bot_friends)", "legendFormat": "friends {{bot}}" },
+        { "refId": "B", "expr": "sum by (bot, reason) (increase(msh_dxnet_bot_cookie_expired_total[1h]))", "legendFormat": "cookie_expired {{bot}} ({{reason}})" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "外部接口 (DXNet / Wahlap / Prober) 567 & 错误率 / 延迟",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 16, "y": 9, "w": 8, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (target, status_code) (rate(msh_external_api_requests_total{status_code!=\"200\"}[5m]))", "legendFormat": "{{target}} HTTP {{status_code}}" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, target) (rate(msh_external_api_duration_ms_bucket[5m]))) / 1000", "legendFormat": "{{target}} P95 (s)" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "Server 5 宿主机资源 (node_exporter) & Backend Node.js 运行时",
+      "gridPos": { "x": 0, "y": 16, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Server 5 CPU 使用率 (%)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 17, "w": 6, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "fillOpacity": 15 } } },
+      "targets": [
+        { "refId": "A", "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{host=\"server-5\",mode=\"idle\"}[5m])))", "legendFormat": "CPU Total %" },
+        { "refId": "B", "expr": "100 * avg(rate(node_cpu_seconds_total{host=\"server-5\",mode=\"iowait\"}[5m]))", "legendFormat": "IO Wait %" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Server 5 内存 & Swap",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 6, "y": 17, "w": 6, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "bytes", "custom": { "fillOpacity": 12 } } },
+      "targets": [
+        { "refId": "A", "expr": "node_memory_MemAvailable_bytes{host=\"server-5\"}", "legendFormat": "MemAvailable" },
+        { "refId": "B", "expr": "node_memory_MemTotal_bytes{host=\"server-5\"} - node_memory_MemAvailable_bytes{host=\"server-5\"}", "legendFormat": "MemUsed" },
+        { "refId": "C", "expr": "node_memory_SwapTotal_bytes{host=\"server-5\"} - node_memory_SwapFree_bytes{host=\"server-5\"}", "legendFormat": "SwapUsed" }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Server 5 磁盘使用率 & 网络带宽",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 17, "w": 6, "h": 7 },
+      "fieldConfig": {
+        "defaults": { "unit": "Bps" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Disk Used %" }, "properties": [{ "id": "unit", "value": "percent" }, { "id": "custom.axisPlacement", "value": "right" }, { "id": "min", "value": 0 }, { "id": "max", "value": 100 }] }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "expr": "100 * (1 - (node_filesystem_avail_bytes{host=\"server-5\",mountpoint=\"/\",fstype!=\"rootfs\"} / node_filesystem_size_bytes{host=\"server-5\",mountpoint=\"/\",fstype!=\"rootfs\"}))", "legendFormat": "Disk Used %" },
+        { "refId": "B", "expr": "sum(rate(node_network_receive_bytes_total{host=\"server-5\",device!~\"lo|docker.*|veth.*|br-.*\"}[5m]))", "legendFormat": "Net RX" },
+        { "refId": "C", "expr": "sum(rate(node_network_transmit_bytes_total{host=\"server-5\",device!~\"lo|docker.*|veth.*|br-.*\"}[5m]))", "legendFormat": "Net TX" }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Backend 双副本 Node.js RSS & Event Loop Lag",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 18, "y": 17, "w": 6, "h": 7 },
+      "fieldConfig": {
+        "defaults": { "unit": "bytes" },
+        "overrides": [
+          { "matcher": { "id": "byRegexp", "options": "Lag.*" }, "properties": [{ "id": "unit", "value": "s" }, { "id": "custom.axisPlacement", "value": "right" }] }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "expr": "process_resident_memory_bytes{job=\"msh-backend\"}", "legendFormat": "RSS {{instance}}" },
+        { "refId": "B", "expr": "nodejs_eventloop_lag_p99_seconds{job=\"msh-backend\"}", "legendFormat": "Lag P99 {{instance}}" }
+      ]
+    }
+  ]
+}

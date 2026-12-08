@@ -40,6 +40,10 @@ import { MeSyncController } from './me/me-sync.controller';
 import { MusicCatalogController } from './catalog/music-catalog.controller';
 import { MusicAliasModule } from '../modules/music-alias/music-alias.module';
 import { MusicModule } from '../modules/music/music.module';
+import {
+  InternalMetricsController,
+  MetricsScrapeGuard,
+} from './observability/internal-metrics.controller';
 import { ObservabilityController } from './observability/observability.controller';
 import { ObservabilityModule } from '../modules/observability/observability.module';
 import { OcrModule } from '../modules/ocr/ocr.module';
@@ -99,6 +103,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     MeSyncController,
     MusicCatalogController,
     CoverCatalogController,
+    InternalMetricsController,
     ObservabilityController,
     PublicStatisticsController,
     AdminBotsController,
@@ -119,6 +124,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
   ],
   providers: [
     SharedSecretGuard,
+    MetricsScrapeGuard,
     { provide: APP_FILTER, useClass: DxnetBotAssignmentBusyFilter },
   ],
 })

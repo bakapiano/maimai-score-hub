@@ -702,12 +702,20 @@ export default function LoginPage() {
         (typeof body?.message === "string" && body.message) ||
         body?.error ||
         `HTTP ${res.status}`;
+      recordAnalyticsEvent("login_failed", {
+        method: "password",
+        statusCode: res.status,
+      });
       notifications.show({
         title: "密码登录失败",
         message,
         color: "red",
       });
     } catch (err) {
+      recordAnalyticsEvent("login_failed", {
+        method: "password",
+        errorClass: err instanceof Error ? err.name : "Error",
+      });
       notifications.show({
         title: "密码登录失败",
         message: formatRequestErrorMessage(err),
@@ -774,6 +782,10 @@ export default function LoginPage() {
       if (err instanceof DOMException && err.name === "NotAllowedError") {
         return;
       }
+      recordAnalyticsEvent("login_failed", {
+        method: "passkey",
+        errorClass: err instanceof Error ? err.name : "Error",
+      });
       notifications.show({
         title: "网站密钥登录失败",
         message: formatRequestErrorMessage(err),
@@ -1230,7 +1242,7 @@ export default function LoginPage() {
                           onSuccess={(t, rt) => {
                             setToken(t, rt ?? null);
                             recordAnalyticsEvent("login_success", {
-                              method: "qr",
+                              method: "cabinet_qr",
                             });
                             navigate("/");
                           }}

@@ -3,6 +3,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
@@ -22,6 +23,8 @@ import {
 import { AuthService } from './auth.service';
 import type { SessionMeta } from './auth-session.service';
 import { JobService } from '../../job/services/job.service';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 
 const ACTIVE_ATTEMPT_STATUSES: QrLoginStatus[] = [
@@ -97,6 +100,8 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     private readonly attemptModel: Model<QrLoginAttemptDocument>,
     private readonly jobs: JobService,
     private readonly leases: RedisLeaseService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {}
 
   onModuleInit(): void {
@@ -136,8 +141,10 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes('QR_EXPIRED')) {
+        this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'qr_expired');
         throw new QrExpiredError();
       }
+      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'scan_failed');
       throw err;
     }
 
@@ -147,9 +154,13 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `QR-login fast path: cabinetUid=${scan.cabinetUserId} → friendCode=${existing.friendCode}`,
       );
+      const issued = await this.auth.issueTokenForUser(existing as never, meta);
+      this.metrics?.recordAuthLogin('cabinet_qr', 'success');
+      this.dau?.recordActiveUser('login', existing.friendCode);
+      this.dau?.recordActiveUser('site', existing.friendCode);
       return {
         kind: 'fast',
-        ...(await this.auth.issueTokenForUser(existing as never, meta)),
+        ...issued,
       };
     }
 
@@ -187,6 +198,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
 
     // Fire and forget — FE polls.
     this.runSlowPath(attemptId, identity).catch((err) => {
+      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'slow_path_failed');
       this.logger.error(
         `QR-login slow path attemptId=${attemptId} crashed: ${err instanceof Error ? err.message : err}`,
       );
@@ -247,6 +259,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       token: signed.token,
       refreshToken: signed.refreshToken,
     });
+    this.metrics?.recordAuthLogin('cabinet_qr', 'success');
+    this.dau?.recordActiveUser('login', friendCode);
+    this.dau?.recordActiveUser('site', friendCode);
   }
 
   private async setAttemptStatus(
@@ -426,6 +441,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       await this.setAttemptStatus(attempt.id, 'failed', {
         error: job.error ?? 'DXNet identity job failed',
       });
+      this.recordAttemptFailure(attempt.purpose, 'dxnet_identity_failed');
       return;
     }
     if (job.status === 'completed') {
@@ -490,6 +506,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
         await this.setAttemptStatus(attempt.id, 'failed', {
           error: '未在超时时间内拿到可确认身份的好友列表快照',
         });
+        this.recordAttemptFailure(current.purpose, 'snapshot_timeout');
       }
       return;
     }
@@ -497,6 +514,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       await this.setAttemptStatus(attempt.id, 'failed', {
         error: resolved.error,
       });
+      this.recordAttemptFailure(current.purpose, 'identity_match_failed');
       return;
     }
     signal?.throwIfAborted();
@@ -549,6 +567,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       token: signed.token,
       refreshToken: signed.refreshToken,
     });
+    this.metrics?.recordAuthLogin('cabinet_qr', 'success');
+    this.dau?.recordActiveUser('login', friendCode);
+    this.dau?.recordActiveUser('site', friendCode);
   }
 
   private async completeCabinetBindingClaim(
@@ -559,12 +580,14 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       await this.setAttemptStatus(current.id, 'failed', {
         error: '二维码反查出的好友码与当前登录账号不一致',
       });
+      this.metrics?.recordCabinetBind('failed', 'friend_code_mismatch');
       return;
     }
     if (!current.ownerUserId) {
       await this.setAttemptStatus(current.id, 'failed', {
         error: 'binding attempt has no owner',
       });
+      this.metrics?.recordCabinetBind('failed', 'no_owner');
       return;
     }
     const bound = await this.users.bindCabinetUserIdIfUnbound(
@@ -575,11 +598,24 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       await this.setAttemptStatus(current.id, 'failed', {
         error: '当前账号已绑定其他二维码，本次旧请求未覆盖现有绑定',
       });
+      this.metrics?.recordCabinetBind('failed', 'already_bound');
       return;
     }
     await this.setAttemptStatus(current.id, 'matched', {
       resolvedFriendCode: friendCode,
     });
+    this.metrics?.recordCabinetBind('success');
+  }
+
+  private recordAttemptFailure(
+    purpose: string | undefined,
+    errorCode: string,
+  ): void {
+    if (purpose === 'cabinet_binding') {
+      this.metrics?.recordCabinetBind('failed', errorCode);
+    } else {
+      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', errorCode);
+    }
   }
 
   async getRunningRivalNames(): Promise<string[]> {

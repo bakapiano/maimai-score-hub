@@ -1,0 +1,375 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: msh-critical-slo
+    folder: maimai Score Hub
+    interval: 1m
+    rules:
+      - uid: msh-alert-backend-down-or-5xx
+        title: Backend Replica Down or 5xx Spike
+        condition: C
+        for: 2m
+        noDataState: Alerting
+        execErrState: Error
+        annotations:
+          summary: Backend replica unhealthy (<2 up) or user 5xx rate >= 5%
+          description: Check Server 5 backend containers and VictoriaLogs structured_logs for 5xx stack traces.
+        labels:
+          severity: critical
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '((count(up{job="msh-backend"} == 1) or vector(0)) < bool 2) + ((((sum(rate(msh_http_requests_total{caller="user",status_class="5xx"}[5m])) or vector(0)) / clamp_min((sum(rate(msh_http_requests_total{caller="user"}[5m])) or vector(0)), 0.1)) > bool 0.05) * ((sum(increase(msh_http_requests_total{caller="user",status_class="5xx"}[5m])) or vector(0)) >= bool 5))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: msh-alert-dxnet-bots-low
+        title: DXNet Available Bots <= 1
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Only 1 or fewer DXNet bots currently available
+          description: Check DXNet bot cookie health and worker status in 03-infra-fleet dashboard.
+        labels:
+          severity: critical
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: 'sum(max by (bot) (msh_dxnet_bot_available))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lte
+                    params: [1]
+              refId: C
+
+      - uid: msh-alert-dxnet-567-spike
+        title: DXNet HTTP 567 Rate Spike
+        condition: C
+        for: 3m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: DXNet upstream HTTP 567 responses spiked (>10 in 5m)
+          description: Check external_api_calls in VictoriaLogs and DXNet bot fleet throttling.
+        labels:
+          severity: warning
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: 'sum(increase(msh_external_api_requests_total{status_code="567"}[5m])) or vector(0)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [10]
+              refId: C
+
+      - uid: msh-alert-cabinet-score-cleanup
+        title: Cabinet get_music_score Failure or Unconfirmed Cleanup
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Cabinet QR get_music_score encountered unconfirmed logout cleanup or failure spike
+          description: Immediately inspect sdgb-worker-go logs and cabinet_qr job_timeline in VictoriaLogs to ensure no user remains logged in.
+        labels:
+          severity: critical
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '(sum(increase(msh_cabinet_score_cleanup_total{status="unconfirmed"}[15m])) or vector(0)) + ((sum(increase(msh_job_total{kind="cabinet_qr",status="failed"}[15m])) or vector(0)) >= bool 3)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: msh-alert-login-sync-success-drop
+        title: Login or Sync Success Rate Drop (<80%)
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Core Login or Sync success rate dropped below 80% over 15m
+          description: Inspect 01-product-growth funnel failure codes and VictoriaLogs job_timeline.
+        labels:
+          severity: warning
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '((((sum(increase(msh_auth_login_total{outcome="success"}[15m])) or vector(0)) / clamp_min((sum(increase(msh_auth_login_total[15m])) or vector(0)), 1)) < bool 0.8) * ((sum(increase(msh_auth_login_total[15m])) or vector(0)) >= bool 10)) + ((((sum(increase(msh_job_total{kind=~"dxnet|cabinet_qr",status="completed"}[15m])) or vector(0)) / clamp_min((sum(increase(msh_job_total{kind=~"dxnet|cabinet_qr"}[15m])) or vector(0)), 1)) < bool 0.8) * ((sum(increase(msh_job_total{kind=~"dxnet|cabinet_qr"}[15m])) or vector(0)) >= bool 10))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: msh-alert-frontend-js-error-spike
+        title: Frontend JS Error Spike
+        condition: C
+        for: 3m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Frontend JS errors exceeded 20 events in 10 minutes
+          description: Check 02-e2e-ux-errors Live JS Error Stream (VictoriaLogs) for errorStack and appVersion.
+        labels:
+          severity: warning
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: 'sum(increase(msh_rum_js_errors_total[10m])) or vector(0)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gte
+                    params: [20]
+              refId: C
+
+      - uid: msh-alert-server5-disk-high
+        title: Server 5 Root Disk Usage > 82%
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Server 5 root disk usage exceeded 82%
+          description: Check /var/backups/maimai-mongo, docker images/volumes, and VictoriaLogs disk usage on Server 5.
+        labels:
+          severity: warning
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '100 * (1 - (node_filesystem_avail_bytes{host="server-5",mountpoint="/",fstype!="rootfs"} / node_filesystem_size_bytes{host="server-5",mountpoint="/",fstype!="rootfs"}))'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [82]
+              refId: C
+
+      - uid: msh-alert-server5-mem-low
+        title: Server 5 Available Memory < 600MB
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Server 5 MemAvailable dropped below 600MB
+          description: Check container memory usage (mongo, backend, victoriametrics, victorialogs, grafana) on Server 5.
+        labels:
+          severity: critical
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: 'node_memory_MemAvailable_bytes{host="server-5"} / 1048576'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [600]
+              refId: C

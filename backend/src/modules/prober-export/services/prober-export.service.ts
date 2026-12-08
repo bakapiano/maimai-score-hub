@@ -6,6 +6,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -31,6 +32,7 @@ import {
   type CurrentExportSnapshot,
   SyncService,
 } from '../../sync/services/sync.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
 import { UsersService } from '../../users/services/users.service';
 import {
@@ -182,6 +184,28 @@ function isInvalidTokenError(
   return /LXNS responded 401/i.test(message);
 }
 
+function classifyProberExportError(
+  invalidToken: boolean,
+  message: string,
+): string {
+  if (invalidToken) {
+    return 'invalid_token';
+  }
+  if (/timeout|abort|timed out/i.test(message)) {
+    return 'timeout';
+  }
+  if (/429|rate limit/i.test(message)) {
+    return 'rate_limited';
+  }
+  if (/responded 5\d\d|502|503|504/i.test(message)) {
+    return 'upstream_5xx';
+  }
+  if (/fetch failed|econn|enotfound|network|socket/i.test(message)) {
+    return 'network_error';
+  }
+  return 'other';
+}
+
 @Injectable()
 export class ProberExportService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ProberExportService.name);
@@ -203,6 +227,7 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     private readonly redis: RedisService,
     private readonly observability: ObservabilityIngestService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {
     const queueOptions = createBullmqQueueOptions(config);
     this.queue = new Queue<ProberExportJobData>(PROBER_EXPORT_QUEUE_NAME, {
@@ -768,7 +793,13 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
         controller.signal.throwIfAborted();
         executions.set(
           target,
-          await this.exportTarget(snapshot, target, user, controller.signal),
+          await this.exportTarget(
+            snapshot,
+            target,
+            user,
+            controller.signal,
+            data.kind,
+          ),
         );
       }
       lease.assertActive();
@@ -1012,9 +1043,19 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     target: ProberExportProvider,
     user: UserWithTokens,
     signal: AbortSignal,
+    kind: 'auto' | 'manual' = 'auto',
   ): Promise<ProviderExecution> {
+    const provider = target === 'divingFish' ? 'diving_fish' : 'lxns';
+    const startedAt = Date.now();
     const token = this.tokenFor(user, target);
     if (!token) {
+      this.metrics?.recordProberExport({
+        provider,
+        kind,
+        status: 'failed',
+        errorClass: 'invalid_token',
+        durationSeconds: 0,
+      });
       return {
         invalidToken: true,
         result: {
@@ -1031,13 +1072,36 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
         target === 'divingFish'
           ? await this.syncs.exportSnapshotToDivingFish(snapshot, token, signal)
           : await this.syncs.exportSnapshotToLxns(snapshot, token, signal);
-      return { invalidToken: false, result: this.toProviderResult(response) };
+      const result = this.toProviderResult(response);
+      this.metrics?.recordProberExport({
+        provider,
+        kind,
+        status:
+          result.status === 'success'
+            ? 'completed'
+            : result.status === 'skipped'
+              ? 'skipped'
+              : 'failed',
+        errorClass:
+          result.status === 'failed'
+            ? classifyProberExportError(false, result.message ?? '')
+            : null,
+        durationSeconds: (Date.now() - startedAt) / 1000,
+      });
+      return { invalidToken: false, result };
     } catch (error) {
       const message = errorMessage(error);
       const invalidToken = isInvalidTokenError(target, message);
       if (invalidToken) {
         await this.users.clearProberImportToken(snapshot.friendCode, target);
       }
+      this.metrics?.recordProberExport({
+        provider,
+        kind,
+        status: 'failed',
+        errorClass: classifyProberExportError(invalidToken, message),
+        durationSeconds: (Date.now() - startedAt) / 1000,
+      });
       return {
         invalidToken,
         result: { status: 'failed', message },

@@ -7,6 +7,7 @@ import { Center, MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { BrandLoader } from "./components/BrandLoader";
 import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ObservabilityReporter } from "./components/ObservabilityReporter";
 import { AndroidAppUpdateE2EBridge } from "./features/android-update/AndroidAppUpdateE2EBridge";
 import { AndroidAppUpdateProvider } from "./features/android-update/AndroidAppUpdateProvider";
@@ -122,17 +123,19 @@ function App() {
       theme={appTheme}
     >
       <Notifications position="top-center" />
-      <PwaInstallProvider>
-        <BrowserRouter>
-          <AuthProvider>
-            <AndroidAppUpdateProvider>
-              <ObservabilityReporter />
-              <AndroidAppUpdateE2EBridge />
-              <AppRoutes />
-            </AndroidAppUpdateProvider>
-          </AuthProvider>
-        </BrowserRouter>
-      </PwaInstallProvider>
+      <ErrorBoundary>
+        <PwaInstallProvider>
+          <BrowserRouter>
+            <AuthProvider>
+              <AndroidAppUpdateProvider>
+                <ObservabilityReporter />
+                <AndroidAppUpdateE2EBridge />
+                <AppRoutes />
+              </AndroidAppUpdateProvider>
+            </AuthProvider>
+          </BrowserRouter>
+        </PwaInstallProvider>
+      </ErrorBoundary>
     </MantineProvider>
   );
 }

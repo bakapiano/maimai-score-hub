@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import {
   sdgbProtoV1,
   type AddRivalPayload,
@@ -18,6 +19,7 @@ import {
 } from '@maimai-score-hub/shared';
 import type { Subscription } from 'nats';
 
+import { MetricsService } from '../../observability/services/metrics.service';
 import {
   SdgbNatsClientService,
   isNatsNoResponders,
@@ -203,7 +205,10 @@ export function progressSubject(jobId: string): string {
 export class SdgbNatsRpcService {
   private readonly logger = new Logger(SdgbNatsRpcService.name);
 
-  constructor(private readonly nats: SdgbNatsClientService) {}
+  constructor(
+    private readonly nats: SdgbNatsClientService,
+    @Optional() private readonly metrics?: MetricsService,
+  ) {}
 
   isEnabled(): boolean {
     return this.nats.isNatsEnabled();
@@ -213,164 +218,192 @@ export class SdgbNatsRpcService {
     payload: ScanQrPayload,
     opts?: SdgbNatsRpcCallOptions,
   ): Promise<ScanQrRpcResult> {
-    const req = create(sdgbProtoV1.ScanQrReqSchema, {
-      qrCode: payload.qrCode,
-      callerUid: toBigIntOrZero(payload.callerUid),
-    });
-    const reply = await this.requestInteractiveWithFailover(
+    return this.observeRpc(
       'scan_qr',
-      toBinary(sdgbProtoV1.ScanQrReqSchema, req),
-      {
-        ...opts,
-        timeoutMs: opts?.timeoutMs ?? DEFAULT_SCAN_QR_TIMEOUT_MS,
-        allowTimeoutFailover: true,
+      'interactive',
+      opts?.preferredClass ?? 'stable',
+      async () => {
+        const req = create(sdgbProtoV1.ScanQrReqSchema, {
+          qrCode: payload.qrCode,
+          callerUid: toBigIntOrZero(payload.callerUid),
+        });
+        const reply = await this.requestInteractiveWithFailover(
+          'scan_qr',
+          toBinary(sdgbProtoV1.ScanQrReqSchema, req),
+          {
+            ...opts,
+            timeoutMs: opts?.timeoutMs ?? DEFAULT_SCAN_QR_TIMEOUT_MS,
+            allowTimeoutFailover: true,
+          },
+        );
+        const resp = fromBinary(sdgbProtoV1.ScanQrRespSchema, reply.data);
+        const workerMeta = toWorkerMetaView(resp.workerMeta);
+        this.throwIfRpcError(resp.err, workerMeta);
+
+        const music = decodeMusicEntryListZstd(resp.musicZstd);
+        return {
+          cabinetUserId: Number(resp.cabinetUserId),
+          ...(resp.rivalName ? { rivalName: resp.rivalName } : {}),
+          hash: resp.hash,
+          music,
+          musicCount: resp.musicCount || music.length,
+          workerMeta,
+        };
       },
     );
-    const resp = fromBinary(sdgbProtoV1.ScanQrRespSchema, reply.data);
-    const workerMeta = toWorkerMetaView(resp.workerMeta);
-    this.throwIfRpcError(resp.err, workerMeta);
-
-    const music = decodeMusicEntryListZstd(resp.musicZstd);
-    return {
-      cabinetUserId: Number(resp.cabinetUserId),
-      ...(resp.rivalName ? { rivalName: resp.rivalName } : {}),
-      hash: resp.hash,
-      music,
-      musicCount: resp.musicCount || music.length,
-      workerMeta,
-    };
   }
 
   async addRival(
     payload: AddRivalPayload,
     opts?: SdgbNatsRpcCallOptions,
   ): Promise<AddRivalRpcResult> {
-    const req = create(sdgbProtoV1.AddRivalReqSchema, {
-      botCabinetUserId: toBigIntOrZero(payload.botCabinetUserId),
-      targetCabinetUserId: toBigIntOrZero(payload.targetCabinetUserId),
-      idempotencyKey: opts?.idempotencyKey ?? '',
-    });
-    try {
-      const reply = await this.requestInteractiveWithFailover(
-        'add_rival',
-        toBinary(sdgbProtoV1.AddRivalReqSchema, req),
-        {
-          ...opts,
-          timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
-          // Never blindly fail over on timeout for side-effecting add_rival:
-          // NO_RESPONDERS means no worker received it (safe failover), whereas
-          // timeout means the upstream call may have already succeeded.
-          allowTimeoutFailover: false,
-        },
-      );
-      const resp = fromBinary(sdgbProtoV1.AddRivalRespSchema, reply.data);
-      const workerMeta = toWorkerMetaView(resp.workerMeta);
-      this.throwIfRpcError(resp.err, workerMeta);
-      return {
-        returnCode1: resp.returnCode1,
-        returnCode2: resp.returnCode2,
-        workerMeta,
-      };
-    } catch (err) {
-      if (isNatsTimeout(err)) {
-        throw new SdgbNatsRpcError({
-          code: 'ADD_RIVAL_TIMEOUT',
-          message: err instanceof Error ? err.message : String(err),
-          failureClass: 'outcome_unknown',
-          outcomeUnknown: true,
+    return this.observeRpc(
+      'add_rival',
+      'interactive',
+      opts?.preferredClass ?? 'stable',
+      async () => {
+        const req = create(sdgbProtoV1.AddRivalReqSchema, {
+          botCabinetUserId: toBigIntOrZero(payload.botCabinetUserId),
+          targetCabinetUserId: toBigIntOrZero(payload.targetCabinetUserId),
+          idempotencyKey: opts?.idempotencyKey ?? '',
         });
-      }
-      throw err;
-    }
+        try {
+          const reply = await this.requestInteractiveWithFailover(
+            'add_rival',
+            toBinary(sdgbProtoV1.AddRivalReqSchema, req),
+            {
+              ...opts,
+              timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
+              // Never blindly fail over on timeout for side-effecting add_rival:
+              // NO_RESPONDERS means no worker received it (safe failover), whereas
+              // timeout means the upstream call may have already succeeded.
+              allowTimeoutFailover: false,
+            },
+          );
+          const resp = fromBinary(sdgbProtoV1.AddRivalRespSchema, reply.data);
+          const workerMeta = toWorkerMetaView(resp.workerMeta);
+          this.throwIfRpcError(resp.err, workerMeta);
+          return {
+            returnCode1: resp.returnCode1,
+            returnCode2: resp.returnCode2,
+            workerMeta,
+          };
+        } catch (err) {
+          if (isNatsTimeout(err)) {
+            throw new SdgbNatsRpcError({
+              code: 'ADD_RIVAL_TIMEOUT',
+              message: err instanceof Error ? err.message : String(err),
+              failureClass: 'outcome_unknown',
+              outcomeUnknown: true,
+            });
+          }
+          throw err;
+        }
+      },
+    );
   }
 
   async getRivalHash(
     payload: GetRivalHashPayload & { prevHash?: string },
     opts?: SdgbNatsRpcCallOptions,
   ): Promise<GetRivalHashRpcResult> {
-    const req = create(sdgbProtoV1.GetRivalHashReqSchema, {
-      cabinetUserId: toBigIntOrZero(payload.cabinetUserId),
-      callerUid: toBigIntOrZero(payload.callerUid),
-      prevHash: payload.prevHash ?? '',
-    });
-    const reply = await this.requestInteractiveWithFailover(
+    return this.observeRpc(
       'get_rival_hash',
-      toBinary(sdgbProtoV1.GetRivalHashReqSchema, req),
-      {
-        ...opts,
-        // Probe lane (289k/day): route to recoverable (101) first and fall back
-        // to stable (Azure) only when recoverable is unavailable/draining.
-        preferredClass: opts?.preferredClass ?? 'recoverable',
-        timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
-        allowTimeoutFailover: true,
+      'probe',
+      opts?.preferredClass ?? 'recoverable',
+      async () => {
+        const req = create(sdgbProtoV1.GetRivalHashReqSchema, {
+          cabinetUserId: toBigIntOrZero(payload.cabinetUserId),
+          callerUid: toBigIntOrZero(payload.callerUid),
+          prevHash: payload.prevHash ?? '',
+        });
+        const reply = await this.requestInteractiveWithFailover(
+          'get_rival_hash',
+          toBinary(sdgbProtoV1.GetRivalHashReqSchema, req),
+          {
+            ...opts,
+            // Probe lane (289k/day): route to recoverable (101) first and fall back
+            // to stable (Azure) only when recoverable is unavailable/draining.
+            preferredClass: opts?.preferredClass ?? 'recoverable',
+            timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
+            allowTimeoutFailover: true,
+          },
+        );
+        const resp = fromBinary(sdgbProtoV1.GetRivalHashRespSchema, reply.data);
+        const workerMeta = toWorkerMetaView(resp.workerMeta);
+        this.throwIfRpcError(resp.err, workerMeta);
+
+        if (resp.unchanged) {
+          return {
+            unchanged: true,
+            hash: resp.hash,
+            music: [],
+            musicCount: resp.musicCount,
+            workerMeta,
+          };
+        }
+        const music = decodeMusicEntryListZstd(resp.musicZstd);
+        return {
+          unchanged: false,
+          hash: resp.hash,
+          music,
+          musicCount: resp.musicCount || music.length,
+          workerMeta,
+        };
       },
     );
-    const resp = fromBinary(sdgbProtoV1.GetRivalHashRespSchema, reply.data);
-    const workerMeta = toWorkerMetaView(resp.workerMeta);
-    this.throwIfRpcError(resp.err, workerMeta);
-
-    if (resp.unchanged) {
-      return {
-        unchanged: true,
-        hash: resp.hash,
-        music: [],
-        musicCount: resp.musicCount,
-        workerMeta,
-      };
-    }
-    const music = decodeMusicEntryListZstd(resp.musicZstd);
-    return {
-      unchanged: false,
-      hash: resp.hash,
-      music,
-      musicCount: resp.musicCount || music.length,
-      workerMeta,
-    };
   }
 
   async getUserMap(
     payload: GetUserMapPayload & { prevFingerprint?: string },
     opts?: SdgbNatsRpcCallOptions,
   ): Promise<GetUserMapRpcResult> {
-    const req = create(sdgbProtoV1.GetUserMapReqSchema, {
-      cabinetUserId: toBigIntOrZero(payload.cabinetUserId),
-      prevFingerprint: payload.prevFingerprint ?? '',
-    });
-    const reply = await this.requestInteractiveWithFailover(
+    return this.observeRpc(
       'get_user_map',
-      toBinary(sdgbProtoV1.GetUserMapReqSchema, req),
-      {
-        ...opts,
-        // Probe lane: route to recoverable (101) first and fall back to stable
-        // (Azure) only when recoverable is unavailable/draining.
-        preferredClass: opts?.preferredClass ?? 'recoverable',
-        timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
-        allowTimeoutFailover: true,
+      'probe',
+      opts?.preferredClass ?? 'recoverable',
+      async () => {
+        const req = create(sdgbProtoV1.GetUserMapReqSchema, {
+          cabinetUserId: toBigIntOrZero(payload.cabinetUserId),
+          prevFingerprint: payload.prevFingerprint ?? '',
+        });
+        const reply = await this.requestInteractiveWithFailover(
+          'get_user_map',
+          toBinary(sdgbProtoV1.GetUserMapReqSchema, req),
+          {
+            ...opts,
+            // Probe lane: route to recoverable (101) first and fall back to stable
+            // (Azure) only when recoverable is unavailable/draining.
+            preferredClass: opts?.preferredClass ?? 'recoverable',
+            timeoutMs: opts?.timeoutMs ?? DEFAULT_INTERACTIVE_TIMEOUT_MS,
+            allowTimeoutFailover: true,
+          },
+        );
+        const resp = fromBinary(sdgbProtoV1.GetUserMapRespSchema, reply.data);
+        const workerMeta = toWorkerMetaView(resp.workerMeta);
+        this.throwIfRpcError(resp.err, workerMeta);
+
+        if (resp.unchanged) {
+          return {
+            unchanged: true,
+            fingerprint: resp.fingerprint,
+            distanceSum: Number(resp.distanceSum),
+            maps: [],
+            mapCount: resp.mapCount,
+            workerMeta,
+          };
+        }
+        const maps = decodeUserMapEntryListZstd(resp.mapsZstd);
+        return {
+          unchanged: false,
+          fingerprint: resp.fingerprint,
+          distanceSum: Number(resp.distanceSum),
+          maps,
+          mapCount: resp.mapCount || maps.length,
+          workerMeta,
+        };
       },
     );
-    const resp = fromBinary(sdgbProtoV1.GetUserMapRespSchema, reply.data);
-    const workerMeta = toWorkerMetaView(resp.workerMeta);
-    this.throwIfRpcError(resp.err, workerMeta);
-
-    if (resp.unchanged) {
-      return {
-        unchanged: true,
-        fingerprint: resp.fingerprint,
-        distanceSum: Number(resp.distanceSum),
-        maps: [],
-        mapCount: resp.mapCount,
-        workerMeta,
-      };
-    }
-    const maps = decodeUserMapEntryListZstd(resp.mapsZstd);
-    return {
-      unchanged: false,
-      fingerprint: resp.fingerprint,
-      distanceSum: Number(resp.distanceSum),
-      maps,
-      mapCount: resp.mapCount || maps.length,
-      workerMeta,
-    };
   }
 
   async executeGetMusicScore(input: {
@@ -381,108 +414,127 @@ export class SdgbNatsRpcService {
     traceId?: string;
     onProgress?: (event: GetMusicScoreProgressUpdate) => Promise<void> | void;
   }): Promise<GetMusicScoreExecRpcResult> {
-    const progSubj = progressSubject(input.jobId);
-    let sub: Subscription | null = null;
-    if (input.onProgress) {
-      const onProgress = input.onProgress;
-      sub = await this.nats.subscribe(progSubj, async (msg) => {
-        try {
-          const ev = fromBinary(
-            sdgbProtoV1.GetMusicScoreProgressEventSchema,
-            msg.data,
-          );
-          await onProgress(this.parseProgressEvent(ev));
-        } catch (err) {
-          this.logger.warn(
-            `Failed to handle progress event for job=${input.jobId}: ${errorMessage(err)}`,
-          );
+    return this.observeRpc(
+      'get_music_score',
+      'interactive',
+      'stable',
+      async () => {
+        const progSubj = progressSubject(input.jobId);
+        let sub: Subscription | null = null;
+        if (input.onProgress) {
+          const onProgress = input.onProgress;
+          sub = await this.nats.subscribe(progSubj, async (msg) => {
+            try {
+              const ev = fromBinary(
+                sdgbProtoV1.GetMusicScoreProgressEventSchema,
+                msg.data,
+              );
+              await onProgress(this.parseProgressEvent(ev));
+            } catch (err) {
+              this.logger.warn(
+                `Failed to handle progress event for job=${input.jobId}: ${errorMessage(err)}`,
+              );
+            }
+          });
         }
-      });
-    }
 
-    try {
-      const req = create(sdgbProtoV1.GetMusicScoreExecReqSchema, {
-        jobId: input.jobId,
-        qrCode: input.qrCode,
-        expectedCabinetUserId: toBigIntOrZero(input.expectedCabinetUserId),
-        progressSubject: progSubj,
-      });
-      const reply = await this.requestInteractiveWithFailover(
-        'get_music_score',
-        toBinary(sdgbProtoV1.GetMusicScoreExecReqSchema, req),
-        {
-          timeoutMs: input.timeoutMs ?? DEFAULT_GET_MUSIC_SCORE_TIMEOUT_MS,
-          traceId: input.traceId,
-          // Never retry get_music_score on timeout because login may have happened.
-          allowTimeoutFailover: false,
-        },
-      );
-      const resp = fromBinary(
-        sdgbProtoV1.GetMusicScoreExecRespSchema,
-        reply.data,
-      );
-      const workerMeta = toWorkerMetaView(resp.workerMeta);
-      const err = this.parseRpcError(resp.err);
-      const musicDetails =
-        !err && resp.musicDetailsZstd.byteLength > 0
-          ? decodeUserMusicDetailListZstd(resp.musicDetailsZstd)
-          : [];
-      return {
-        jobId: resp.jobId || input.jobId,
-        cabinetUserId: Number(resp.cabinetUserId),
-        musicDetails,
-        detailsCount: resp.detailsCount || musicDetails.length,
-        cleanupStatus: toSdgbCleanupStatus(resp.cleanupStatus) ?? 'unconfirmed',
-        cleanupErrorCode: resp.cleanupErrorCode || null,
-        cleanupBlockedUntil: toDateOrNull(resp.cleanupBlockedUntilUnixMs),
-        workerMeta,
-        ...(err ? { err } : {}),
-      };
-    } finally {
-      sub?.unsubscribe();
-    }
+        try {
+          const req = create(sdgbProtoV1.GetMusicScoreExecReqSchema, {
+            jobId: input.jobId,
+            qrCode: input.qrCode,
+            expectedCabinetUserId: toBigIntOrZero(input.expectedCabinetUserId),
+            progressSubject: progSubj,
+          });
+          const reply = await this.requestInteractiveWithFailover(
+            'get_music_score',
+            toBinary(sdgbProtoV1.GetMusicScoreExecReqSchema, req),
+            {
+              timeoutMs: input.timeoutMs ?? DEFAULT_GET_MUSIC_SCORE_TIMEOUT_MS,
+              traceId: input.traceId,
+              // Never retry get_music_score on timeout because login may have happened.
+              allowTimeoutFailover: false,
+            },
+          );
+          const resp = fromBinary(
+            sdgbProtoV1.GetMusicScoreExecRespSchema,
+            reply.data,
+          );
+          const workerMeta = toWorkerMetaView(resp.workerMeta);
+          const err = this.parseRpcError(resp.err);
+          const musicDetails =
+            !err && resp.musicDetailsZstd.byteLength > 0
+              ? decodeUserMusicDetailListZstd(resp.musicDetailsZstd)
+              : [];
+          return {
+            jobId: resp.jobId || input.jobId,
+            cabinetUserId: Number(resp.cabinetUserId),
+            musicDetails,
+            detailsCount: resp.detailsCount || musicDetails.length,
+            cleanupStatus:
+              toSdgbCleanupStatus(resp.cleanupStatus) ?? 'unconfirmed',
+            cleanupErrorCode: resp.cleanupErrorCode || null,
+            cleanupBlockedUntil: toDateOrNull(resp.cleanupBlockedUntilUnixMs),
+            workerMeta,
+            ...(err ? { err } : {}),
+          };
+        } finally {
+          sub?.unsubscribe();
+        }
+      },
+    );
   }
 
   async cleanupSession(
     input: CleanupSessionInput,
   ): Promise<CleanupSessionRpcResult> {
-    const req = create(sdgbProtoV1.CleanupSessionReqSchema, {
-      jobId: input.jobId,
-      cabinetUserId: toBigIntOrZero(input.cabinetUserId),
-      loginDateTime: toBigIntOrZero(input.loginDateTime),
-      accessCode: input.accessCode ?? '',
-      cookieHeader: input.cookieHeader ?? '',
-      entryToken: input.entryToken ?? '',
-      segaIdAuthKey: input.segaIdAuthKey ?? '',
-    });
-    const reqBytes = toBinary(sdgbProtoV1.CleanupSessionReqSchema, req);
-    const timeoutMs = input.timeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
-    const subjects: string[] = [];
-    if (input.workerId) {
-      subjects.push(workerSubject(input.workerId, 'cleanup_session'));
-    }
-    subjects.push(
-      interactiveSubject('stable', 'cleanup_session'),
-      interactiveSubject('recoverable', 'cleanup_session'),
-    );
+    return this.observeRpc(
+      'cleanup_session',
+      'interactive',
+      'stable',
+      async () => {
+        const req = create(sdgbProtoV1.CleanupSessionReqSchema, {
+          jobId: input.jobId,
+          cabinetUserId: toBigIntOrZero(input.cabinetUserId),
+          loginDateTime: toBigIntOrZero(input.loginDateTime),
+          accessCode: input.accessCode ?? '',
+          cookieHeader: input.cookieHeader ?? '',
+          entryToken: input.entryToken ?? '',
+          segaIdAuthKey: input.segaIdAuthKey ?? '',
+        });
+        const reqBytes = toBinary(sdgbProtoV1.CleanupSessionReqSchema, req);
+        const timeoutMs = input.timeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
+        const subjects: string[] = [];
+        if (input.workerId) {
+          subjects.push(workerSubject(input.workerId, 'cleanup_session'));
+        }
+        subjects.push(
+          interactiveSubject('stable', 'cleanup_session'),
+          interactiveSubject('recoverable', 'cleanup_session'),
+        );
 
-    const reply = await this.requestSubjectsInOrder(subjects, reqBytes, {
-      timeoutMs,
-      traceId: input.traceId,
-      allowTimeoutFailover: true,
-    });
-    const resp = fromBinary(sdgbProtoV1.CleanupSessionRespSchema, reply.data);
-    const err = this.parseRpcError(resp.err);
-    return {
-      jobId: resp.jobId || input.jobId,
-      cleaned: resp.cleaned,
-      verifiedLoggedOut: resp.verifiedLoggedOut,
-      cleanupStatus: toSdgbCleanupStatus(resp.cleanupStatus) ?? 'unconfirmed',
-      cleanupErrorCode: resp.cleanupErrorCode || null,
-      cleanupBlockedUntil: toDateOrNull(resp.cleanupBlockedUntilUnixMs),
-      workerMeta: toWorkerMetaView(resp.workerMeta),
-      ...(err ? { err } : {}),
-    };
+        const reply = await this.requestSubjectsInOrder(subjects, reqBytes, {
+          timeoutMs,
+          traceId: input.traceId,
+          allowTimeoutFailover: true,
+        });
+        const resp = fromBinary(
+          sdgbProtoV1.CleanupSessionRespSchema,
+          reply.data,
+        );
+        const err = this.parseRpcError(resp.err);
+        return {
+          jobId: resp.jobId || input.jobId,
+          cleaned: resp.cleaned,
+          verifiedLoggedOut: resp.verifiedLoggedOut,
+          cleanupStatus:
+            toSdgbCleanupStatus(resp.cleanupStatus) ?? 'unconfirmed',
+          cleanupErrorCode: resp.cleanupErrorCode || null,
+          cleanupBlockedUntil: toDateOrNull(resp.cleanupBlockedUntilUnixMs),
+          workerMeta: toWorkerMetaView(resp.workerMeta),
+          ...(err ? { err } : {}),
+        };
+      },
+    );
   }
 
   async ping(
@@ -526,6 +578,61 @@ export class SdgbNatsRpcService {
       capabilities: [...resp.capabilities],
       ...(err ? { err } : {}),
     };
+  }
+
+  private async observeRpc<
+    T extends {
+      workerMeta?: WorkerMetaView;
+      unchanged?: boolean;
+      err?: { code: string };
+    },
+  >(
+    method: string,
+    lane: 'interactive' | 'probe',
+    fallbackWorkerClass: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      const result = await fn();
+      const durationSeconds = (performance.now() - startedAt) / 1000;
+      const workerClass = result.workerMeta?.workerClass || fallbackWorkerClass;
+      const hasErr = Boolean(result.err);
+      this.metrics?.recordSdgbRpc({
+        method,
+        lane,
+        workerClass,
+        status: hasErr ? 'error' : 'ok',
+        unchanged: Boolean(result.unchanged),
+        errorCode: result.err?.code ?? null,
+        durationSeconds,
+      });
+      return result;
+    } catch (err) {
+      const durationSeconds = (performance.now() - startedAt) / 1000;
+      const workerClass =
+        err instanceof SdgbNatsRpcError && err.workerMeta?.workerClass
+          ? err.workerMeta.workerClass
+          : fallbackWorkerClass;
+      const errorCode =
+        err instanceof SdgbNatsRpcError
+          ? err.code
+          : isNatsTimeout(err)
+            ? 'NATS_TIMEOUT'
+            : isNatsNoResponders(err)
+              ? 'NO_RESPONDERS'
+              : 'RPC_ERROR';
+      this.metrics?.recordSdgbRpc({
+        method,
+        lane,
+        workerClass,
+        status: 'error',
+        unchanged: false,
+        errorCode,
+        durationSeconds,
+      });
+      throw err;
+    }
   }
 
   private async requestInteractiveWithFailover(

@@ -20,10 +20,18 @@ import {
   SdgbJobEntity,
   SdgbJobSchema,
 } from '../sdgb-worker/schemas/sdgb-job.schema';
+import { UserEntity, UserSchema } from '../users/schemas/user.schema';
+import {
+  DailyProductMetricsEntity,
+  DailyProductMetricsSchema,
+} from './schemas/daily-product-metrics.schema';
 import { BackendLoggerService } from './services/backend-logger.service';
 import { ClickHouseService } from './services/clickhouse.service';
+import { DauService } from './services/dau.service';
+import { MetricsService } from './services/metrics.service';
 import { ObservabilityIngestService } from './services/observability-ingest.service';
 import { ObservabilityQueryService } from './services/observability-query.service';
+import { VictoriaLogsService } from './services/victorialogs.service';
 
 @Global()
 @Module({
@@ -37,11 +45,19 @@ import { ObservabilityQueryService } from './services/observability-query.servic
         schema: AutoUpdateProbeStateSchema,
       },
       { name: ProberExportJobEntity.name, schema: ProberExportJobSchema },
+      { name: UserEntity.name, schema: UserSchema },
+      {
+        name: DailyProductMetricsEntity.name,
+        schema: DailyProductMetricsSchema,
+      },
     ]),
   ],
   providers: [
     BackendLoggerService,
     ClickHouseService,
+    MetricsService,
+    VictoriaLogsService,
+    DauService,
     ObservabilityIngestService,
     ObservabilityQueryService,
     {
@@ -52,6 +68,9 @@ import { ObservabilityQueryService } from './services/observability-query.servic
   exports: [
     BackendLoggerService,
     ClickHouseService,
+    MetricsService,
+    VictoriaLogsService,
+    DauService,
     ObservabilityIngestService,
     ObservabilityQueryService,
   ],

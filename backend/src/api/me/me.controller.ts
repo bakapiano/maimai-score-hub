@@ -7,6 +7,7 @@ import {
   Get,
   HttpCode,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -40,6 +41,7 @@ import { getImportToken } from '../../common/prober/diving-fish/api';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
 import type { ProberExportProvider } from '../../modules/prober-export/schemas/prober-export-job.schema';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
+import { MetricsService } from '../../modules/observability/services/metrics.service';
 
 type AuthedRequest = Request & { userId?: string };
 
@@ -86,6 +88,7 @@ export class MeController {
     private readonly proberExports: ProberExportService,
     private readonly qrLogin: QrLoginService,
     private readonly authSessions: AuthSessionService,
+    @Optional() private readonly metrics?: MetricsService,
   ) {}
 
   @Get()
@@ -209,41 +212,14 @@ export class MeController {
       throw new BadRequestException('No user context');
     }
 
-    // multer eats the JSON body when content-type is multipart, so do
-    // schema validation only when we got JSON.
-    let qrFromBody: string | undefined;
-    if (!file) {
-      const parsed: BindCabinetQrBody = BindCabinetQrBodySchema.parse(
-        rawBody ?? {},
-      );
-      qrFromBody = parsed.qrCode ?? undefined;
-    } else {
-      // multer body fields are strings; allow `qrCode` as a fallback even
-      // when image is present (caller might want to pass a pre-decoded one).
-      const maybe = (rawBody as { qrCode?: unknown } | undefined)?.qrCode;
-      if (typeof maybe === 'string' && maybe.length > 0) {
-        qrFromBody = maybe;
-      }
-    }
-
-    let qrCode = qrFromBody;
-    if (!qrCode && file) {
-      qrCode = (await this.cabinet.decodeQrImage(file.buffer)) ?? undefined;
-      if (!qrCode) {
-        throw new BadRequestException('图片中未识别出二维码');
-      }
-    }
-    if (!qrCode) {
-      throw new BadRequestException(
-        '请提供 qrCode 字段或上传 image 字段的二维码图片',
-      );
-    }
+    const qrCode = await this.resolveBindQrCode(file, rawBody);
 
     const user = await this.users.getById(userId);
     if (
       (user as { cabinetUserId?: number | null }).cabinetUserId !== null &&
       (user as { cabinetUserId?: number | null }).cabinetUserId !== undefined
     ) {
+      this.metrics?.recordCabinetBind('failed', 'already_bound');
       throw new BadRequestException('该账号已绑定二维码，无法重复绑定');
     }
     let result: Awaited<ReturnType<CabinetService['bindByQr']>>;
@@ -251,6 +227,10 @@ export class MeController {
       result = await this.cabinet.bindByQr(user.friendCode, qrCode, userId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.metrics?.recordCabinetBind(
+        'failed',
+        message.includes('QR_EXPIRED') ? 'qr_expired' : 'bind_error',
+      );
       throw new BadRequestException(message);
     }
 
@@ -264,6 +244,7 @@ export class MeController {
     }
 
     if (!result.ok) {
+      this.metrics?.recordCabinetBind('failed', 'user_id_mismatch');
       throw new ConflictException({
         error: 'user id not match',
         verification: result.verification,
@@ -273,7 +254,42 @@ export class MeController {
     }
 
     await this.users.update(userId, { cabinetUserId: result.cabinetUserId });
+    this.metrics?.recordCabinetBind('success');
     return { ok: true as const };
+  }
+
+  private async resolveBindQrCode(
+    file: Express.Multer.File | undefined,
+    rawBody: unknown,
+  ): Promise<string> {
+    let qrFromBody: string | undefined;
+    if (!file) {
+      const parsed: BindCabinetQrBody = BindCabinetQrBodySchema.parse(
+        rawBody ?? {},
+      );
+      qrFromBody = parsed.qrCode ?? undefined;
+    } else {
+      const maybe = (rawBody as { qrCode?: unknown } | undefined)?.qrCode;
+      if (typeof maybe === 'string' && maybe.length > 0) {
+        qrFromBody = maybe;
+      }
+    }
+
+    let qrCode = qrFromBody;
+    if (!qrCode && file) {
+      qrCode = (await this.cabinet.decodeQrImage(file.buffer)) ?? undefined;
+      if (!qrCode) {
+        this.metrics?.recordCabinetBind('failed', 'qr_decode_failed');
+        throw new BadRequestException('图片中未识别出二维码');
+      }
+    }
+    if (!qrCode) {
+      this.metrics?.recordCabinetBind('failed', 'missing_qr');
+      throw new BadRequestException(
+        '请提供 qrCode 字段或上传 image 字段的二维码图片',
+      );
+    }
+    return qrCode;
   }
 
   @Get('cabinet/attempts/:attemptId')

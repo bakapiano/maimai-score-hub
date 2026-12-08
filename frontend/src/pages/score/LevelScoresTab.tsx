@@ -59,6 +59,7 @@ import type { SyncScore } from "../../types/syncScore";
 import classes from "./LevelScoresTab.module.css";
 import { notifications } from "@mantine/notifications";
 import { downloadBlob } from "../../utils/downloadBlob";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
 import {
@@ -397,7 +398,15 @@ export function LevelScoresTab({
       }
       const blob = await res.blob();
       await downloadBlob(blob, `level-${current.levelKey}.png`);
+      recordAnalyticsEvent("level_export", {
+        level: current.levelKey,
+        outcome: "success",
+      });
     } catch (err) {
+      recordAnalyticsEvent("level_export", {
+        level: current.levelKey,
+        outcome: "failed",
+      });
       console.error(err);
       notifications.show({
         title: "导出失败",

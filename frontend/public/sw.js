@@ -1,4 +1,4 @@
-const CACHE_NAME = "maimai-score-hub-app-v4";
+const CACHE_NAME = "maimai-score-hub-app-v5";
 const CDN_ORIGIN = "https://cdn.maiscorehub.bakapiano.com";
 const APP_SHELL_URLS = [
   "/",
@@ -44,6 +44,7 @@ self.addEventListener("fetch", (event) => {
   if (!isSameOrigin && !isCdnStaticAsset) return;
   if (url.pathname.startsWith("/api/")) return;
   if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return;
+  if (url.pathname === "/grafana" || url.pathname.startsWith("/grafana/")) return;
   // Revocable profile cards must always revalidate at the backend.
   // Never cache an SVG here or use it as the navigation app-shell fallback.
   if (url.pathname.startsWith("/stats/")) return;

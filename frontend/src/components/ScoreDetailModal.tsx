@@ -15,8 +15,10 @@ import {
   Switch,
 } from "@mantine/core";
 import { IconChevronDown, IconChevronUp, IconX } from "@tabler/icons-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "@mantine/hooks";
+
+import { recordAnalyticsEvent } from "../utils/observability";
 
 import {
   type DetailedMusicScoreCardProps,
@@ -705,6 +707,19 @@ export function ScoreDetailModal({
   scoreData,
 }: ScoreDetailModalProps) {
   const fullScreen = useMediaQuery("(max-width: 48em)");
+  const wasOpenedRef = useRef(false);
+
+  useEffect(() => {
+    if (opened && scoreData && !wasOpenedRef.current) {
+      wasOpenedRef.current = true;
+      recordAnalyticsEvent("score_detail_open", {
+        type: scoreData.type,
+        chartIndex: scoreData.chartIndex,
+      });
+    } else if (!opened) {
+      wasOpenedRef.current = false;
+    }
+  }, [opened, scoreData]);
   const noteStats = useMemo(
     () => getNoteStats(scoreData?.chartPayload?.notes),
     [scoreData?.chartPayload?.notes],

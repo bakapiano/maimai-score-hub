@@ -1,0 +1,10 @@
+apiVersion: 1
+
+muteTimes:
+  - orgId: 1
+    name: daily-101-redial-window
+    time_intervals:
+      - times:
+          - start_time: "03:58"
+            end_time: "04:06"
+        location: Asia/Shanghai

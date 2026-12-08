@@ -2,17 +2,17 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
 import { JobService } from '../../job/services/job.service';
 import { JwtService } from '@nestjs/jwt';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { UsersService } from '../../users/services/users.service';
-import {
-  AuthSessionService,
-  type SessionMeta,
-} from './auth-session.service';
+import { AuthSessionService, type SessionMeta } from './auth-session.service';
 
 export type AuthTokenPayload = {
   sub?: string;
@@ -33,6 +33,8 @@ export class AuthService {
     private readonly jobs: JobService,
     private readonly sessions: AuthSessionService,
     config: ConfigService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {
     this.skipAuth = config.get<string>('SKIP_AUTH', 'false') === 'true';
   }
@@ -115,6 +117,9 @@ export class AuthService {
       }
 
       const signed = await this.issueTokenForUser(user as never, meta);
+      this.metrics?.recordAuthLogin('dxnet_qr', 'success');
+      this.dau?.recordActiveUser('login', user.friendCode);
+      this.dau?.recordActiveUser('site', user.friendCode);
       return {
         status,
         token: signed.token,
@@ -133,10 +138,19 @@ export class AuthService {
   ) {
     const user = await this.users.verifyPasswordCredentials(login, password);
     if (!user) {
+      this.metrics?.recordAuthLogin(
+        'password',
+        'failed',
+        'invalid_credentials',
+      );
       throw new UnauthorizedException('账号或密码不正确');
     }
     this.updateLastActiveAt(String(user._id));
-    return this.issueTokenForUser(user as never, meta);
+    const issued = await this.issueTokenForUser(user as never, meta);
+    this.metrics?.recordAuthLogin('password', 'success');
+    this.dau?.recordActiveUser('login', issued.user.friendCode);
+    this.dau?.recordActiveUser('site', issued.user.friendCode);
+    return issued;
   }
 
   async verifyLoginRequest(jobId: string) {

@@ -1,0 +1,196 @@
+{
+  "uid": "msh-e2e-ux-errors",
+  "title": "02 - 端到端体验与前端报错 (E2E UX & Errors)",
+  "tags": ["msh", "rum", "latency", "errors"],
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "30s",
+  "editable": true,
+  "time": { "from": "now-24h", "to": "now" },
+  "graphTooltip": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "前端真实体验 Web Vitals & API 等待耗时 (RUM)",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "前端 LCP & FCP P50 / P95 (全站)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 1, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_rum_lcp_ms_bucket[15m])))", "legendFormat": "LCP P50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(msh_rum_lcp_ms_bucket[15m])))", "legendFormat": "LCP P95" },
+        { "refId": "C", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_rum_fcp_ms_bucket[15m])))", "legendFormat": "FCP P50" },
+        { "refId": "D", "expr": "histogram_quantile(0.95, sum by (le) (rate(msh_rum_fcp_ms_bucket[15m])))", "legendFormat": "FCP P95" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "前端 TTFB & API Wait P95 (按路由 Top 8)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 1, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "topk(8, histogram_quantile(0.95, sum by (le, route) (rate(msh_rum_api_wait_ms_bucket[15m]))))", "legendFormat": "apiWait P95 {{route}}" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(msh_rum_ttfb_ms_bucket[15m])))", "legendFormat": "TTFB P95 (all)" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "用户侧 API 延迟 (已剔除 Worker/Admin 噪音)",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "User API 延迟 P50 / P95 (caller=\"user\", Top 8 路由)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 10, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "ms", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_http_request_duration_ms_bucket{caller=\"user\"}[5m])))", "legendFormat": "User All P50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(msh_http_request_duration_ms_bucket{caller=\"user\"}[5m])))", "legendFormat": "User All P95" },
+        { "refId": "C", "expr": "topk(6, histogram_quantile(0.95, sum by (le, route) (rate(msh_http_request_duration_ms_bucket{caller=\"user\"}[5m]))))", "legendFormat": "P95 {{route}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP QPS & 状态码分布 (按 caller)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 10, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (caller, status_class) (rate(msh_http_requests_total[5m]))", "legendFormat": "{{caller}} {{status_class}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "端到端同步任务耗时与阶段拆解 (DXNet / Cabinet QR / Prober Export)",
+      "gridPos": { "x": 0, "y": 18, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "任务端到端耗时 P50 / P95 (DXNet / Cabinet QR / Prober Export)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 19, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le, kind) (rate(msh_job_duration_seconds_bucket{status=\"completed\"}[30m])))", "legendFormat": "{{kind}} P50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(msh_job_duration_seconds_bucket{status=\"completed\"}[30m])))", "legendFormat": "{{kind}} P95" },
+        { "refId": "C", "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(msh_prober_export_duration_seconds_bucket[30m])))", "legendFormat": "export {{provider}} P95" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "同步阶段耗时 P95 (queue / friend_wait / scrape / qr_auth / login / get_music / logout / persist)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 19, "w": 8, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] } },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, kind, stage) (rate(msh_job_stage_duration_seconds_bucket[30m])))", "legendFormat": "{{kind}}:{{stage}}" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "机台登出清理状态 (cabinet_qr)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 20, "y": 19, "w": 4, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "orientation": "horizontal", "textMode": "value_and_name" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (status) (increase(msh_cabinet_score_cleanup_total[$__range]))", "legendFormat": "{{status}}", "instant": true }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "前端 JS 报错与网络异常 (Metrics + VictoriaLogs 实时堆栈流)",
+      "gridPos": { "x": 0, "y": 27, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "前端 JS 代码报错趋势 (按 route × error_name × app_version)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (route, error_name, app_version) (increase(msh_rum_js_errors_total[15m]))", "legendFormat": "{{route}} | {{error_name}} ({{app_version}})" }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "前端网络请求失败趋势 (已剔除 AbortError)",
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 7 },
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum by (route, error_name) (increase(msh_rum_network_errors_total[15m]))", "legendFormat": "{{route}} | {{error_name}}" }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "logs",
+      "title": "VictoriaLogs - Live Frontend JS Error Stream (errorName / errorMessage / errorStack / route / appVersion / traceId)",
+      "datasource": { "type": "victoriametrics-logs-datasource", "uid": "vl" },
+      "gridPos": { "x": 0, "y": 35, "w": 24, "h": 11 },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        { "refId": "A", "expr": "stream:=\"frontend_js_error\"", "queryType": "instant", "maxLines": 200 }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "logs",
+      "title": "VictoriaLogs - 后端错误与失败任务追踪 (structured_logs & job_timeline)",
+      "datasource": { "type": "victoriametrics-logs-datasource", "uid": "vl" },
+      "gridPos": { "x": 0, "y": 46, "w": 24, "h": 10 },
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        { "refId": "A", "expr": "stream:in(\"structured_logs\",\"job_timeline\") level:in(\"error\",\"warn\")", "queryType": "instant", "maxLines": 200 }
+      ]
+    }
+  ]
+}

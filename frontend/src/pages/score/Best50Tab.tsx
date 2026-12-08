@@ -27,6 +27,7 @@ import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
 import { apiUrl } from "../../api/baseUrl";
 import type { SyncScore } from "../../types/syncScore";
 import { downloadBlob } from "../../utils/downloadBlob";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   getRatingFloorByIsNew,
   getRatingFloors,
@@ -184,7 +185,15 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
       }
       const blob = await res.blob();
       await downloadBlob(blob, "best50.png");
+      recordAnalyticsEvent("best50_export", {
+        viewMode,
+        outcome: "success",
+      });
     } catch (err) {
+      recordAnalyticsEvent("best50_export", {
+        viewMode,
+        outcome: "failed",
+      });
       console.error(err);
       notifications.show({
         title: "导出失败",

@@ -1,6 +1,7 @@
 import {
   Injectable,
   NestInterceptor,
+  Optional,
   type CallHandler,
   type ExecutionContext,
 } from '@nestjs/common';
@@ -9,15 +10,25 @@ import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { finalize, tap } from 'rxjs';
 
+import { DauService } from '../services/dau.service';
+import {
+  MetricsService,
+  type HttpCallerType,
+} from '../services/metrics.service';
 import { ObservabilityIngestService } from '../services/observability-ingest.service';
 
 type AuthedRequest = Request & {
   user?: { friendCode?: string };
+  traceId?: string;
 };
 
 @Injectable()
 export class HttpObservabilityInterceptor implements NestInterceptor {
-  constructor(private readonly ingest: ObservabilityIngestService) {}
+  constructor(
+    private readonly ingest: ObservabilityIngestService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler) {
     if (context.getType() !== 'http') {
@@ -27,6 +38,19 @@ export class HttpObservabilityInterceptor implements NestInterceptor {
     const http = context.switchToHttp();
     const request = http.getRequest<AuthedRequest>();
     const response = http.getResponse<Response>();
+    const path = request.originalUrl || request.url || '';
+    const skipped = shouldSkip(path);
+    const traceId = getHeader(request, 'x-trace-id') || randomUUID();
+    request.traceId = traceId;
+    if (!response.headersSent) {
+      response.setHeader('X-Trace-Id', traceId);
+    }
+
+    const caller = classifyCaller(path, request);
+    if (!skipped) {
+      this.metrics?.incHttpInFlight(caller);
+    }
+
     const startedAt = performance.now();
     let errorClass = '';
 
@@ -37,15 +61,28 @@ export class HttpObservabilityInterceptor implements NestInterceptor {
         },
       }),
       finalize(() => {
-        const path = request.originalUrl || request.url || '';
-        if (shouldSkip(path)) {
+        if (skipped) {
           return;
+        }
+        this.metrics?.decHttpInFlight(caller);
+        const durationMs = performance.now() - startedAt;
+        const routeTemplate = getRouteTemplate(request);
+        const finalCaller = classifyCaller(path, request);
+        this.metrics?.recordHttpRequest({
+          caller: finalCaller,
+          method: request.method,
+          route: routeTemplate,
+          statusCode: response.statusCode,
+          durationMs,
+        });
+        if (request.user?.friendCode) {
+          this.dau?.recordActiveUser('site', request.user.friendCode);
         }
         this.ingest.recordHttpRequest({
           method: request.method,
-          routeTemplate: getRouteTemplate(request),
+          routeTemplate,
           statusCode: response.statusCode,
-          durationMs: performance.now() - startedAt,
+          durationMs,
           requestBytes: parseContentLength(request.headers['content-length']),
           responseBytes: parseContentLength(
             response.getHeader('content-length'),
@@ -54,7 +91,7 @@ export class HttpObservabilityInterceptor implements NestInterceptor {
           ipHash: hashValue(getClientIp(request)),
           userAgentHash: hashValue(request.headers['user-agent']),
           errorClass,
-          traceId: getHeader(request, 'x-trace-id'),
+          traceId,
           requestId: getHeader(request, 'x-request-id') || randomUUID(),
         });
       }),
@@ -65,9 +102,27 @@ export class HttpObservabilityInterceptor implements NestInterceptor {
 function shouldSkip(path: string): boolean {
   return (
     path.includes('/observability/') ||
+    path.includes('/internal/metrics') ||
     path.includes('/swagger') ||
     path.endsWith('/health')
   );
+}
+
+function classifyCaller(path: string, request: AuthedRequest): HttpCallerType {
+  if (path.includes('/admin/') || path.endsWith('/admin')) {
+    return 'admin';
+  }
+  if (path.includes('/workers/') || path.endsWith('/workers')) {
+    return 'worker';
+  }
+  if (
+    request.user?.friendCode ||
+    path.includes('/me/') ||
+    path.endsWith('/me')
+  ) {
+    return 'user';
+  }
+  return 'public';
 }
 
 function getRouteTemplate(request: AuthedRequest): string {

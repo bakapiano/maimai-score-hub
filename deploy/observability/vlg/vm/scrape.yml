@@ -1,0 +1,42 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    cluster: maimai-score-hub
+    env: prod
+
+scrape_configs:
+  # Scrape EVERY backend replica individually via Docker DNS on backend_default
+  # so counters/histograms are never distorted by nginx LB round-robin.
+  - job_name: msh-backend
+    metrics_path: /api/v1/internal/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials: '%{METRICS_SCRAPE_TOKEN}'
+    dns_sd_configs:
+      - names:
+          - backend
+        type: A
+        port: 9050
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+
+  # Server 5 host CPU / Memory / Swap / Disk / Network metrics.
+  - job_name: node-exporter
+    scrape_interval: 15s
+    static_configs:
+      - targets:
+          - host.docker.internal:9100
+        labels:
+          host: server-5
+
+  # VictoriaLogs internal self-metrics (ingestion rate, storage size, RSS).
+  - job_name: victorialogs
+    scrape_interval: 30s
+    static_configs:
+      - targets:
+          - victorialogs:9428
+        labels:
+          host: server-5

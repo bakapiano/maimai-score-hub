@@ -1,6 +1,32 @@
+import { execSync } from "node:child_process";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
+
+function resolveAppVersion(): string {
+  const fromEnv = (
+    process.env.VITE_APP_VERSION ??
+    process.env.GITHUB_SHA?.slice(0, 7) ??
+    ""
+  ).trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  try {
+    const sha = execSync("git rev-parse --short HEAD", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (sha) {
+      return sha;
+    }
+  } catch {
+    // Fallback when building outside a git worktree.
+  }
+  return "dev";
+}
+
+const appVersion = resolveAppVersion();
 
 const apiProxyTarget =
   process.env.FRONTEND_API_PROXY_TARGET ?? "http://127.0.0.1:9050";
@@ -15,6 +41,9 @@ const cdnBaseUrl = (
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
   plugins: [react()],
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   experimental:
     command === "build" && cdnBaseUrl
       ? {

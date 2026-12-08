@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
@@ -42,6 +43,8 @@ import {
 } from './job.constants';
 import { JobFriendshipService } from './job-friendship.service';
 import { JobQueueService } from './job-queue.service';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
 import { toJobResponse, toWorkerJobResponse } from './job-response.mapper';
 import { BotStatusService } from '../../bots/services/bot-status.service';
@@ -142,6 +145,8 @@ export class JobService {
     private readonly routingControl: DxnetRoutingControlService,
     private readonly assignmentMutex: DxnetAssignmentMutexService,
     private readonly music: MusicService,
+    @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly dau?: DauService,
   ) {}
 
   async create(input: CreateDxnetJobInput) {
@@ -1213,6 +1218,22 @@ export class JobService {
       delayed,
       toStatus: updated.status,
     });
+    const isTerminal = ['completed', 'failed', 'canceled'].includes(
+      updated.status,
+    );
+    const totalDurationMs = isTerminal
+      ? Math.max(0, updated.updatedAt.getTime() - updated.createdAt.getTime())
+      : null;
+
+    this.recordPatchMetrics({
+      existing,
+      updated,
+      statusChanged,
+      stageChanged,
+      isTerminal,
+      totalDurationMs,
+    });
+
     this.observability.recordJobTimelineEvent({
       ts: updated.updatedAt,
       jobId: updated.id,
@@ -1224,15 +1245,71 @@ export class JobService {
       fromStage: stageChanged ? existing.stage : null,
       toStage: stageChanged ? updated.stage : null,
       botFriendCode: updated.botUserFriendCode,
-      durationMs: ['completed', 'failed', 'canceled'].includes(updated.status)
-        ? updated.updatedAt.getTime() - updated.createdAt.getTime()
-        : null,
+      durationMs: totalDurationMs,
       errorClass: updated.status === 'failed' ? 'dxnet_job_failed' : null,
       message: updated.error,
       attrs: {
         runAt: updated.runAt ? updated.runAt.toISOString() : '',
       },
     });
+  }
+
+  private recordPatchMetrics(input: {
+    existing: JobEntity;
+    updated: JobEntity;
+    statusChanged: boolean;
+    stageChanged: boolean;
+    isTerminal: boolean;
+    totalDurationMs: number | null;
+  }): void {
+    const {
+      existing,
+      updated,
+      statusChanged,
+      stageChanged,
+      isTerminal,
+      totalDurationMs,
+    } = input;
+    if (stageChanged && existing.stage && existing.updatedAt) {
+      const stageDurationSec = Math.max(
+        0,
+        (updated.updatedAt.getTime() - existing.updatedAt.getTime()) / 1000,
+      );
+      this.metrics?.recordJobStageDuration(
+        'dxnet',
+        existing.stage,
+        stageDurationSec,
+      );
+    }
+
+    if (!statusChanged || !isTerminal) {
+      return;
+    }
+
+    this.metrics?.recordJobTerminal({
+      kind: 'dxnet',
+      type: updated.jobType,
+      status: updated.status,
+      errorClass:
+        updated.status === 'failed'
+          ? updated.errorCode || 'dxnet_job_failed'
+          : null,
+      durationSeconds: totalDurationMs !== null ? totalDurationMs / 1000 : null,
+    });
+    if (updated.status === 'completed' && updated.jobType === 'update_score') {
+      this.dau?.recordActiveUser('sync', updated.friendCode);
+    }
+    if (
+      updated.status === 'failed' &&
+      (updated.jobType === 'send_friend_request' ||
+        updated.jobType === 'accept_friend_request')
+    ) {
+      this.metrics?.recordAuthLogin(
+        'dxnet_qr',
+        'failed',
+        updated.errorCode || 'dxnet_job_failed',
+      );
+    }
   }
 
   private buildPatchOperations(
