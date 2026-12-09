@@ -14,7 +14,10 @@ jest.mock('bullmq', () => ({
 }));
 
 import { providerDefault } from '../schemas/prober-export-state.schema';
-import { ProberExportService } from './prober-export.service';
+import {
+  classifyProberExportError,
+  ProberExportService,
+} from './prober-export.service';
 
 function leanQuery<T>(value: T) {
   const query: Record<string, jest.Mock> = {};
@@ -438,5 +441,23 @@ describe('ProberExportService', () => {
 
       expect(stateModel.bulkWrite).not.toHaveBeenCalled();
     });
+  });
+
+  describe('classifyProberExportError', () => {
+    it.each([
+      [true, 'LXNS responded 401', 'invalid_token'],
+      [false, 'LXNS responded 404: player not found', 'not_found_404'],
+      [false, 'HTTP 404 玩家不存在', 'not_found_404'],
+      [false, 'request timed out after 30s', 'timeout'],
+      [false, 'HTTP 429 rate limit exceeded', 'rate_limited'],
+      [false, 'Diving-fish responded 502 Bad Gateway', 'upstream_5xx'],
+      [false, 'fetch failed: ECONNRESET', 'network_error'],
+      [false, 'unexpected parse failure', 'other'],
+    ])(
+      'classifies invalidToken=%s message="%s" as %s',
+      (invalidToken, message, expected) => {
+        expect(classifyProberExportError(invalidToken, message)).toBe(expected);
+      },
+    );
   });
 });
