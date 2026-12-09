@@ -81,14 +81,14 @@
     {
       "id": 7,
       "type": "row",
-      "title": "端到端同步任务耗时与阶段拆解 (DXNet / Cabinet QR / Prober Export)",
+      "title": "端到端同步任务耗时与阶段拆解 (DXNet / AutoUpdate / Cabinet QR / Prober Export)",
       "gridPos": { "x": 0, "y": 18, "w": 24, "h": 1 },
       "collapsed": false
     },
     {
       "id": 8,
       "type": "timeseries",
-      "title": "任务端到端耗时 P50 / P95 (DXNet / Cabinet QR / Prober Export)",
+      "title": "任务端到端耗时 P50 / P95 (DXNet / AutoUpdate / Cabinet QR / Prober Export)",
       "datasource": { "type": "prometheus", "uid": "vm" },
       "gridPos": { "x": 0, "y": 19, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "s", "custom": { "lineWidth": 2 } } },

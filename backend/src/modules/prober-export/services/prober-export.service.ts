@@ -184,12 +184,15 @@ function isInvalidTokenError(
   return /LXNS responded 401/i.test(message);
 }
 
-function classifyProberExportError(
+export function classifyProberExportError(
   invalidToken: boolean,
   message: string,
 ): string {
   if (invalidToken) {
     return 'invalid_token';
+  }
+  if (/\b404\b|not found|玩家不存在|未找到/i.test(message)) {
+    return 'not_found_404';
   }
   if (/timeout|abort|timed out/i.test(message)) {
     return 'timeout';

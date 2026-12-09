@@ -94,8 +94,8 @@ groups:
               expression: B
               conditions:
                 - evaluator:
-                    type: lte
-                    params: [1]
+                    type: lt
+                    params: [2]
               refId: C
 
       - uid: msh-alert-dxnet-567-spike
@@ -278,8 +278,8 @@ groups:
               expression: B
               conditions:
                 - evaluator:
-                    type: gte
-                    params: [20]
+                    type: gt
+                    params: [19]
               refId: C
 
       - uid: msh-alert-server5-disk-high

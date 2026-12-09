@@ -196,14 +196,14 @@
     {
       "id": 19,
       "type": "timeseries",
-      "title": "机台绑定 (cabinet_bind) 与成绩同步 (dxnet / cabinet_qr) 成功率",
+      "title": "机台绑定 (cabinet_bind) 与成绩同步 (dxnet / cabinet_qr / auto_update) 成功率",
       "datasource": { "type": "prometheus", "uid": "vm" },
       "gridPos": { "x": 0, "y": 39, "w": 12, "h": 8 },
       "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2 } } },
       "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "min", "lastNotNull"] } },
       "targets": [
         { "refId": "A", "expr": "100 * sum(increase(msh_cabinet_bind_total{outcome=\"success\"}[1h])) / clamp_min(sum(increase(msh_cabinet_bind_total[1h])), 1)", "legendFormat": "cabinet_bind" },
-        { "refId": "B", "expr": "100 * sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr\",status=\"completed\"}[1h])) / clamp_min(sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr\"}[1h])), 1)", "legendFormat": "sync {{kind}}" }
+        { "refId": "B", "expr": "100 * sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr|auto_update\",status=\"completed\"}[1h])) / clamp_min(sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr|auto_update\"}[1h])), 1)", "legendFormat": "sync {{kind}}" }
       ]
     },
     {

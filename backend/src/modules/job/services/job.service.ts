@@ -104,6 +104,19 @@ function isAutoUpdateJob(job: Pick<JobEntity, 'routing' | 'context'>): boolean {
   );
 }
 
+function sanitizeAutoUpdateJobType(source: unknown): string {
+  if (source === 'auto_update_daily_full_update') {
+    return 'daily_full_update';
+  }
+  if (source === 'auto_update_settled_full_update') {
+    return 'settled_full_update';
+  }
+  if (source === 'auto_update_fcfs_score_window') {
+    return 'fcfs_score_update';
+  }
+  return 'auto_update_score';
+}
+
 function getDxnetTimelineEventName(input: {
   statusChanged: boolean;
   stageChanged: boolean;
@@ -1280,13 +1293,15 @@ export class JobService {
       isTerminal,
       totalDurationMs,
     } = input;
+    const autoUpdate = isAutoUpdateJob(updated);
+    const metricKind = autoUpdate ? 'auto_update' : 'dxnet';
     if (stageChanged && existing.stage && existing.updatedAt) {
       const stageDurationSec = Math.max(
         0,
         (updated.updatedAt.getTime() - existing.updatedAt.getTime()) / 1000,
       );
       this.metrics?.recordJobStageDuration(
-        'dxnet',
+        metricKind,
         existing.stage,
         stageDurationSec,
       );
@@ -1296,20 +1311,36 @@ export class JobService {
       return;
     }
 
+    this.recordTerminalJobMetrics(
+      updated,
+      totalDurationMs,
+      autoUpdate,
+      metricKind,
+    );
+  }
+
+  private recordTerminalJobMetrics(
+    updated: JobEntity,
+    totalDurationMs: number | null,
+    autoUpdate: boolean,
+    metricKind: 'dxnet' | 'auto_update',
+  ): void {
     this.metrics?.recordJobTerminal({
-      kind: 'dxnet',
-      type: updated.jobType,
+      kind: metricKind,
+      type: autoUpdate
+        ? sanitizeAutoUpdateJobType(updated.context?.source)
+        : updated.jobType,
       status: updated.status,
       errorClass:
         updated.status === 'failed'
-          ? updated.errorCode || 'dxnet_job_failed'
+          ? updated.errorCode || `${metricKind}_job_failed`
           : null,
       durationSeconds: totalDurationMs !== null ? totalDurationMs / 1000 : null,
     });
     if (
       updated.status === 'completed' &&
       updated.jobType === 'update_score' &&
-      !isAutoUpdateJob(updated)
+      !autoUpdate
     ) {
       this.dau?.recordActiveUser('sync', updated.friendCode);
     }

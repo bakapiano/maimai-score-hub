@@ -767,11 +767,11 @@ describe('JobService sync DAU accounting', () => {
       { ...base, status: 'completed', updatedAt } as unknown as JobEntity,
       { status: 'completed', execution },
     );
-    return dau;
+    return { dau, metrics };
   }
 
-  it('records sync DAU for user-initiated update_score completion', () => {
-    const dau = runCompletionPatch({
+  it('records sync DAU and kind=dxnet metric for user-initiated update_score completion', () => {
+    const { dau, metrics } = runCompletionPatch({
       routingSource: 'user_sync',
       context: null,
     });
@@ -780,6 +780,13 @@ describe('JobService sync DAU accounting', () => {
       'sync',
       '123456789012345',
     );
+    expect(metrics.recordJobTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'dxnet',
+        type: 'update_score',
+        status: 'completed',
+      }),
+    );
   });
 
   it.each([
@@ -787,23 +794,33 @@ describe('JobService sync DAU accounting', () => {
       'auto_update_daily_full_update',
       { source: 'auto_update_daily_full_update' },
       'auto_update',
+      'daily_full_update',
     ],
     [
       'auto_update_settled_full_update',
       { source: 'auto_update_settled_full_update' },
       'auto_update',
+      'settled_full_update',
     ],
     [
       'auto_update_fcfs_score_window',
       { source: 'auto_update_fcfs_score_window' },
       'auto_update',
+      'fcfs_score_update',
     ],
-    ['routing.source=auto_update', null, 'auto_update'],
+    ['routing.source=auto_update', null, 'auto_update', 'auto_update_score'],
   ])(
-    'skips sync DAU for background %s completion',
-    (_name, context, routingSource) => {
-      const dau = runCompletionPatch({ context, routingSource });
+    'skips sync DAU and records kind=auto_update metric for background %s completion',
+    (_name, context, routingSource, expectedType) => {
+      const { dau, metrics } = runCompletionPatch({ context, routingSource });
       expect(dau.recordActiveUser).not.toHaveBeenCalled();
+      expect(metrics.recordJobTerminal).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'auto_update',
+          type: expectedType,
+          status: 'completed',
+        }),
+      );
     },
   );
 });
