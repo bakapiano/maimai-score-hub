@@ -94,6 +94,16 @@ export interface RecentJobStats {
   avgDuration: number | null;
 }
 
+function isAutoUpdateJob(job: Pick<JobEntity, 'routing' | 'context'>): boolean {
+  if (job.routing?.source === 'auto_update') {
+    return true;
+  }
+  const contextSource = job.context?.source;
+  return (
+    typeof contextSource === 'string' && contextSource.startsWith('auto_update')
+  );
+}
+
 function getDxnetTimelineEventName(input: {
   statusChanged: boolean;
   stageChanged: boolean;
@@ -1296,7 +1306,11 @@ export class JobService {
           : null,
       durationSeconds: totalDurationMs !== null ? totalDurationMs / 1000 : null,
     });
-    if (updated.status === 'completed' && updated.jobType === 'update_score') {
+    if (
+      updated.status === 'completed' &&
+      updated.jobType === 'update_score' &&
+      !isAutoUpdateJob(updated)
+    ) {
       this.dau?.recordActiveUser('sync', updated.friendCode);
     }
     if (

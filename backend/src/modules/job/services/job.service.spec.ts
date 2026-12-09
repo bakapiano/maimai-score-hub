@@ -706,3 +706,104 @@ describe('JobService relationship capacity reservation', () => {
     });
   });
 });
+
+describe('JobService sync DAU accounting', () => {
+  function runCompletionPatch(overrides: {
+    context?: Record<string, unknown> | null;
+    routingSource?: string;
+  }) {
+    const metrics = {
+      recordJobStageDuration: jest.fn(),
+      recordJobTerminal: jest.fn(),
+      recordAuthLogin: jest.fn(),
+    };
+    const dau = { recordActiveUser: jest.fn() };
+    const service = new JobService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { recordJobTimelineEvent: jest.fn() } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      metrics as never,
+      dau as never,
+    );
+    const createdAt = new Date('2026-12-09T01:00:00.000Z');
+    const updatedAt = new Date('2026-12-09T01:00:30.000Z');
+    const base = {
+      id: 'job-sync-1',
+      friendCode: '123456789012345',
+      jobType: 'update_score',
+      stage: 'scrape_scores',
+      botUserFriendCode: '336560109012350',
+      error: null,
+      errorCode: null,
+      runAt: null,
+      context: overrides.context ?? null,
+      routing: overrides.routingSource
+        ? { source: overrides.routingSource }
+        : null,
+      createdAt,
+    };
+    (
+      service as unknown as {
+        recordPatchTimeline(
+          existing: JobEntity,
+          updated: JobEntity,
+          body: JobPatchBody,
+        ): void;
+      }
+    ).recordPatchTimeline(
+      {
+        ...base,
+        status: 'processing',
+        updatedAt: createdAt,
+      } as unknown as JobEntity,
+      { ...base, status: 'completed', updatedAt } as unknown as JobEntity,
+      { status: 'completed', execution },
+    );
+    return dau;
+  }
+
+  it('records sync DAU for user-initiated update_score completion', () => {
+    const dau = runCompletionPatch({
+      routingSource: 'user_sync',
+      context: null,
+    });
+    expect(dau.recordActiveUser).toHaveBeenCalledTimes(1);
+    expect(dau.recordActiveUser).toHaveBeenCalledWith(
+      'sync',
+      '123456789012345',
+    );
+  });
+
+  it.each([
+    [
+      'auto_update_daily_full_update',
+      { source: 'auto_update_daily_full_update' },
+      'auto_update',
+    ],
+    [
+      'auto_update_settled_full_update',
+      { source: 'auto_update_settled_full_update' },
+      'auto_update',
+    ],
+    [
+      'auto_update_fcfs_score_window',
+      { source: 'auto_update_fcfs_score_window' },
+      'auto_update',
+    ],
+    ['routing.source=auto_update', null, 'auto_update'],
+  ])(
+    'skips sync DAU for background %s completion',
+    (_name, context, routingSource) => {
+      const dau = runCompletionPatch({ context, routingSource });
+      expect(dau.recordActiveUser).not.toHaveBeenCalled();
+    },
+  );
+});
