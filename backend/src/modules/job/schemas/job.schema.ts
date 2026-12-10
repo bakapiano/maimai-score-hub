@@ -150,3 +150,31 @@ JobSchema.index(
   { 'routing.version': 1, status: 1, deadlineAt: 1 },
   { name: 'routing_status_deadline' },
 );
+
+// Active-queue partial indexes skip completed/failed/canceled rows (~99.9% of
+// the 7-day collection) while keeping key patterns distinct from existing prod
+// indexes so Mongoose autoIndex never hits IndexOptionsConflict.
+const ACTIVE_JOB_PARTIAL_FILTER = {
+  status: { $in: ['queued', 'processing'] },
+};
+JobSchema.index(
+  { status: 1, jobType: 1, createdAt: 1 },
+  {
+    name: 'active_status_jobType_createdAt',
+    partialFilterExpression: ACTIVE_JOB_PARTIAL_FILTER,
+  },
+);
+JobSchema.index(
+  { botUserFriendCode: 1, status: 1, 'routing.version': 1 },
+  {
+    name: 'active_bot_routing_status',
+    partialFilterExpression: ACTIVE_JOB_PARTIAL_FILTER,
+  },
+);
+JobSchema.index(
+  { status: 1, 'routing.version': 1, deadlineAt: 1 },
+  {
+    name: 'active_deadline_sweep',
+    partialFilterExpression: ACTIVE_JOB_PARTIAL_FILTER,
+  },
+);

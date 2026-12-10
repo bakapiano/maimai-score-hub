@@ -146,6 +146,36 @@ function sshRunRemoteScript(scriptFile, remoteArgs, cfg) {
   run("ssh", args, { input: scriptContent });
 }
 
+function stageFrontendDistWithoutSourcemaps(distDir, stagingDir, archiveMapDir) {
+  let mapCount = 0;
+  const walk = (relDir) => {
+    const srcDir = relDir ? path.join(distDir, relDir) : distDir;
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const relPath = relDir ? path.join(relDir, entry.name) : entry.name;
+      const srcPath = path.join(distDir, relPath);
+      if (entry.isDirectory()) {
+        walk(relPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (entry.name.endsWith(".map")) {
+        if (archiveMapDir) {
+          const mapDst = path.join(archiveMapDir, relPath);
+          fs.mkdirSync(path.dirname(mapDst), { recursive: true });
+          fs.copyFileSync(srcPath, mapDst);
+        }
+        mapCount += 1;
+        continue;
+      }
+      const dstPath = path.join(stagingDir, relPath);
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  };
+  walk("");
+  return mapCount;
+}
+
 function copyBackendStaging(stagingDir) {
   const excludes = new Set([
     path.normalize("backend/.env"),
@@ -249,10 +279,31 @@ function main() {
       }
       runNpm("frontend", ["run", "build"]);
 
+      const distDir = path.join(REPO_ROOT, "frontend", "dist");
+      const stagingDir = path.join(tmpDir, "frontend-staging");
+      fs.mkdirSync(stagingDir, { recursive: true });
+      const shortRelease = release.slice(0, 7);
+      const mapArchiveDir = path.join(
+        REPO_ROOT,
+        ".local-dev",
+        "sourcemaps",
+        shortRelease,
+      );
+      const strippedMaps = stageFrontendDistWithoutSourcemaps(
+        distDir,
+        stagingDir,
+        mapArchiveDir,
+      );
+      if (strippedMaps > 0) {
+        console.log(
+          `Archived ${strippedMaps} hidden sourcemap(s) to ${path.relative(REPO_ROOT, mapArchiveDir)} (excluded from webroot archive)`,
+        );
+      }
+
       const archiveName = `maimai-score-hub-frontend-${release}.tgz`;
       const localArchive = path.join(tmpDir, archiveName);
       const remoteArchive = `/tmp/${archiveName}`;
-      run("tar", ["-czf", localArchive, "-C", path.join(REPO_ROOT, "frontend", "dist"), "."]);
+      run("tar", ["-czf", localArchive, "-C", stagingDir, "."]);
       const sizeKb = (fs.statSync(localArchive).size / 1024).toFixed(1);
       console.log(`Packaged ${archiveName} (${sizeKb} KB)`);
 

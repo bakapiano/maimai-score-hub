@@ -21,6 +21,8 @@ describe('ProberExportJobSchema retention', () => {
       { status: 1, trigger: 1 },
       { status: 1, updatedAt: -1 },
       { createdAt: 1 },
+      { status: 1, claimedAt: 1, createdAt: 1 },
+      { status: 1, kind: 1, createdAt: 1 },
     ]);
     expect(indexes).toEqual(
       expect.arrayContaining([
@@ -43,6 +45,24 @@ describe('ProberExportJobSchema retention', () => {
         [
           { status: 1, updatedAt: -1 },
           expect.objectContaining({ name: 'status_updatedAt' }),
+        ],
+        [
+          { status: 1, claimedAt: 1, createdAt: 1 },
+          expect.objectContaining({
+            name: 'active_status_claimedAt_createdAt',
+            partialFilterExpression: {
+              status: { $in: ['queued', 'processing'] },
+            },
+          }),
+        ],
+        [
+          { status: 1, kind: 1, createdAt: 1 },
+          expect.objectContaining({
+            name: 'active_status_kind_createdAt',
+            partialFilterExpression: {
+              status: { $in: ['queued', 'processing'] },
+            },
+          }),
         ],
       ]),
     );

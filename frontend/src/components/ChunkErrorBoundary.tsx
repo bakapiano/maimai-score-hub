@@ -1,7 +1,11 @@
 import { Button, Center, Stack, Text } from "@mantine/core";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
-import { recordReactError } from "../utils/observability";
+import {
+  isChunkLoadError,
+  recordChunkLoadError,
+  recordReactError,
+} from "../utils/observability";
 
 type Props = {
   children: ReactNode;
@@ -32,6 +36,12 @@ export class ChunkErrorBoundary extends Component<Props, State> {
     const offlineNow =
       typeof navigator !== "undefined" && navigator.onLine === false;
     if (offlineNow) {
+      return;
+    }
+    if (isChunkLoadError(error)) {
+      recordChunkLoadError(error, {
+        boundary: "chunk_error_boundary",
+      });
       return;
     }
     recordReactError(error, info.componentStack, {

@@ -122,3 +122,23 @@ ProberExportJobSchema.index(
   { createdAt: 1 },
   { expireAfterSeconds: 7 * 24 * 60 * 60 },
 );
+
+// Active-queue partial indexes serve orphan-claim sweeps and manual-queue
+// repairs without traversing ~50k terminal rows in the 7-day collection.
+const ACTIVE_PROBER_EXPORT_PARTIAL_FILTER = {
+  status: { $in: ['queued', 'processing'] },
+};
+ProberExportJobSchema.index(
+  { status: 1, claimedAt: 1, createdAt: 1 },
+  {
+    name: 'active_status_claimedAt_createdAt',
+    partialFilterExpression: ACTIVE_PROBER_EXPORT_PARTIAL_FILTER,
+  },
+);
+ProberExportJobSchema.index(
+  { status: 1, kind: 1, createdAt: 1 },
+  {
+    name: 'active_status_kind_createdAt',
+    partialFilterExpression: ACTIVE_PROBER_EXPORT_PARTIAL_FILTER,
+  },
+);
