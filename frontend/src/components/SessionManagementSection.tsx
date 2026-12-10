@@ -18,10 +18,14 @@ import type { AuthSessionSummary } from "@maimai-score-hub/shared";
 import { useCallback, useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import {
+  readCachedSessions,
+  writeCachedSessions,
+} from "../utils/settingsSecurityCache";
+import { fetchSessions } from "../utils/settingsSecurityPrefetch";
 import { SettingsListSkeleton } from "./LoadingPlaceholders";
+import { SmoothHeightContainer } from "./SmoothHeightContainer";
 import dangerClasses from "./SettingsDangerControl.module.css";
-
-const sessionsMemoryCache = new Map<string, AuthSessionSummary[]>();
 
 type SessionManagementSectionProps = {
   token: string;
@@ -155,26 +159,26 @@ export function SessionManagementSection({
   token,
   refreshSignal = 0,
 }: SessionManagementSectionProps) {
-  const initialSessions = sessionsMemoryCache.get(token);
+  const initialSessions = readCachedSessions(token);
   const [sessions, setSessions] = useState<AuthSessionSummary[]>(
     () => initialSessions ?? [],
   );
-  const [loading, setLoading] = useState(() => initialSessions === undefined);
+  const [loading, setLoading] = useState(() => initialSessions === null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokingOthers, setRevokingOthers] = useState(false);
 
   const loadSessions = useCallback(async () => {
-    if (!sessionsMemoryCache.has(token)) {
+    const cached = readCachedSessions(token);
+    if (cached !== null) {
+      setSessions(cached);
+      setLoading(false);
+    } else {
       setLoading(true);
     }
     try {
-      const res = await usersApi.listSessions({
-        headers: { authorization: `Bearer ${token}` },
-      });
-      if (res.status === 200 && Array.isArray(res.body)) {
-        const next = res.body as AuthSessionSummary[];
-        sessionsMemoryCache.set(token, next);
-        setSessions(next);
+      const res = await fetchSessions(token);
+      if (res.ok) {
+        setSessions(res.items);
       }
     } catch {
       // Ignore transient load error; list stays empty or prior state.
@@ -205,7 +209,7 @@ export function SessionManagementSection({
       }
       setSessions((prev) => {
         const next = prev.filter((item) => item.id !== id);
-        sessionsMemoryCache.set(token, next);
+        writeCachedSessions(token, next);
         return next;
       });
       notifications.show({
@@ -240,7 +244,7 @@ export function SessionManagementSection({
       }
       setSessions((prev) => {
         const next = prev.filter((item) => item.current);
-        sessionsMemoryCache.set(token, next);
+        writeCachedSessions(token, next);
         return next;
       });
       notifications.show({
@@ -264,7 +268,7 @@ export function SessionManagementSection({
     <>
       <Divider my="xs" />
       <Stack gap="xs">
-        <Group justify="space-between" align="center" gap="xs">
+        <Group justify="space-between" align="center" gap="xs" mih={26}>
           <Group gap="xs">
             <IconDevices size={17} />
             <Text fw={600} size="sm">
@@ -285,24 +289,26 @@ export function SessionManagementSection({
           )}
         </Group>
 
-        {loading ? (
-          <SettingsListSkeleton count={2} />
-        ) : sessions.length === 0 ? (
-          <Text size="xs" c="dimmed">
-            暂无可管理的设备会话
-          </Text>
-        ) : (
-          <Stack gap="xs">
-            {sessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                revoking={revokingId === session.id}
-                onRevoke={(id) => void handleRevokeOne(id)}
-              />
-            ))}
-          </Stack>
-        )}
+        <SmoothHeightContainer>
+          {loading ? (
+            <SettingsListSkeleton count={2} variant="session" />
+          ) : sessions.length === 0 ? (
+            <Text size="xs" c="dimmed">
+              暂无可管理的设备会话
+            </Text>
+          ) : (
+            <Stack gap="xs">
+              {sessions.map((session) => (
+                <SessionRow
+                  key={session.id}
+                  session={session}
+                  revoking={revokingId === session.id}
+                  onRevoke={(id) => void handleRevokeOne(id)}
+                />
+              ))}
+            </Stack>
+          )}
+        </SmoothHeightContainer>
       </Stack>
     </>
   );

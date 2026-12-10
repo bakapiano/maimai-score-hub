@@ -75,20 +75,76 @@ export function HistoryCardListSkeleton({
   );
 }
 
-export function SettingsListSkeleton({ count = 2 }: { count?: number }) {
+export function SettingsListSkeleton({
+  count = 2,
+  variant = "default",
+}: {
+  count?: number;
+  variant?: "default" | "passkey" | "session";
+}) {
   return (
     <Stack gap="xs" aria-label="加载中" aria-busy="true">
-      {Array.from({ length: count }, (_, idx) => (
-        <Paper key={idx} withBorder radius="md" p="xs">
-          <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
-            <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
-              <Skeleton height={14} width="38%" radius="sm" />
-              <Skeleton height={11} width="62%" radius="sm" />
-            </Stack>
-            <Skeleton height={24} width={44} radius="sm" />
-          </Group>
-        </Paper>
-      ))}
+      {Array.from({ length: count }, (_, idx) => {
+        if (variant === "passkey") {
+          return (
+            <Paper key={idx} withBorder radius="md" p="xs">
+              <Group justify="space-between" align="flex-start" wrap="nowrap">
+                <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
+                  <Group gap="xs">
+                    <Skeleton height={16} width="34%" radius="sm" />
+                    <Skeleton height={16} width={44} radius="xl" />
+                  </Group>
+                  <Skeleton height={12} width="58%" radius="sm" />
+                  <Skeleton height={12} width="50%" radius="sm" />
+                </Stack>
+                <Group gap={4} wrap="nowrap">
+                  <Skeleton width={28} height={28} radius="sm" />
+                  <Skeleton width={28} height={28} radius="sm" />
+                </Group>
+              </Group>
+            </Paper>
+          );
+        }
+
+        if (variant === "session") {
+          return (
+            <Paper key={idx} withBorder radius="md" p="xs">
+              <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+                <Group gap="xs" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                  <Skeleton
+                    width={30}
+                    height={30}
+                    radius={8}
+                    style={{ flexShrink: 0 }}
+                  />
+                  <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
+                    <Group gap={6}>
+                      <Skeleton height={16} width="36%" radius="sm" />
+                      {idx === 0 && (
+                        <Skeleton height={16} width={52} radius="xl" />
+                      )}
+                    </Group>
+                    <Skeleton height={12} width="64%" radius="sm" />
+                  </Stack>
+                </Group>
+                {idx > 0 && <Skeleton height={22} width={40} radius="sm" />}
+              </Group>
+            </Paper>
+          );
+        }
+
+        return (
+          <Paper key={idx} withBorder radius="md" p="xs">
+            <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+              <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
+                <Skeleton height={14} width="38%" radius="sm" />
+                <Skeleton height={11} width="62%" radius="sm" />
+              </Stack>
+              <Skeleton height={24} width={44} radius="sm" />
+            </Group>
+          </Paper>
+        );
+      })}
     </Stack>
   );
 }
