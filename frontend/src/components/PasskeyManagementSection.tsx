@@ -25,10 +25,14 @@ import type { PasskeySummary } from "@maimai-score-hub/shared";
 import { useEffect, useState } from "react";
 
 import { usersApi } from "../api/appClient";
+import {
+  readCachedPasskeys,
+  writeCachedPasskeys,
+} from "../utils/settingsSecurityCache";
+import { fetchPasskeys } from "../utils/settingsSecurityPrefetch";
 import { SettingsListSkeleton } from "./LoadingPlaceholders";
+import { SmoothHeightContainer } from "./SmoothHeightContainer";
 import dangerClasses from "./SettingsDangerControl.module.css";
-
-const passkeysMemoryCache = new Map<string, PasskeySummary[]>();
 
 type PasskeyManagementSectionProps = {
   token: string;
@@ -271,7 +275,7 @@ function PasskeyContent({
   onDelete: (passkey: PasskeySummary) => void;
 }) {
   if (loading) {
-    return <SettingsListSkeleton count={1} />;
+    return <SettingsListSkeleton count={1} variant="passkey" />;
   }
   if (passkeys.length === 0) {
     return (
@@ -423,11 +427,11 @@ export function PasskeyManagementSection({
   hasPassword,
 }: PasskeyManagementSectionProps) {
   const supported = browserSupportsWebAuthn();
-  const initialPasskeys = passkeysMemoryCache.get(token);
+  const initialPasskeys = readCachedPasskeys(token);
   const [passkeys, setPasskeys] = useState<PasskeySummary[]>(
     () => initialPasskeys ?? [],
   );
-  const [loading, setLoading] = useState(() => initialPasskeys === undefined);
+  const [loading, setLoading] = useState(() => initialPasskeys === null);
   const [createOpened, setCreateOpened] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createName, setCreateName] = useState("");
@@ -441,22 +445,21 @@ export function PasskeyManagementSection({
 
   useEffect(() => {
     let cancelled = false;
-    const hasCached = passkeysMemoryCache.has(token);
-    if (!hasCached) {
+    const cached = readCachedPasskeys(token);
+    if (cached !== null) {
+      setPasskeys(cached);
+      setLoading(false);
+    } else {
       setLoading(true);
     }
-    void usersApi
-      .listPasskeys({
-        headers: { authorization: `Bearer ${token}` },
-      })
-      .then((res: { status: number; body: unknown }) => {
+    const hasCached = cached !== null;
+    void fetchPasskeys(token)
+      .then((res) => {
         if (cancelled) {
           return;
         }
-        if (res.status === 200) {
-          const next = res.body as PasskeySummary[];
-          passkeysMemoryCache.set(token, next);
-          setPasskeys(next);
+        if (res.ok) {
+          setPasskeys(res.items);
           return;
         }
         if (!hasCached) {
@@ -537,7 +540,7 @@ export function PasskeyManagementSection({
 
       setPasskeys((current) => {
         const next = [verifyResult.body as PasskeySummary, ...current];
-        passkeysMemoryCache.set(token, next);
+        writeCachedPasskeys(token, next);
         return next;
       });
       setCreateOpened(false);
@@ -577,7 +580,7 @@ export function PasskeyManagementSection({
         const next = current.map((passkey) =>
           passkey.id === updated.id ? updated : passkey,
         );
-        passkeysMemoryCache.set(token, next);
+        writeCachedPasskeys(token, next);
         return next;
       });
       setRenameTarget(null);
@@ -610,7 +613,7 @@ export function PasskeyManagementSection({
       }
       setPasskeys((current) => {
         const next = current.filter((passkey) => passkey.id !== deleteTarget.id);
-        passkeysMemoryCache.set(token, next);
+        writeCachedPasskeys(token, next);
         return next;
       });
       setDeleteTarget(null);
@@ -631,7 +634,7 @@ export function PasskeyManagementSection({
   return (
     <Box>
       <Divider mb="md" />
-      <Group justify="space-between" mb="xs">
+      <Group justify="space-between" mb="xs" mih={30}>
         <Group gap="xs">
           <IconKey size={17} />
           <Text fw={600} size="sm">
@@ -660,15 +663,17 @@ export function PasskeyManagementSection({
         count={passkeys.length}
       />
 
-      <PasskeyContent
-        loading={loading}
-        passkeys={passkeys}
-        onRename={(passkey) => {
-          setRenameTarget(passkey);
-          setRenameName(passkey.name);
-        }}
-        onDelete={setDeleteTarget}
-      />
+      <SmoothHeightContainer>
+        <PasskeyContent
+          loading={loading}
+          passkeys={passkeys}
+          onRename={(passkey) => {
+            setRenameTarget(passkey);
+            setRenameName(passkey.name);
+          }}
+          onDelete={setDeleteTarget}
+        />
+      </SmoothHeightContainer>
 
       <PasskeyModals
         createOpened={createOpened}

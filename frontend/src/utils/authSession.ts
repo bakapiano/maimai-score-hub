@@ -5,6 +5,7 @@ import {
   shouldProactivelyRefresh,
   type DecodedAccessTokenPayload,
 } from "./jwtPayload";
+import { clearSettingsSecurityCache } from "./settingsSecurityCache";
 
 export {
   decodeJwtPayload,
@@ -85,6 +86,7 @@ export function clearStoredSessionTokens() {
   } catch {
     // localStorage may be unavailable.
   }
+  clearSettingsSecurityCache();
 }
 
 async function performRefresh(): Promise<string | null> {

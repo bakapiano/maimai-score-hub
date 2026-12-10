@@ -21,7 +21,7 @@ import {
   IconSettings,
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import { HeaderProfileCard, type MiniProfile } from "../components/MiniProfileCard";
 import { AppHeader } from "../components/AppHeader";
@@ -30,6 +30,8 @@ import { PageHeader } from "../components/PageHeader";
 import { useAuth } from "../providers/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { getCachedProfile } from "../utils/offlineCache";
+import { SETTINGS_SECURITY_IDLE_TTL_MS } from "../utils/settingsSecurityCache";
+import { prefetchSettingsSecurityData } from "../utils/settingsSecurityPrefetch";
 import { useAndroidAppUpdate } from "../features/android-update/AndroidAppUpdateContext";
 
 type PageMeta = {
@@ -117,11 +119,13 @@ function MobileBottomNav({
   colorScheme,
   updateAvailable,
   onNavigate,
+  onPrefetchSettings,
 }: {
   pathname: string;
   colorScheme: "light" | "dark";
   updateAvailable: boolean;
   onNavigate: (to: string) => void;
+  onPrefetchSettings: () => void;
 }) {
   const items = [
     {
@@ -130,6 +134,7 @@ function MobileBottomNav({
       color: "blue",
       active: pathname === "/app/sync",
       onClick: () => onNavigate("/app/sync"),
+      onPrefetch: undefined,
     },
     {
       label: "成绩",
@@ -137,6 +142,7 @@ function MobileBottomNav({
       color: "grape",
       active: pathname === "/app/scores",
       onClick: () => onNavigate("/app/scores"),
+      onPrefetch: undefined,
     },
     {
       label: "设置",
@@ -145,6 +151,7 @@ function MobileBottomNav({
       active: pathname === "/app/settings",
       showUpdateDot: updateAvailable,
       onClick: () => onNavigate("/app/settings"),
+      onPrefetch: onPrefetchSettings,
     },
   ];
 
@@ -186,6 +193,8 @@ function MobileBottomNav({
             <UnstyledButton
               key={item.label}
               onClick={item.onClick}
+              onPointerEnter={item.onPrefetch}
+              onFocus={item.onPrefetch}
               aria-label={
                 item.showUpdateDot ? `${item.label}，有新版本` : item.label
               }
@@ -227,7 +236,43 @@ export default function AuthedLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { updateAvailable } = useAndroidAppUpdate();
-  const { clearToken, offline, setOffline, profile: authProfile } = useAuth();
+  const {
+    token,
+    clearToken,
+    offline,
+    setOffline,
+    profile: authProfile,
+  } = useAuth();
+  const handlePrefetchSettings = useCallback(() => {
+    if (!token || offline) {
+      return;
+    }
+    void prefetchSettingsSecurityData(token);
+  }, [token, offline]);
+
+  useEffect(() => {
+    if (!token || offline || location.pathname === "/app/settings") {
+      return;
+    }
+    const run = () => {
+      void prefetchSettingsSecurityData(token, {
+        ttlMs: SETTINGS_SECURITY_IDLE_TTL_MS,
+      });
+    };
+    const idleApi = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout?: number },
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idleApi.requestIdleCallback === "function") {
+      const id = idleApi.requestIdleCallback(run, { timeout: 2500 });
+      return () => idleApi.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(run, 1500);
+    return () => window.clearTimeout(timer);
+  }, [token, offline, location.pathname]);
   // useMantineColorScheme returns the raw setting ("light" | "dark" |
   // "auto"). For visual conditionals like the header background we need
   // the RESOLVED scheme — useComputedColorScheme resolves "auto" against
@@ -268,6 +313,8 @@ export default function AuthedLayout() {
   const profileMenuItems = (
     <Menu.Item
       leftSection={<IconSettings size={16} />}
+      onMouseEnter={handlePrefetchSettings}
+      onFocus={handlePrefetchSettings}
       onClick={() => navigate("/app/settings")}
     >
       网站设置
@@ -305,6 +352,7 @@ export default function AuthedLayout() {
                   const isDisabled = offline && page.to === "/app/sync";
                   const showUpdateDot =
                     updateAvailable && page.to === "/app/settings";
+                  const isSettingsLink = page.to === "/app/settings";
                   return (
                     <NavLink
                       key={page.to}
@@ -312,6 +360,12 @@ export default function AuthedLayout() {
                       to={page.to}
                       px="md"
                       label={page.label}
+                      onMouseEnter={
+                        isSettingsLink ? handlePrefetchSettings : undefined
+                      }
+                      onFocus={
+                        isSettingsLink ? handlePrefetchSettings : undefined
+                      }
                       aria-label={
                         showUpdateDot ? `${page.label}，有新版本` : page.label
                       }
@@ -430,6 +484,7 @@ export default function AuthedLayout() {
         colorScheme={colorScheme}
         updateAvailable={updateAvailable}
         onNavigate={(to) => navigate(to)}
+        onPrefetchSettings={handlePrefetchSettings}
       />
     </AppShell>
   );
