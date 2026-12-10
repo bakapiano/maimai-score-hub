@@ -129,6 +129,13 @@
   }
 }
 
+/* Keep desktop root scrollbar gutter stable so tall <-> short route/tab switches never jitter horizontally */
+@media (min-width: 48.0625em) {
+  html {
+    scrollbar-gutter: stable;
+  }
+}
+
 /* Prevent Mantine AppShell.Main from creating its own scrollbar */
 .mantine-AppShell-main {
   overflow: visible !important;

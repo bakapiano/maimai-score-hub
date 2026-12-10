@@ -22,6 +22,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useTransition,
   type MutableRefObject,
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -157,9 +158,21 @@ function cacheSyncLatestWhenIdle(data: CachedSyncLatest) {
   }, 1000);
 }
 
+function preloadScoreTab(tab: ScoreTab) {
+  if (tab === "levels") {
+    void loadLevelScoresTab().catch(() => undefined);
+  } else if (tab === "versions") {
+    void loadVersionScoresTab().catch(() => undefined);
+  } else if (tab === "history") {
+    void loadScoreHistoryTab().catch(() => undefined);
+  } else if (tab === "all") {
+    void loadAllScoresTab().catch(() => undefined);
+  }
+}
+
 function TabLoadingFallback() {
   return (
-    <Center mih="30dvh">
+    <Center mih="70dvh">
       <BrandLoader compact />
     </Center>
   );
@@ -167,26 +180,29 @@ function TabLoadingFallback() {
 
 function useScoreTab() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [isPending, startTransition] = useTransition();
   const activeTab = parseScoreTab(searchParams.get("tab"));
   const setActiveTab = useCallback(
     (next: string | null) => {
       const tab = parseScoreTab(next);
-      setSearchParams(
-        (prev) => {
-          const updated = new URLSearchParams(prev);
-          if (tab === "best") {
-            updated.delete("tab");
-          } else {
-            updated.set("tab", tab);
-          }
-          return updated;
-        },
-        { replace: true },
-      );
+      startTransition(() => {
+        setSearchParams(
+          (prev) => {
+            const updated = new URLSearchParams(prev);
+            if (tab === "best") {
+              updated.delete("tab");
+            } else {
+              updated.set("tab", tab);
+            }
+            return updated;
+          },
+          { replace: true },
+        );
+      });
     },
-    [setSearchParams],
+    [setSearchParams, startTransition],
   );
-  return { activeTab, setActiveTab };
+  return { activeTab, setActiveTab, isPending };
 }
 
 function EmptySyncOverlay({ offline }: { offline: boolean }) {
@@ -226,6 +242,7 @@ function EmptySyncOverlay({ offline }: { offline: boolean }) {
 function ScorePageTabs({
   activeTab,
   setActiveTab,
+  isPending,
   scores,
   musics,
   lastSyncAt,
@@ -234,12 +251,14 @@ function ScorePageTabs({
 }: {
   activeTab: ScoreTab;
   setActiveTab: (next: string | null) => void;
+  isPending: boolean;
   scores: SyncScore[];
   musics: MusicRow[];
   lastSyncAt: string | null;
   loading: boolean;
   error: string | null;
 }) {
+  const panelClassName = isPending ? "msh-view-pending" : undefined;
   return (
     <Tabs
       value={activeTab}
@@ -256,32 +275,49 @@ function ScorePageTabs({
           <span className={classes.tabLabelFull}>B50</span>
           <span className={classes.tabLabelShort}>B50</span>
         </Tabs.Tab>
-        <Tabs.Tab value="levels" leftSection={<IconChartBar size={16} />}>
+        <Tabs.Tab
+          value="levels"
+          leftSection={<IconChartBar size={16} />}
+          onMouseEnter={() => preloadScoreTab("levels")}
+          onFocus={() => preloadScoreTab("levels")}
+        >
           <span className={classes.tabLabelFull}>按等级</span>
           <span className={classes.tabLabelShort}>等级</span>
         </Tabs.Tab>
         <Tabs.Tab
           value="versions"
           leftSection={<IconCalendarStar size={16} />}
+          onMouseEnter={() => preloadScoreTab("versions")}
+          onFocus={() => preloadScoreTab("versions")}
         >
           <span className={classes.tabLabelFull}>按版本</span>
           <span className={classes.tabLabelShort}>版本</span>
         </Tabs.Tab>
-        <Tabs.Tab value="history" leftSection={<IconHistory size={16} />}>
+        <Tabs.Tab
+          value="history"
+          leftSection={<IconHistory size={16} />}
+          onMouseEnter={() => preloadScoreTab("history")}
+          onFocus={() => preloadScoreTab("history")}
+        >
           <span className={classes.tabLabelFull}>成绩历史</span>
           <span className={classes.tabLabelShort}>历史</span>
         </Tabs.Tab>
-        <Tabs.Tab value="all" leftSection={<IconList size={16} />}>
+        <Tabs.Tab
+          value="all"
+          leftSection={<IconList size={16} />}
+          onMouseEnter={() => preloadScoreTab("all")}
+          onFocus={() => preloadScoreTab("all")}
+        >
           <span className={classes.tabLabelFull}>全部成绩</span>
           <span className={classes.tabLabelShort}>全部</span>
         </Tabs.Tab>
       </Tabs.List>
 
-      <Tabs.Panel value="best" pt="md">
+      <Tabs.Panel value="best" pt="md" className={panelClassName}>
         <Best50Tab scores={scores} loading={loading} />
       </Tabs.Panel>
 
-      <Tabs.Panel value="levels" pt="md">
+      <Tabs.Panel value="levels" pt="md" className={panelClassName}>
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
             <LevelScoresTab
@@ -294,7 +330,7 @@ function ScorePageTabs({
         </ChunkErrorBoundary>
       </Tabs.Panel>
 
-      <Tabs.Panel value="versions" pt="md">
+      <Tabs.Panel value="versions" pt="md" className={panelClassName}>
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
             <VersionScoresTab
@@ -307,7 +343,7 @@ function ScorePageTabs({
         </ChunkErrorBoundary>
       </Tabs.Panel>
 
-      <Tabs.Panel value="history" pt="md">
+      <Tabs.Panel value="history" pt="md" className={panelClassName}>
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
             <ScoreHistoryTab />
@@ -315,7 +351,7 @@ function ScorePageTabs({
         </ChunkErrorBoundary>
       </Tabs.Panel>
 
-      <Tabs.Panel value="all" pt="md">
+      <Tabs.Panel value="all" pt="md" className={panelClassName}>
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
             <AllScoresTab scores={scores} loading={loading} error={error} />
@@ -545,7 +581,7 @@ function useScoreSyncData(
 export default function ScorePage() {
   const { token, offline, profile } = useAuth();
   const { musics, loading: musicLoading, ensureAliasesLoaded } = useMusic();
-  const { activeTab, setActiveTab } = useScoreTab();
+  const { activeTab, setActiveTab, isPending } = useScoreTab();
   const { scores, lastSyncAt, loading, error, hasSync } = useScoreSyncData(
     token,
     offline,
@@ -579,6 +615,7 @@ export default function ScorePage() {
           <ScorePageTabs
             activeTab={activeTab}
             setActiveTab={setActiveTab}
+            isPending={isPending}
             scores={scores}
             musics={musics}
             lastSyncAt={lastSyncAt}
