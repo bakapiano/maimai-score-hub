@@ -257,15 +257,25 @@ describe('JobQueueService deadline fencing', () => {
       service as unknown as { sweepDeadlines(): Promise<void> }
     ).sweepDeadlines();
 
+    const findCalls = jobModel.find.mock.calls as unknown as Array<
+      [Record<string, unknown>]
+    >;
+    expect(findCalls[0][0]).toMatchObject({
+      'routing.version': 2,
+      status: { $in: ['queued', 'processing'] },
+    });
+
     const calls = jobModel.updateOne.mock.calls as unknown as Array<
       [Record<string, unknown>, Record<string, unknown>]
     >;
     const filter = calls[0][0] as unknown as {
       id: string;
+      status: { $in: string[] };
       deadlineAt: { $lte: unknown };
       completionPending: unknown;
     };
     expect(filter.id).toBe('deadline-job');
+    expect(filter.status).toEqual({ $in: ['queued', 'processing'] });
     expect(filter.deadlineAt.$lte).toBeInstanceOf(Date);
     expect(filter.completionPending).toEqual({ $ne: true });
   });

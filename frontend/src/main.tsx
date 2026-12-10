@@ -6,24 +6,13 @@ import App from "./App.tsx";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { registerServiceWorker } from "./registerServiceWorker";
+import { handleVitePreloadError } from "./utils/prefetchChunks";
 
 const LEGACY_HOST = "maimai.bakapiano.com";
 const CANONICAL_ORIGIN = "https://maiscorehub.bakapiano.com";
-const PRELOAD_RELOAD_KEY = "msh_preload_reload_at";
 
-window.addEventListener("vite:preloadError", (event) => {
-  event.preventDefault();
-  const now = Date.now();
-  try {
-    const previous = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) ?? 0);
-    if (Number.isFinite(previous) && now - previous < 60_000) {
-      return;
-    }
-    sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(now));
-  } catch {
-    // Reload still provides recovery when session storage is unavailable.
-  }
-  window.location.reload();
+window.addEventListener("vite:preloadError", () => {
+  handleVitePreloadError();
 });
 
 if (window.location.hostname === LEGACY_HOST) {

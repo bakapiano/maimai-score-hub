@@ -109,8 +109,9 @@ export function readCachedLastSyncSummary(): SyncPageLastSyncInfo | null {
   return normalizeLastSync(getCachedSyncLatestSummary());
 }
 
-export function readCachedLastSyncWhenIdle() {
-  return runWhenIdle(() => normalizeLastSync(getCachedSyncLatest()), 300);
+export async function readCachedLastSyncWhenIdle(): Promise<SyncPageLastSyncInfo | null> {
+  await runWhenIdle(() => undefined, 300);
+  return normalizeLastSync(await getCachedSyncLatest());
 }
 
 export function rememberLastSync(
@@ -122,20 +123,18 @@ export function rememberLastSync(
   }
 
   if (Array.isArray(data?.scores)) {
-    scheduleIdleTask(
-      () =>
-        cacheSyncLatest({
-          id: normalized.id,
-          scores: data.scores ?? [],
-          createdAt: normalized.createdAt,
-          updatedAt: normalized.updatedAt,
-          lastMergedAt: normalized.lastMergedAt,
-          scoreUpdatedAt: normalized.scoreUpdatedAt,
-          scoreVersion: normalized.scoreVersion,
-          autoExportResult: normalized.autoExportResult,
-        }),
-      1000,
-    );
+    scheduleIdleTask(() => {
+      void cacheSyncLatest({
+        id: normalized.id,
+        scores: data.scores ?? [],
+        createdAt: normalized.createdAt,
+        updatedAt: normalized.updatedAt,
+        lastMergedAt: normalized.lastMergedAt,
+        scoreUpdatedAt: normalized.scoreUpdatedAt,
+        scoreVersion: normalized.scoreVersion,
+        autoExportResult: normalized.autoExportResult,
+      });
+    }, 1000);
   }
   return normalized;
 }

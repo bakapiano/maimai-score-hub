@@ -79,6 +79,9 @@ export default defineConfig(({ command }) => ({
     // blank screen before React and frontend observability can start.
     target: "chrome77",
     cssCodeSplit: false,
+    // Emit hidden sourcemaps (no //# sourceMappingURL comment in bundles).
+    // Deploy scripts archive .map files locally and strip them from public webroot.
+    sourcemap: "hidden",
     rollupOptions: {
       output: {
         manualChunks(id) {

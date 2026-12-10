@@ -30,6 +30,9 @@ find "$WEB_ROOT/frontend-releases" \
       if [ -d "$PREVIOUS_DIR/assets" ]; then
         for PREVIOUS_ASSET in "$PREVIOUS_DIR"/assets/*; do
           [ -f "$PREVIOUS_ASSET" ] || continue
+          case "$PREVIOUS_ASSET" in
+            *.map) continue ;;
+          esac
           TARGET_ASSET="$INCOMING/assets/$(basename "$PREVIOUS_ASSET")"
           if [ ! -e "$TARGET_ASSET" ]; then
             cp -a -- "$PREVIOUS_ASSET" "$TARGET_ASSET"
@@ -37,6 +40,9 @@ find "$WEB_ROOT/frontend-releases" \
         done
       fi
     done
+# Defense-in-depth: never expose hidden sourcemaps in the public webroot.
+find "$INCOMING" -type f -name '*.map' -delete
+test -z "$(find "$INCOMING" -type f -name '*.map' -print -quit)"
 chmod -R a+rX "$INCOMING"
 
 if [ -d "$RELEASE_DIR" ]; then

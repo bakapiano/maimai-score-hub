@@ -7,6 +7,8 @@ import {
   flushObservability,
   installObservability,
   isAbortError,
+  isChunkLoadError,
+  recordChunkLoadError,
   recordPageView,
   recordReactError,
   setObservabilityContext,
@@ -393,6 +395,47 @@ test("recordPageView includes routeTemplate & displayMode and flushes with Autho
       "Bearer jwt-token-abc",
       "Bearer jwt-token-abc",
     ]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("chunk load errors are classified as networkError=true, jsError=false, and bare cross-origin Script error. is dropped", async () => {
+  const harness = setupBrowserHarness({ standaloneMedia: false });
+  try {
+    installObservability();
+    setObservabilityContext({ routeTemplate: "/app/scores" });
+
+    const dynamicImportErr = new TypeError(
+      "Failed to fetch dynamically imported module: https://cdn.maiscorehub.bakapiano.com/assets/AllScoresTab-abc.js",
+    );
+    assert.equal(isChunkLoadError(dynamicImportErr), true);
+    assert.equal(isChunkLoadError(new TypeError("Cannot read properties of null")), false);
+
+    recordChunkLoadError(dynamicImportErr, { boundary: "chunk_error_boundary" });
+
+    // Unhandled rejection from a dynamic import chunk load -> networkError, not jsError
+    const rejectionListeners = harness.listeners.get("unhandledrejection") ?? [];
+    for (const fn of rejectionListeners) {
+      fn({ reason: new Error("Importing a module script failed.") });
+    }
+
+    // Bare opaque cross-origin "Script error." -> suppressed
+    const errorListeners = harness.listeners.get("error") ?? [];
+    for (const fn of errorListeners) {
+      fn({ error: null, message: "Script error.", filename: "", lineno: 0, colno: 0 });
+    }
+
+    await flushObservability();
+    assert.equal(harness.rumBatches.length, 1);
+    const events = harness.rumBatches[0]!;
+    assert.equal(events.length, 2);
+    for (const ev of events) {
+      assert.equal(ev.jsError, false);
+      assert.equal(ev.networkError, true);
+    }
+    assert.equal(events[0]!.attrs?.boundary, "chunk_error_boundary");
+    assert.equal(events[1]!.attrs?.source, "unhandledrejection");
   } finally {
     harness.cleanup();
   }

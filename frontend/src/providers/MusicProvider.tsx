@@ -48,11 +48,15 @@ function areMusicListsEqual(a: MusicRow[], b: MusicRow[]) {
 }
 
 function cacheMusicListWhenIdle(musics: MusicRow[]) {
-  scheduleIdleTask(() => cacheMusicList(musics), 1000);
+  scheduleIdleTask(() => {
+    void cacheMusicList(musics);
+  }, 1000);
 }
 
 function cacheMusicAliasesWhenIdle(aliases: MusicAliasEntry[]) {
-  scheduleIdleTask(() => cacheMusicAliases(aliases), 1200);
+  scheduleIdleTask(() => {
+    void cacheMusicAliases(aliases);
+  }, 1200);
 }
 
 function isValidAliasEntry(entry: unknown): entry is MusicAliasEntry {
@@ -114,20 +118,45 @@ async function requestMusicAliasList() {
 
 export function MusicProvider({ children }: { children: React.ReactNode }) {
   const { offline } = useAuth();
-  const [musics, setMusics] = useState<MusicRow[]>(
-    () => getCachedMusicList<MusicRow>() ?? [],
-  );
-  const [aliases, setAliases] = useState<MusicAliasEntry[]>(
-    () => getCachedMusicAliases<MusicAliasEntry>() ?? [],
-  );
+  const [musics, setMusics] = useState<MusicRow[]>([]);
+  const [aliases, setAliases] = useState<MusicAliasEntry[]>([]);
   const musicsRef = useRef<MusicRow[]>(musics);
+  const musicsFetchedRef = useRef(false);
   const aliasesFetchedRef = useRef(false);
-  const [loading, setLoading] = useState(() => musics.length === 0 && !offline);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      getCachedMusicList<MusicRow>(),
+      getCachedMusicAliases<MusicAliasEntry>(),
+    ]).then(([cachedMusics, cachedAliases]) => {
+      if (cancelled) {
+        return;
+      }
+      if (cachedMusics && cachedMusics.length > 0 && !musicsFetchedRef.current) {
+        musicsRef.current = cachedMusics;
+        setMusics(cachedMusics);
+        setLoading(false);
+      } else if (offline) {
+        setLoading(false);
+      }
+      if (
+        cachedAliases &&
+        cachedAliases.length > 0 &&
+        !aliasesFetchedRef.current
+      ) {
+        setAliases(cachedAliases);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [offline]);
 
   const loadMusics = useCallback(async () => {
     if (offline) {
-      setLoading(false);
       return;
     }
     if (musicsRef.current.length === 0) {
@@ -137,6 +166,7 @@ export function MusicProvider({ children }: { children: React.ReactNode }) {
 
     try {
       const nextMusics = await requestMusicList();
+      musicsFetchedRef.current = true;
       cacheMusicListWhenIdle(nextMusics);
       setMusics((current) =>
         areMusicListsEqual(current, nextMusics) ? current : nextMusics,

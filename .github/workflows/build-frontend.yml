@@ -53,11 +53,21 @@ jobs:
           test -s dist/.well-known/assetlinks.json
           node -e "JSON.parse(require('fs').readFileSync('dist/.well-known/assetlinks.json', 'utf8'))"
 
+      - name: Upload hidden sourcemaps (private CI artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-sourcemaps
+          path: frontend/dist/**/*.map
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Upload production bundle
         uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
-          path: frontend/dist
+          path: |
+            frontend/dist
+            !frontend/dist/**/*.map
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1

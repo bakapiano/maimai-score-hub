@@ -103,14 +103,14 @@ function isCacheOwnedByCurrentUser(
   );
 }
 
-function readCachedScores(
+async function readCachedScores(
   offline: boolean,
   friendCode?: string | null,
-): HydratedScoreCache | null {
+): Promise<HydratedScoreCache | null> {
   if (!isCacheOwnedByCurrentUser(offline, friendCode)) {
     return null;
   }
-  const cached = getCachedSyncLatest();
+  const cached = await getCachedSyncLatest();
   if (!cached) {
     return null;
   }
@@ -152,7 +152,9 @@ function isSameRenderedSync(
 }
 
 function cacheSyncLatestWhenIdle(data: CachedSyncLatest) {
-  scheduleIdleTask(() => cacheSyncLatest(data), 1000);
+  scheduleIdleTask(() => {
+    void cacheSyncLatest(data);
+  }, 1000);
 }
 
 function TabLoadingFallback() {
@@ -376,42 +378,31 @@ function useScoreSyncData(
   offline: boolean,
   friendCode: string | null,
 ) {
-  const [initialCache] = useState<HydratedScoreCache | null>(() =>
-    readCachedScores(offline, friendCode),
-  );
-  const [scores, setScores] = useState<SyncScore[]>(
-    () => initialCache?.scores ?? [],
-  );
-  const [lastSyncAt, setLastSyncAt] = useState<string | null>(
-    () => initialCache?.lastSyncAt ?? null,
-  );
-  const [loading, setLoading] = useState(
-    () => !initialCache && Boolean(token || offline),
-  );
+  const [scores, setScores] = useState<SyncScore[]>([]);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => Boolean(token || offline));
   const [error, setError] = useState<string | null>(null);
 
   const hasSync = Boolean(lastSyncAt) || scores.length > 0;
   const hasSyncRef = useRef(hasSync);
+  const cacheHydratedRef = useRef(false);
   const lastFetchedAtRef = useRef<number>(0);
-  const lastVersionRef = useRef<number | null>(
-    initialCache?.scoreVersion ?? null,
-  );
-  const lastSyncAtRef = useRef<string | null>(initialCache?.lastSyncAt ?? null);
-  const cachedEtagRef = useRef<string | null>(initialCache?.etag ?? null);
-  const cachedRawRef = useRef<CachedSyncLatest | null>(
-    initialCache?.raw ?? null,
-  );
+  const lastVersionRef = useRef<number | null>(null);
+  const lastSyncAtRef = useRef<string | null>(null);
+  const cachedEtagRef = useRef<string | null>(null);
+  const cachedRawRef = useRef<CachedSyncLatest | null>(null);
 
   useEffect(() => {
     hasSyncRef.current = hasSync;
   }, [hasSync]);
 
-  const applyCachedScores = useCallback(() => {
-    const cached = readCachedScores(offline, friendCode);
+  const applyCachedScores = useCallback(async () => {
+    const cached = await readCachedScores(offline, friendCode);
     if (!cached) {
       return false;
     }
 
+    hasSyncRef.current = Boolean(cached.lastSyncAt) || cached.scores.length > 0;
     setScores(cached.scores);
     setLastSyncAt(cached.lastSyncAt);
     lastVersionRef.current = cached.scoreVersion;
@@ -483,17 +474,25 @@ function useScoreSyncData(
     [clearScoresIfEmpty],
   );
 
-  const fallbackToCacheOrClear = useCallback(() => {
-    if (!applyCachedScores()) {
+  const fallbackToCacheOrClear = useCallback(async () => {
+    if (!(await applyCachedScores())) {
       clearScoresIfEmpty();
     }
   }, [applyCachedScores, clearScoresIfEmpty]);
 
   const loadScores = useCallback(
     async (options: { force?: boolean } = {}) => {
+      if (!cacheHydratedRef.current) {
+        cacheHydratedRef.current = true;
+        const hydrated = await applyCachedScores();
+        if (hydrated) {
+          setLoading(false);
+        }
+      }
+
       if (offline) {
         if (!hasSyncRef.current) {
-          fallbackToCacheOrClear();
+          await fallbackToCacheOrClear();
         }
         setLoading(false);
         return;
@@ -521,17 +520,17 @@ function useScoreSyncData(
         if (latestRes.status !== 404 && !hasSyncRef.current) {
           setError(`获取成绩失败 (HTTP ${latestRes.status})`);
         }
-        fallbackToCacheOrClear();
+        await fallbackToCacheOrClear();
       } catch (err) {
         if (!hasSyncRef.current) {
           setError((err as Error)?.message ?? "请求失败");
         }
-        fallbackToCacheOrClear();
+        await fallbackToCacheOrClear();
       } finally {
         setLoading(false);
       }
     },
-    [applyLatestSuccess, fallbackToCacheOrClear, offline, token],
+    [applyCachedScores, applyLatestSuccess, fallbackToCacheOrClear, offline, token],
   );
 
   useEffect(() => {

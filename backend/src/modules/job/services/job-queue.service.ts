@@ -508,7 +508,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     const jobs = await this.jobModel
       .find({
         'routing.version': 2,
-        status: { $nin: TERMINAL_STATUSES },
+        status: { $in: ['queued', 'processing'] },
         deadlineAt: { $lte: now },
       })
       .limit(this.queueRepairBatchSize)
@@ -525,7 +525,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
         {
           id: job.id,
           'routing.deliveryEpoch': job.routing?.deliveryEpoch,
-          status: { $nin: TERMINAL_STATUSES },
+          status: { $in: ['queued', 'processing'] },
           deadlineAt: { $lte: now },
           completionPending:
             job.completionPending === true ? true : { $ne: true },

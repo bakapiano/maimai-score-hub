@@ -1,4 +1,16 @@
+import {
+  MAX_ERROR_MESSAGE_LENGTH,
+  MAX_ERROR_STACK_LENGTH,
+  extractErrorDetails,
+  hashString,
+  isAbortError,
+  isChunkLoadError,
+  isOpaqueCrossOriginScriptError,
+  truncateText,
+} from "./observabilityErrors.ts";
 import { createUuid } from "./uuid.ts";
+
+export { isAbortError, isChunkLoadError, truncateText };
 
 type AttrValue = string | number | boolean | null;
 type Attrs = Record<string, AttrValue | AttrValue[]>;
@@ -51,8 +63,6 @@ const ACCESS_TOKEN_KEY = "netbot_token";
 const SESSION_KEY = "msh_observability_session";
 const MAX_BATCH_SIZE = 50;
 const FLUSH_INTERVAL_MS = 10_000;
-const MAX_ERROR_MESSAGE_LENGTH = 300;
-const MAX_ERROR_STACK_LENGTH = 1500;
 const TRACE_HEADER = "X-Trace-Id";
 
 let currentRoute = "/";
@@ -95,20 +105,6 @@ export function detectDisplayMode(): DisplayMode {
   }
 }
 
-export function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== "object") {
-    return false;
-  }
-  return "name" in err && (err as { name?: unknown }).name === "AbortError";
-}
-
-export function truncateText(value: string, maxLength: number): string {
-  if (!value) {
-    return "";
-  }
-  return value.length > maxLength ? value.slice(0, maxLength) : value;
-}
-
 export function installObservability(): void {
   if (installed || typeof window === "undefined") {
     return;
@@ -138,6 +134,26 @@ export function recordRumEvent(event: Omit<RumEvent, "sessionId">): void {
   if (rumQueue.length >= MAX_BATCH_SIZE) {
     void flushObservability();
   }
+}
+
+export function recordChunkLoadError(error: unknown, attrs?: Attrs): void {
+  if (isAbortError(error)) {
+    return;
+  }
+  const details = extractErrorDetails(error, "ChunkLoadError");
+  recordRumEvent({
+    routeTemplate: currentRoute,
+    jsError: false,
+    networkError: true,
+    errorName: details.name,
+    errorMessage: truncateText(details.message, MAX_ERROR_MESSAGE_LENGTH),
+    errorMessageHash: hashString(details.message),
+    errorStack: truncateText(details.stack, MAX_ERROR_STACK_LENGTH),
+    attrs: {
+      source: "chunk_load",
+      ...(attrs ?? {}),
+    },
+  });
 }
 
 export function recordReactError(
@@ -461,7 +477,7 @@ function recordFetchRum(
 
 function installErrorObservers(): void {
   window.addEventListener("error", (event) => {
-    if (isAbortError(event.error)) {
+    if (isAbortError(event.error) || isOpaqueCrossOriginScriptError(event)) {
       return;
     }
     const details = event.error
@@ -493,6 +509,10 @@ function installErrorObservers(): void {
   window.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
     if (isAbortError(reason)) {
+      return;
+    }
+    if (isChunkLoadError(reason)) {
+      recordChunkLoadError(reason, { source: "unhandledrejection" });
       return;
     }
     const details = extractErrorDetails(reason, "UnhandledRejection");
@@ -580,50 +600,6 @@ function observePerformance(
     } as PerformanceObserverInit);
   } catch {
     // Unsupported browser or entry type.
-  }
-}
-
-function extractErrorDetails(
-  err: unknown,
-  fallbackName: string,
-): { name: string; message: string; stack: string } {
-  if (err instanceof Error) {
-    return {
-      name: err.name || fallbackName,
-      message: err.message || "",
-      stack: err.stack || "",
-    };
-  }
-  if (err && typeof err === "object") {
-    const record = err as {
-      name?: unknown;
-      message?: unknown;
-      stack?: unknown;
-    };
-    return {
-      name:
-        typeof record.name === "string" && record.name
-          ? record.name
-          : fallbackName,
-      message:
-        typeof record.message === "string"
-          ? record.message
-          : safeStringify(err),
-      stack: typeof record.stack === "string" ? record.stack : "",
-    };
-  }
-  return {
-    name: fallbackName,
-    message: err === undefined || err === null ? "" : String(err),
-    stack: "",
-  };
-}
-
-function safeStringify(value: unknown): string {
-  try {
-    return String(value);
-  } catch {
-    return "";
   }
 }
 
@@ -735,14 +711,6 @@ function toPathname(url: string): string {
   } catch {
     return url.split("?")[0] || url;
   }
-}
-
-function hashString(value: string): string {
-  let hash = 5381;
-  for (let i = 0; i < value.length; i++) {
-    hash = (hash * 33) ^ value.charCodeAt(i);
-  }
-  return (hash >>> 0).toString(16);
 }
 
 function getBrowser(): string {
