@@ -101,6 +101,45 @@ describe('JobQueueService JetStream enqueue & wake', () => {
       { msgID: expect.stringMatching(/^job-shared-e1-w\d+$/) as unknown },
     );
   });
+
+  it('ignores JetStream "sequence N not found" errors when removing already-acked deliveries', async () => {
+    const redis = redisMock();
+    redis.store.set('dxnet:js-delivery:job-done-e1', {
+      seq: 65,
+      subject: 'dxnet.v2.shared.interactive',
+    });
+    const nats = natsMock();
+    nats.streams.deleteMessage.mockRejectedValueOnce(
+      new Error('sequence 65 not found'),
+    );
+    const service = new JobQueueService(
+      {} as never,
+      {} as never,
+      redis as never,
+      nats as never,
+      {
+        get: jest
+          .fn()
+          .mockImplementation((_key: string, fallback?: unknown) => fallback),
+      } as never,
+    );
+
+    await expect(
+      service.removeCurrentDelivery({
+        id: 'job-done',
+        status: 'failed',
+        botUserFriendCode: null,
+        routing: {
+          version: 2,
+          deliveryEpoch: 1,
+          lane: 'interactive',
+          assignmentMode: 'claim',
+          deliveryMode: 'shared',
+        },
+      } as never),
+    ).resolves.toBeUndefined();
+    expect(redis.del).toHaveBeenCalledWith('dxnet:js-delivery:job-done-e1');
+  });
 });
 
 describe('JobQueueService claim repair', () => {

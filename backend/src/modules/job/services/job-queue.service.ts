@@ -81,12 +81,17 @@ function isStreamNotFoundError(err: unknown): boolean {
 
 function isMessageNotFoundError(err: unknown): boolean {
   const msg = errorMessage(err).toLowerCase();
-  const code = (err as { api_error?: { err_code?: number } })?.api_error
+  const apiCode = (err as { api_error?: { err_code?: number } })?.api_error
     ?.err_code;
+  const rawCode = (err as { code?: unknown })?.code;
+  const errCode =
+    typeof rawCode === 'string' || typeof rawCode === 'number'
+      ? String(rawCode)
+      : '';
   return (
-    code === 10037 ||
-    msg.includes('no message found') ||
-    msg.includes('message not found') ||
+    apiCode === 10037 ||
+    errCode === '404' ||
+    msg.includes('not found') ||
     msg.includes('404')
   );
 }
@@ -586,7 +591,11 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
         },
       );
       if (result.modifiedCount > 0) {
-        await this.removeCurrentDelivery(job);
+        await this.removeCurrentDelivery(job).catch((err) => {
+          this.logger.warn(
+            `failed to remove deadlined DXNet delivery ${job.id}: ${errorMessage(err)}`,
+          );
+        });
       }
     }
   }
