@@ -18,11 +18,11 @@ export const CARD_RADIUS = "md" as const;
 export const MSH_ENTER_DURATION_MS = 180;
 export const MSH_MOTION_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
-const systemSans = PROFILE_CARD_FONT;
+const appFontFamily = `'Inter Variable', 'MiSans', 'PingFang SC', 'Hiragino Sans', 'Microsoft YaHei', ${PROFILE_CARD_FONT}`;
 
 export const appTheme = createTheme({
-  fontFamily: systemSans,
-  headings: { fontFamily: systemSans },
+  fontFamily: appFontFamily,
+  headings: { fontFamily: appFontFamily },
   components: {
     Card: Card.extend({
       defaultProps: { radius: CARD_RADIUS, shadow: "none" },

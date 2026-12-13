@@ -195,7 +195,10 @@
 .aliasBadge {
   max-width: 100%;
   height: auto;
-  padding-block: 4px;
+  padding: 4px 10px;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  line-height: 1.4;
   text-transform: none;
 }
 
