@@ -1,4 +1,4 @@
-import type { SyncScore } from '../../sync/schemas/sync.schema';
+import type { SyncScore } from '../../sync/sync.types';
 import {
   renderBest50Image,
   renderLevelScoresImage,
@@ -110,15 +110,15 @@ describe('ScoreExportService rating headers', () => {
           ]
         : scores;
       const before = JSON.stringify(snapshot);
-      const syncQuery = {
-        sort: jest.fn(),
-        lean: jest.fn().mockResolvedValue({ scores: snapshot }),
-      };
-      syncQuery.sort.mockReturnValue(syncQuery);
 
-      const historyQuery = {
-        sort: jest.fn(),
-        lean: jest.fn().mockResolvedValue([
+      const syncs = {
+        getLatestWithScores: jest.fn().mockResolvedValue({ scores: snapshot }),
+      };
+      const musicService = {
+        findAll: jest.fn().mockResolvedValue(musics),
+      };
+      const scoreHistory = {
+        listRawObservedBetween: jest.fn().mockResolvedValue([
           {
             id: 'change-1',
             friendCode: FRIEND_CODE,
@@ -132,16 +132,11 @@ describe('ScoreExportService rating headers', () => {
           },
         ]),
       };
-      historyQuery.sort.mockReturnValue(historyQuery);
 
       const service = new ScoreExportService(
-        { findOne: jest.fn().mockReturnValue(syncQuery) } as never,
-        {
-          find: jest.fn().mockReturnValue({
-            lean: jest.fn().mockResolvedValue(musics),
-          }),
-        } as never,
-        { find: jest.fn().mockReturnValue(historyQuery) } as never,
+        syncs as never,
+        musicService as never,
+        scoreHistory as never,
         {} as never,
         {
           findByFriendCode: jest.fn().mockResolvedValue({ profile }),

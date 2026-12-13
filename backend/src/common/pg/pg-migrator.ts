@@ -26,7 +26,9 @@ export function loadPgMigrations(dir = PG_MIGRATIONS_DIR): PgMigrationFile[] {
     .filter((f) => /^\d{4}_.+\.sql$/.test(f))
     .sort()
     .map((name) => {
-      const sql = readFileSync(join(dir, name), 'utf8');
+      // Normalize line endings so Windows (CRLF checkout) and Linux builds
+      // produce the same checksum for the same committed migration.
+      const sql = readFileSync(join(dir, name), 'utf8').replace(/\r\n/g, '\n');
       return {
         name,
         sql,

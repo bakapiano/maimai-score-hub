@@ -1,47 +1,52 @@
-import { BotStatusService } from './bot-status.service';
 import { getDxnetWorkerQueueNames } from '@maimai-score-hub/shared';
+import { BotStatusService } from './bot-status.service';
 
 describe('BotStatusService routing registration', () => {
   it('clears a stale worker registration when heartbeat metadata is absent', async () => {
-    const botStatusModel = {
-      find: jest.fn().mockReturnValue({
-        lean: jest.fn().mockReturnValue({
-          exec: jest.fn().mockResolvedValue([
-            {
-              friendCode: '123',
-              workerId: 'stale-worker',
-              revision: 'stale-revision',
-              consumersReady: ['one'],
-              friendCount: 1,
-            },
-          ]),
+    const onConflictDoUpdate = jest.fn().mockResolvedValue(undefined);
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    const pg = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockResolvedValue([
+              {
+                friendCode: '123',
+                workerId: 'stale-worker',
+                revision: 'stale-revision',
+                consumersReady: ['one'],
+                friendCount: 1,
+                friendsUpdatedAt: null,
+              },
+            ]),
+          }),
         }),
-      }),
-      bulkWrite: jest.fn().mockResolvedValue({}),
+        insert: jest.fn().mockReturnValue({ values }),
+      },
     };
-    const service = new BotStatusService(
-      {} as never,
-      botStatusModel as never,
-      {} as never,
-    );
+    const service = new BotStatusService(pg as never, {} as never);
     try {
       await service.report([{ friendCode: '123', available: true }]);
-      const calls = botStatusModel.bulkWrite.mock.calls as unknown as Array<
-        [Array<{ updateOne: { update: { $set: Record<string, unknown> } } }>]
+      const calls = values.mock.calls as unknown as Array<
+        [Array<Record<string, unknown>>]
       >;
-      const operations = calls[0][0];
-      expect(operations[0].updateOne.update.$set).toMatchObject({
+      const insertedRows = calls[0][0];
+      expect(insertedRows[0]).toMatchObject({
+        friendCode: '123',
+        available: true,
+        friendCount: 1,
         workerId: null,
         revision: null,
         consumersReady: [],
       });
+      expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
     } finally {
       service.onModuleDestroy();
     }
   });
 
   it('requires the exact shared and per-Bot pinned consumer set', () => {
-    const service = new BotStatusService({} as never, {} as never, {} as never);
+    const service = new BotStatusService({} as never, {} as never);
     const friendCode = '123';
     const consumersReady = getDxnetWorkerQueueNames(friendCode);
     try {

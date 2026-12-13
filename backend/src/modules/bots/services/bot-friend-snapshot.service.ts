@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, eq, gte, inArray, sql } from 'drizzle-orm';
 
-import { BotStatusEntity } from '../schemas/bot-status.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { botStatuses } from '../../../common/pg/schema';
 
 export interface BotFriendRow {
   friendCode: string;
@@ -12,10 +12,7 @@ export interface BotFriendRow {
 
 @Injectable()
 export class BotFriendSnapshotService {
-  constructor(
-    @InjectModel(BotStatusEntity.name)
-    private readonly botStatusModel: Model<BotStatusEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   /** Full-overwrite per bot. Workers call this when they have a friend list. */
   async report(
@@ -23,22 +20,24 @@ export class BotFriendSnapshotService {
     friends: BotFriendRow[],
     updatedAt = new Date(),
   ): Promise<void> {
-    await this.botStatusModel.updateOne(
-      { friendCode: botFriendCode },
-      {
-        $set: {
+    await this.pg.db
+      .insert(botStatuses)
+      .values({
+        friendCode: botFriendCode,
+        available: true,
+        lastReportedAt: updatedAt,
+        friends,
+        friendCount: friends.length,
+        friendsUpdatedAt: updatedAt,
+      })
+      .onConflictDoUpdate({
+        target: botStatuses.friendCode,
+        set: {
           friends,
           friendCount: friends.length,
           friendsUpdatedAt: updatedAt,
         },
-        $setOnInsert: {
-          friendCode: botFriendCode,
-          available: true,
-          lastReportedAt: updatedAt,
-        },
-      },
-      { upsert: true },
-    );
+      });
   }
 
   async get(botFriendCode: string): Promise<{
@@ -46,26 +45,37 @@ export class BotFriendSnapshotService {
     friends: BotFriendRow[];
     updatedAt: Date | null;
   } | null> {
-    const doc = await this.botStatusModel
-      .findOne({ friendCode: botFriendCode })
-      .select({ friendCode: 1, friends: 1, friendsUpdatedAt: 1 })
-      .lean();
-    if (!doc) {
+    const [row] = await this.pg.db
+      .select({
+        friendCode: botStatuses.friendCode,
+        friends: botStatuses.friends,
+        friendsUpdatedAt: botStatuses.friendsUpdatedAt,
+      })
+      .from(botStatuses)
+      .where(eq(botStatuses.friendCode, botFriendCode))
+      .limit(1);
+    if (!row) {
       return null;
     }
     return {
-      botFriendCode: doc.friendCode,
-      friends: doc.friends ?? [],
-      updatedAt: doc.friendsUpdatedAt ?? null,
+      botFriendCode: row.friendCode,
+      friends: row.friends ?? [],
+      updatedAt: row.friendsUpdatedAt ?? null,
     };
   }
 
   async hasFriend(botFriendCode: string, friendCode: string): Promise<boolean> {
-    const doc = await this.botStatusModel
-      .findOne({ friendCode: botFriendCode, 'friends.friendCode': friendCode })
-      .select({ _id: 1 })
-      .lean();
-    return !!doc;
+    const [row] = await this.pg.db
+      .select({ friendCode: botStatuses.friendCode })
+      .from(botStatuses)
+      .where(
+        and(
+          eq(botStatuses.friendCode, botFriendCode),
+          sql`${botStatuses.friends} @> ${JSON.stringify([{ friendCode }])}::jsonb`,
+        ),
+      )
+      .limit(1);
+    return !!row;
   }
 
   async findBotHavingFriend(
@@ -76,14 +86,16 @@ export class BotFriendSnapshotService {
       return null;
     }
 
-    const docs = await this.botStatusModel
-      .find({
-        friendCode: { $in: botFriendCodes },
-        'friends.friendCode': friendCode,
-      })
-      .select({ friendCode: 1, _id: 0 })
-      .lean();
-    const hits = new Set(docs.map((d) => d.friendCode));
+    const rows = await this.pg.db
+      .select({ friendCode: botStatuses.friendCode })
+      .from(botStatuses)
+      .where(
+        and(
+          inArray(botStatuses.friendCode, botFriendCodes),
+          sql`${botStatuses.friends} @> ${JSON.stringify([{ friendCode }])}::jsonb`,
+        ),
+      );
+    const hits = new Set(rows.map((d) => d.friendCode));
     return (
       botFriendCodes.find((botFriendCode) => hits.has(botFriendCode)) ?? null
     );
@@ -97,15 +109,17 @@ export class BotFriendSnapshotService {
     if (botFriendCodes.length === 0) {
       return null;
     }
-    const docs = await this.botStatusModel
-      .find({
-        friendCode: { $in: botFriendCodes },
-        friendsUpdatedAt: { $gte: freshAfter },
-        'friends.friendCode': friendCode,
-      })
-      .select({ friendCode: 1, _id: 0 })
-      .lean();
-    const hits = new Set(docs.map((doc) => doc.friendCode));
+    const rows = await this.pg.db
+      .select({ friendCode: botStatuses.friendCode })
+      .from(botStatuses)
+      .where(
+        and(
+          inArray(botStatuses.friendCode, botFriendCodes),
+          gte(botStatuses.friendsUpdatedAt, freshAfter),
+          sql`${botStatuses.friends} @> ${JSON.stringify([{ friendCode }])}::jsonb`,
+        ),
+      );
+    const hits = new Set(rows.map((doc) => doc.friendCode));
     return botFriendCodes.find((code) => hits.has(code)) ?? null;
   }
 

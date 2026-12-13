@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 
+import { botStatuses, dailyProductMetrics } from '../../../common/pg/schema';
 import {
   DauService,
   formatShanghaiDate,
@@ -67,52 +68,51 @@ function createDauHarness() {
       },
     ),
   };
-  const dailyModel = {
-    findOne: jest.fn((query: { date: string }) => ({
-      select: () => ({
-        lean: () => ({
-          exec: () => Promise.resolve(savedDocs.get(query.date) ?? null),
+  const pg = {
+    query: jest.fn().mockResolvedValue([
+      {
+        total: 100,
+        cabinet_bound: 42,
+        auto_update_enabled: 18,
+        prober_configured: 27,
+      },
+    ]),
+    db: {
+      select: jest.fn(() => ({
+        from: jest.fn((table: unknown) => {
+          if (table === botStatuses) {
+            return Promise.resolve([
+              {
+                friendCode: '848172199864100',
+                workerId: 'dxnet-worker-1',
+                available: true,
+                friendCount: 15,
+                lastReportedAt: new Date(),
+              },
+            ]);
+          }
+          if (table === dailyProductMetrics) {
+            return {
+              where: jest.fn(() => ({
+                limit: jest.fn(() => {
+                  const yesterday = savedDocs.get('2026-12-07');
+                  return Promise.resolve(yesterday ? [yesterday] : []);
+                }),
+              })),
+            };
+          }
+          return Promise.resolve([]);
         }),
-      }),
-    })),
-    updateOne: jest.fn(
-      (filter: { date: string }, update: { $set: Record<string, unknown> }) => {
-        savedDocs.set(filter.date, update.$set);
-        return Promise.resolve({ acknowledged: true });
-      },
-    ),
-  };
-  const userModel = {
-    countDocuments: jest.fn((filter: Record<string, unknown>) => ({
-      exec: () => {
-        if ('cabinetUserId' in filter) {
-          return Promise.resolve(42);
-        }
-        if ('autoUpdate' in filter) {
-          return Promise.resolve(18);
-        }
-        if ('$or' in filter) {
-          return Promise.resolve(27);
-        }
-        return Promise.resolve(100);
-      },
-    })),
-  };
-  const botStatusModel = {
-    find: jest.fn(() => ({
-      lean: () => ({
-        exec: () =>
-          Promise.resolve([
-            {
-              friendCode: '848172199864100',
-              workerId: 'dxnet-worker-1',
-              available: true,
-              friendCount: 15,
-              lastReportedAt: new Date(),
-            },
-          ]),
-      }),
-    })),
+      })),
+      insert: jest.fn(() => ({
+        values: jest.fn((row: Record<string, unknown>) => ({
+          onConflictDoUpdate: jest.fn(() => {
+            savedDocs.set(String(row.date), row);
+            return Promise.resolve(undefined);
+          }),
+        })),
+      })),
+    },
   };
   const config = {
     get: jest.fn((key: string) => (key === 'NODE_ENV' ? 'test' : undefined)),
@@ -122,9 +122,7 @@ function createDauHarness() {
     redis as never,
     leases as never,
     metrics,
-    dailyModel as never,
-    userModel as never,
-    botStatusModel as never,
+    pg as never,
     config,
   );
   return { service, metrics, savedDocs, leases };

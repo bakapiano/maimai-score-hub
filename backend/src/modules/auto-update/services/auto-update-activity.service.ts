@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, eq } from 'drizzle-orm';
 
-import { AutoUpdateProbeStateEntity } from '../schemas/auto-update-probe-state.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { autoUpdateProbeStates } from '../../../common/pg/schema';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
 const SCHEDULER_VERSION = 'rival-first-v1';
@@ -10,8 +10,7 @@ const SCHEDULER_VERSION = 'rival-first-v1';
 @Injectable()
 export class AutoUpdateActivityService {
   constructor(
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly stateModel: Model<AutoUpdateProbeStateEntity>,
+    private readonly pg: PgService,
     private readonly timing: AutoUpdateSchedulerTimingService,
   ) {}
 
@@ -19,16 +18,19 @@ export class AutoUpdateActivityService {
     friendCode: string;
     at: Date;
   }): Promise<void> {
-    await this.stateModel.updateOne(
-      { friendCode: input.friendCode, enabled: true },
-      {
-        $set: {
-          lastAutoUpdateActivityAt: input.at,
-          pendingFullUpdateAt: this.nextSettledFullUpdateAt(input.at),
-          schedulerVersion: SCHEDULER_VERSION,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({
+        lastAutoUpdateActivityAt: input.at,
+        pendingFullUpdateAt: this.nextSettledFullUpdateAt(input.at),
+        schedulerVersion: SCHEDULER_VERSION,
+      })
+      .where(
+        and(
+          eq(autoUpdateProbeStates.friendCode, input.friendCode),
+          eq(autoUpdateProbeStates.enabled, true),
+        ),
+      );
   }
 
   private nextSettledFullUpdateAt(at: Date): Date {

@@ -1,12 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 
-import { MusicEntity } from '../../music/schemas/music.schema';
-import type { MusicDocument } from '../../music/schemas/music.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { musics } from '../../../common/pg/schema';
 import {
   buildDivingFishDocs,
   buildIdMap,
@@ -48,10 +46,7 @@ export class CoverService {
   private readonly baseDir = join(process.cwd(), 'covers');
   private readonly thumbInFlight = new Map<string, Promise<string | null>>();
 
-  constructor(
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicDocument>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   private padId(id: string) {
     return id.length < 5 ? id.padStart(5, '0') : id;
@@ -329,9 +324,9 @@ export class CoverService {
     signal?.throwIfAborted();
     this.logger.log(`Using diving-fish music data source, force=${force}`);
 
-    const musics = await this.musicModel.find().select({ id: 1 }).lean();
+    const musicRows = await this.pg.db.select({ id: musics.id }).from(musics);
     const summary: SyncSummary = {
-      total: musics.length,
+      total: musicRows.length,
       saved: 0,
       skipped: 0,
       failed: 0,
@@ -341,7 +336,7 @@ export class CoverService {
     await this.ensureDir();
 
     const targets = await this.selectSyncTargets(
-      musics,
+      musicRows,
       force,
       summary,
       signal,

@@ -1,12 +1,16 @@
 import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { getDxnetWorkerQueueNames } from '@maimai-score-hub/shared';
+import { and, count, eq, inArray, lt, or, sql } from 'drizzle-orm';
+
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  botStatuses,
+  jobs,
+} from '../../../common/pg/schema';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
-import { JobEntity } from '../../job/schemas/job.schema';
 import { MetricsService } from '../../observability/services/metrics.service';
-import { BotStatusEntity } from '../schemas/bot-status.schema';
-import { getDxnetWorkerQueueNames } from '@maimai-score-hub/shared';
 
 export interface BotStatus {
   friendCode: string;
@@ -29,7 +33,7 @@ const DXNET_BOT_SOFT_FRIEND_LIMIT = 50;
 
 /**
  * Bot 状态管理服务
- * 存储 Worker 上报的 Bot 可用性信息（MongoDB），并定期清理分配给不可用 Bot 的任务
+ * 存储 Worker 上报的 Bot 可用性信息（PostgreSQL），并定期清理分配给不可用 Bot 的任务
  */
 @Injectable()
 export class BotStatusService implements OnModuleDestroy {
@@ -45,10 +49,7 @@ export class BotStatusService implements OnModuleDestroy {
   private static readonly REPORT_TIMEOUT_MS = 5 * 60 * 1000;
 
   constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
-    @InjectModel(BotStatusEntity.name)
-    private readonly botStatusModel: Model<BotStatusEntity>,
+    private readonly pg: PgService,
     private readonly leases: RedisLeaseService,
     @Optional() private readonly metrics?: MetricsService,
   ) {
@@ -76,42 +77,51 @@ export class BotStatusService implements OnModuleDestroy {
       consumersReady?: string[];
     }[],
   ): Promise<void> {
+    if (bots.length === 0) {
+      return;
+    }
+
     const now = new Date();
 
     // 查询上报前的 Bot 状态，用于保留本次未上报的派生字段
     const friendCodes = bots.map((b) => b.friendCode);
-    const previousDocs = await this.botStatusModel
-      .find({ friendCode: { $in: friendCodes } })
-      .lean()
-      .exec();
+    const previousDocs = await this.pg.db
+      .select()
+      .from(botStatuses)
+      .where(inArray(botStatuses.friendCode, friendCodes));
     const previousMap = new Map(previousDocs.map((d) => [d.friendCode, d]));
 
-    // 执行 bulkWrite 更新状态
-    const ops = bots.map((bot) => {
+    const rows = bots.map((bot) => {
       const prev = previousMap.get(bot.friendCode);
       const friendsUpdatedAt = parseDateOrNull(bot.friendsUpdatedAt);
 
       return {
-        updateOne: {
-          filter: { friendCode: bot.friendCode },
-          update: {
-            $set: {
-              available: bot.available,
-              lastReportedAt: now,
-              friendCount: bot.friendCount ?? prev?.friendCount ?? null,
-              friendsUpdatedAt:
-                friendsUpdatedAt ?? prev?.friendsUpdatedAt ?? null,
-              workerId: bot.workerId ?? null,
-              revision: bot.revision ?? null,
-              consumersReady: bot.consumersReady ?? [],
-            },
-          },
-          upsert: true,
-        },
+        friendCode: bot.friendCode,
+        available: bot.available,
+        lastReportedAt: now,
+        friendCount: bot.friendCount ?? prev?.friendCount ?? null,
+        friendsUpdatedAt: friendsUpdatedAt ?? prev?.friendsUpdatedAt ?? null,
+        workerId: bot.workerId ?? null,
+        revision: bot.revision ?? null,
+        consumersReady: bot.consumersReady ?? [],
       };
     });
 
-    await this.botStatusModel.bulkWrite(ops);
+    await this.pg.db
+      .insert(botStatuses)
+      .values(rows)
+      .onConflictDoUpdate({
+        target: botStatuses.friendCode,
+        set: {
+          available: sql`excluded.available`,
+          lastReportedAt: sql`excluded.last_reported_at`,
+          friendCount: sql`excluded.friend_count`,
+          friendsUpdatedAt: sql`excluded.friends_updated_at`,
+          workerId: sql`excluded.worker_id`,
+          revision: sql`excluded.revision`,
+          consumersReady: sql`excluded.consumers_ready`,
+        },
+      });
 
     for (const bot of bots) {
       const prev = previousMap.get(bot.friendCode);
@@ -141,7 +151,7 @@ export class BotStatusService implements OnModuleDestroy {
    */
   async getAll(): Promise<BotStatus[]> {
     const now = Date.now();
-    const docs = await this.botStatusModel.find().lean().exec();
+    const docs = await this.pg.db.select().from(botStatuses);
 
     return docs.map((doc) => {
       const timeSinceReport = now - new Date(doc.lastReportedAt).getTime();
@@ -168,7 +178,11 @@ export class BotStatusService implements OnModuleDestroy {
    * 获取指定 bot 的好友数量
    */
   async getFriendCount(friendCode: string): Promise<number | null> {
-    const doc = await this.botStatusModel.findOne({ friendCode }).lean().exec();
+    const [doc] = await this.pg.db
+      .select({ friendCount: botStatuses.friendCount })
+      .from(botStatuses)
+      .where(eq(botStatuses.friendCode, friendCode))
+      .limit(1);
     return doc?.friendCount ?? null;
   }
 
@@ -197,7 +211,10 @@ export class BotStatusService implements OnModuleDestroy {
    * 更新指定 bot 的备注
    */
   async updateRemark(friendCode: string, remark: string | null): Promise<void> {
-    await this.botStatusModel.updateOne({ friendCode }, { $set: { remark } });
+    await this.pg.db
+      .update(botStatuses)
+      .set({ remark })
+      .where(eq(botStatuses.friendCode, friendCode));
   }
 
   /**
@@ -209,10 +226,10 @@ export class BotStatusService implements OnModuleDestroy {
     friendCode: string,
     cabinetUserId: number | null,
   ): Promise<void> {
-    await this.botStatusModel.updateOne(
-      { friendCode },
-      { $set: { cabinetUserId } },
-    );
+    await this.pg.db
+      .update(botStatuses)
+      .set({ cabinetUserId })
+      .where(eq(botStatuses.friendCode, friendCode));
   }
 
   /**
@@ -225,13 +242,15 @@ export class BotStatusService implements OnModuleDestroy {
   async remove(friendCode: string): Promise<{
     botStatusDeleted: number;
   }> {
-    const botRes = await this.botStatusModel.deleteOne({ friendCode });
+    const deleted = await this.pg.db
+      .delete(botStatuses)
+      .where(eq(botStatuses.friendCode, friendCode))
+      .returning({ friendCode: botStatuses.friendCode });
+    const botStatusDeleted = deleted.length;
     this.logger.log(
-      `removed bot fc=${friendCode}: botStatus=${botRes.deletedCount}`,
+      `removed bot fc=${friendCode}: botStatus=${botStatusDeleted}`,
     );
-    return {
-      botStatusDeleted: botRes.deletedCount ?? 0,
-    };
+    return { botStatusDeleted };
   }
 
   /**
@@ -310,18 +329,27 @@ export class BotStatusService implements OnModuleDestroy {
     // Active queued/processing job count is the actual worker load. friendCount
     // is only a capacity signal, so it is used as a tie-breaker after load.
     const fcs = candidates.map((c) => c.friendCode);
-    const inflightAgg = await this.jobModel
-      .aggregate<{ _id: string; count: number }>([
-        {
-          $match: {
-            botUserFriendCode: { $in: fcs },
-            status: { $in: ['queued', 'processing'] },
-          },
-        },
-        { $group: { _id: '$botUserFriendCode', count: { $sum: 1 } } },
-      ])
-      .exec();
-    const inflight = new Map(inflightAgg.map((r) => [r._id, r.count]));
+    const inflightRows = await this.pg.db
+      .select({
+        botUserFriendCode: jobs.botUserFriendCode,
+        count: count(),
+      })
+      .from(jobs)
+      .where(
+        and(
+          inArray(jobs.botUserFriendCode, fcs),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      )
+      .groupBy(jobs.botUserFriendCode);
+    const inflight = new Map(
+      inflightRows
+        .filter(
+          (r): r is { botUserFriendCode: string; count: number } =>
+            r.botUserFriendCode !== null,
+        )
+        .map((r) => [r.botUserFriendCode, Number(r.count)]),
+    );
 
     candidates.sort((a, b) => {
       const aJobLoad = inflight.get(a.friendCode) ?? 0;
@@ -361,7 +389,7 @@ export class BotStatusService implements OnModuleDestroy {
 
   /**
    * 清理分配给不可用 Bot 的任务
-   * 将 queued/processing 且分配给 5 分钟内未上报可用的 Bot 的任务标记为 failed
+   * 将 queued/processing 且分配给 5 分钟内未上报可用的 Bot 的 claim 任务重新放回共享队列
    */
   private async cleanupStaleJobs(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
@@ -369,12 +397,15 @@ export class BotStatusService implements OnModuleDestroy {
     const threshold = new Date(now - BotStatusService.REPORT_TIMEOUT_MS);
 
     // 从 DB 查询不可用的 bot
-    const unavailableDocs = await this.botStatusModel
-      .find({
-        $or: [{ available: false }, { lastReportedAt: { $lt: threshold } }],
-      })
-      .lean()
-      .exec();
+    const unavailableDocs = await this.pg.db
+      .select({ friendCode: botStatuses.friendCode })
+      .from(botStatuses)
+      .where(
+        or(
+          eq(botStatuses.available, false),
+          lt(botStatuses.lastReportedAt, threshold),
+        ),
+      );
 
     const unavailableBots = unavailableDocs.map((d) => d.friendCode);
 
@@ -383,36 +414,39 @@ export class BotStatusService implements OnModuleDestroy {
     }
 
     signal?.throwIfAborted();
-    const claimResult = await this.jobModel.updateMany(
-      {
-        botUserFriendCode: { $in: unavailableBots },
-        status: { $in: ['queued', 'processing'] },
-        completionPending: { $ne: true },
-        'routing.version': 2,
-        'routing.assignmentMode': 'claim',
-      },
-      {
-        $set: {
-          status: 'queued',
-          botUserFriendCode: null,
-          'routing.deliveryMode': 'shared',
-          execution: null,
-          'cabinetFriendship.status': 'pending',
-          'cabinetFriendship.botFriendCode': null,
-          'cabinetFriendship.deliveryEpoch': null,
-          'cabinetFriendship.attemptsStarted': null,
-          'cabinetFriendship.sdgbJobId': null,
-          'cabinetFriendship.lastError': null,
-          runAt: null,
-          updatedAt: new Date(),
-        },
-        $inc: { 'routing.deliveryEpoch': 1 },
-      },
+    const requeued = await this.pg.query<{ id: string }>(
+      `UPDATE jobs
+       SET status = 'queued',
+           bot_user_friend_code = NULL,
+           routing = jsonb_set(
+             jsonb_set(routing, '{deliveryMode}', '"shared"'::jsonb, true),
+             '{deliveryEpoch}',
+             to_jsonb(COALESCE((routing ->> 'deliveryEpoch')::int, 0) + 1),
+             true
+           ),
+           execution = NULL,
+           cabinet_friendship = jsonb_build_object(
+             'status', 'pending',
+             'botFriendCode', NULL,
+             'deliveryEpoch', NULL,
+             'attemptsStarted', NULL,
+             'sdgbJobId', NULL,
+             'lastError', NULL
+           ),
+           run_at = NULL,
+           updated_at = now()
+       WHERE bot_user_friend_code = ANY($1::text[])
+         AND status IN ('queued', 'processing')
+         AND completion_pending = false
+         AND routing_version = 2
+         AND routing ->> 'assignmentMode' = 'claim'
+       RETURNING id`,
+      [unavailableBots],
     );
 
-    if (claimResult.modifiedCount > 0) {
+    if (requeued.length > 0) {
       this.logger.warn(
-        `Requeued ${claimResult.modifiedCount} claim jobs from unavailable bots: ${unavailableBots.join(', ')}`,
+        `Requeued ${requeued.length} claim jobs from unavailable bots: ${unavailableBots.join(', ')}`,
       );
     }
   }

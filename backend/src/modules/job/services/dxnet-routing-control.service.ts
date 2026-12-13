@@ -1,16 +1,16 @@
-import { ConflictException, Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
-
 import type {
   DxnetClaimFlow,
   DxnetRoutingControl,
   PatchDxnetRoutingControlBody,
 } from '@maimai-score-hub/shared';
+import { ConflictException, Injectable } from '@nestjs/common';
+import { and, eq, sql } from 'drizzle-orm';
+
+import { isPgUniqueViolation, PgService } from '../../../common/pg/pg.service';
 import {
-  DxnetRoutingControlEntity,
-  type DxnetRoutingControlDocument,
-} from '../schemas/dxnet-routing-control.schema';
+  dxnetRoutingControl,
+  type DxnetRoutingControlRow,
+} from '../../../common/pg/schema';
 
 const DEFAULT_CONTROL: DxnetRoutingControl = {
   epoch: 0,
@@ -23,51 +23,80 @@ const DEFAULT_CONTROL: DxnetRoutingControl = {
 
 @Injectable()
 export class DxnetRoutingControlService {
-  constructor(
-    @InjectModel(DxnetRoutingControlEntity.name)
-    private readonly model: Model<DxnetRoutingControlDocument>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async get(): Promise<DxnetRoutingControl> {
-    const row = await this.model.findOne({ key: 'singleton' }).lean();
+    const [row] = await this.pg.db
+      .select()
+      .from(dxnetRoutingControl)
+      .where(eq(dxnetRoutingControl.key, 'singleton'))
+      .limit(1);
     return row ? this.toView(row) : this.toView(DEFAULT_CONTROL);
   }
 
   async patch(
     body: PatchDxnetRoutingControlBody,
   ): Promise<DxnetRoutingControl> {
-    const current = await this.model.findOne({ key: 'singleton' }).lean();
+    const [current] = await this.pg.db
+      .select()
+      .from(dxnetRoutingControl)
+      .where(eq(dxnetRoutingControl.key, 'singleton'))
+      .limit(1);
+
     if (!current) {
       if (body.expectedEpoch !== 0) {
         throw this.conflict();
       }
       try {
-        const created = await this.model.create({
-          key: 'singleton',
-          ...this.createValues(body),
-          epoch: 1,
-        });
-        return this.toView(created.toObject());
+        const [created] = await this.pg.db
+          .insert(dxnetRoutingControl)
+          .values({
+            key: 'singleton',
+            ...this.createValues(body),
+            epoch: 1,
+          })
+          .returning();
+        return this.toView(created);
       } catch (error) {
-        if (isDuplicateKey(error)) {
+        if (isPgUniqueViolation(error)) {
           throw this.conflict();
         }
         throw error;
       }
     }
 
-    const updated = await this.model.findOneAndUpdate(
-      { key: 'singleton', epoch: body.expectedEpoch },
-      {
-        $set: this.updates(body),
-        $inc: { epoch: 1 },
-      },
-      { new: true },
-    );
+    const patchSet: Partial<typeof dxnetRoutingControl.$inferInsert> = {};
+    if (body.botAllowlist !== undefined) {
+      patchSet.botAllowlist = uniqueOrNull(body.botAllowlist);
+    }
+    if (body.enabledClaimFlows !== undefined) {
+      patchSet.enabledClaimFlows = unique(body.enabledClaimFlows);
+    }
+    if (body.claimCanaryByFlow?.manual_update !== undefined) {
+      patchSet.claimCanaryByFlow = {
+        ...current.claimCanaryByFlow,
+        manual_update: uniqueOrNull(body.claimCanaryByFlow.manual_update),
+      };
+    }
+
+    const [updated] = await this.pg.db
+      .update(dxnetRoutingControl)
+      .set({
+        ...patchSet,
+        epoch: sql`${dxnetRoutingControl.epoch} + 1`,
+      })
+      .where(
+        and(
+          eq(dxnetRoutingControl.key, 'singleton'),
+          eq(dxnetRoutingControl.epoch, body.expectedEpoch),
+        ),
+      )
+      .returning();
+
     if (!updated) {
       throw this.conflict();
     }
-    return this.toView(updated.toObject());
+    return this.toView(updated);
   }
 
   isClaimFlowEnabled(
@@ -115,25 +144,7 @@ export class DxnetRoutingControlService {
     };
   }
 
-  private updates(body: PatchDxnetRoutingControlBody) {
-    return {
-      ...(body.botAllowlist !== undefined
-        ? { botAllowlist: uniqueOrNull(body.botAllowlist) }
-        : {}),
-      ...(body.enabledClaimFlows !== undefined
-        ? { enabledClaimFlows: unique(body.enabledClaimFlows) }
-        : {}),
-      ...(body.claimCanaryByFlow?.manual_update !== undefined
-        ? {
-            'claimCanaryByFlow.manual_update': uniqueOrNull(
-              body.claimCanaryByFlow.manual_update,
-            ),
-          }
-        : {}),
-    };
-  }
-
-  private toView(row: Partial<DxnetRoutingControlEntity>): DxnetRoutingControl {
+  private toView(row: Partial<DxnetRoutingControlRow>): DxnetRoutingControl {
     return {
       epoch: row.epoch ?? 0,
       botAllowlist: row.botAllowlist ? [...row.botAllowlist] : null,
@@ -157,15 +168,6 @@ function unique<T>(values: T[]): T[] {
 
 function uniqueOrNull<T>(values: T[] | null): T[] | null {
   return values === null ? null : unique(values);
-}
-
-function isDuplicateKey(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: number }).code === 11000
-  );
 }
 
 function isClaimFlow(value: string): value is DxnetClaimFlow {

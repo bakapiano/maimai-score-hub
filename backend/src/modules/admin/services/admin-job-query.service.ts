@@ -1,41 +1,64 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
-import { JobEntity } from '../../job/schemas/job.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { ACTIVE_QUEUE_STATUSES, jobs } from '../../../common/pg/schema';
+import type { JobStatus } from '../../job/job.types';
 import type { ActiveJobsStats, SearchJobResult } from './admin.types';
+
+const VALID_JOB_STATUSES = new Set<JobStatus>([
+  'queued',
+  'processing',
+  'completed',
+  'failed',
+  'canceled',
+]);
 
 @Injectable()
 export class AdminJobQueryService {
-  constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async getActiveJobs(): Promise<ActiveJobsStats> {
     const now = Date.now();
 
-    const [queuedCount, processingCount, jobs] = await Promise.all([
-      this.jobModel.countDocuments({ status: 'queued' }),
-      this.jobModel.countDocuments({ status: 'processing' }),
-      this.jobModel
-        .find({ status: { $in: ['queued', 'processing'] } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .lean(),
+    const [statusCounts, activeRows] = await Promise.all([
+      this.pg.db
+        .select({
+          status: jobs.status,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(jobs)
+        .where(inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]))
+        .groupBy(jobs.status),
+      this.pg.db
+        .select()
+        .from(jobs)
+        .where(inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]))
+        .orderBy(desc(jobs.createdAt))
+        .limit(100),
     ]);
+
+    let queuedCount = 0;
+    let processingCount = 0;
+    for (const row of statusCounts) {
+      if (row.status === 'queued') {
+        queuedCount = Number(row.count);
+      } else if (row.status === 'processing') {
+        processingCount = Number(row.count);
+      }
+    }
 
     return {
       queuedCount,
       processingCount,
-      jobs: jobs.map((job) => ({
+      jobs: activeRows.map((job) => ({
         id: job.id,
-        friendCode: job.friendCode,
+        friendCode: job.friendCode ?? null,
         jobType: job.jobType,
         botUserFriendCode: job.botUserFriendCode ?? null,
         status: job.status,
         stage: job.stage,
-        scoreProgress: job.scoreProgress,
+        scoreProgress: job.scoreProgress ?? null,
         createdAt: job.createdAt.toISOString(),
         updatedAt: job.updatedAt.toISOString(),
         runningDuration: now - job.createdAt.getTime(),
@@ -54,43 +77,41 @@ export class AdminJobQueryService {
     page: number;
     pageSize: number;
   }> {
-    const filter: Record<string, unknown> = {};
+    const conditions: SQL[] = [];
 
     if (params.friendCode) {
-      filter.friendCode = params.friendCode;
+      conditions.push(eq(jobs.friendCode, params.friendCode));
     }
 
-    const validStatuses = [
-      'queued',
-      'processing',
-      'completed',
-      'failed',
-      'canceled',
-    ];
-    if (params.status && validStatuses.includes(params.status)) {
-      filter.status = params.status;
+    if (params.status && VALID_JOB_STATUSES.has(params.status as JobStatus)) {
+      conditions.push(eq(jobs.status, params.status as JobStatus));
     }
 
-    const skip = (params.page - 1) * params.pageSize;
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+    const offset = (params.page - 1) * params.pageSize;
 
-    const [jobs, total] = await Promise.all([
-      this.jobModel
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
+    const [rows, countRows] = await Promise.all([
+      this.pg.db
+        .select()
+        .from(jobs)
+        .where(where)
+        .orderBy(desc(jobs.createdAt))
         .limit(params.pageSize)
-        .lean(),
-      this.jobModel.countDocuments(filter),
+        .offset(offset),
+      this.pg.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(jobs)
+        .where(where),
     ]);
 
+    const total = Number(countRows[0]?.count ?? 0);
+
     return {
-      data: jobs.map((job) => {
+      data: rows.map((job) => {
         const raw = { ...(job as unknown as Record<string, unknown>) };
-        delete raw._id;
-        delete raw.__v;
         return {
           id: job.id,
-          friendCode: job.friendCode,
+          friendCode: job.friendCode ?? null,
           jobType: job.jobType,
           botUserFriendCode: job.botUserFriendCode ?? null,
           status: job.status,

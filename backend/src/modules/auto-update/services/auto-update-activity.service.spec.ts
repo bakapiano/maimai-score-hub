@@ -3,11 +3,21 @@ import { AutoUpdateActivityService } from './auto-update-activity.service';
 
 describe('AutoUpdateActivityService', () => {
   it('records activity by scheduling a settled full update', async () => {
-    const stateModel = {
-      updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+    let capturedSet: Record<string, unknown> | null = null;
+    const updateBuilder: { set: jest.Mock; where: jest.Mock } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
+      }),
+      where: jest.fn().mockResolvedValue(undefined),
+    };
+    const pg = {
+      db: {
+        update: jest.fn(() => updateBuilder),
+      },
     };
     const service = new AutoUpdateActivityService(
-      stateModel as any,
+      pg as any,
       {
         settledFullUpdateDelayMs: 45 * 60 * 1000,
       } as any,
@@ -19,15 +29,11 @@ describe('AutoUpdateActivityService', () => {
       at,
     });
 
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: '634142510810999', enabled: true },
-      {
-        $set: {
-          lastAutoUpdateActivityAt: at,
-          pendingFullUpdateAt: new Date('2026-07-05T06:45:00.000Z'),
-          schedulerVersion: 'rival-first-v1',
-        },
-      },
-    );
+    expect(pg.db.update).toHaveBeenCalledTimes(1);
+    expect(capturedSet).toEqual({
+      lastAutoUpdateActivityAt: at,
+      pendingFullUpdateAt: new Date('2026-07-05T06:45:00.000Z'),
+      schedulerVersion: 'rival-first-v1',
+    });
   });
 });

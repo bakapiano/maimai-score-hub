@@ -1,4 +1,4 @@
-import type { SyncScore } from '../../../modules/sync/schemas/sync.schema';
+import type { SyncScore } from '../../../modules/sync/sync.types';
 import { convertSyncScoresToDivingFishRecords } from './converter';
 
 function score(musicId: string, chartIndex: number): SyncScore {

@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 
-import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
+import type { SdgbJobEntity } from '../sdgb-worker/sdgb-job.types';
 import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import { CabinetScoreSyncService } from './cabinet-score-sync.service';
 

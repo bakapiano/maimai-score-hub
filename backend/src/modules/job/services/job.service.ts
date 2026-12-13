@@ -1,5 +1,18 @@
 /* eslint-disable max-lines */
 import {
+  DXNET_ALL_DIFFICULTIES,
+  DXNET_DEFAULT_DIFFICULTIES,
+  getDxnetDeadlineAt,
+  getDxnetPinnedQueueName,
+  getDxnetRouteDefinition,
+  getDxnetSharedQueueName,
+  inferDxnetJobSource,
+  type DxnetJobSource,
+  type DxnetRouteDefinition,
+  type DxnetRoutingControl,
+  type ScoreFetchTarget,
+} from '@maimai-score-hub/shared';
+import {
   BadRequestException,
   ConflictException,
   GoneException,
@@ -8,51 +21,58 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
-import { randomUUID } from 'crypto';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  jobs,
+  type JobCabinetFriendship,
+  type JobRow,
+  type NewJobRow,
+} from '../../../common/pg/schema';
+import {
+  BotStatusService,
+  type BotStatus,
+} from '../../bots/services/bot-status.service';
+import { MusicService } from '../../music/services/music.service';
+import { DauService } from '../../observability/services/dau.service';
+import { MetricsService } from '../../observability/services/metrics.service';
+import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
+import { ProberExportService } from '../../prober-export/services/prober-export.service';
 import { SyncService } from '../../sync/services/sync.service';
 import { JobTempCacheService } from '../cache/temp-cache.service';
-import { ProberExportService } from '../../prober-export/services/prober-export.service';
+import { DxnetBotAssignmentBusyException } from '../dxnet-job.exceptions';
 import type {
   JobPatchBody,
   JobResponse,
   JobStatus,
   JobType,
+  ScoreProgress,
 } from '../job.types';
-import {
-  DXNET_ALL_DIFFICULTIES,
-  DXNET_DEFAULT_DIFFICULTIES,
-  getDxnetDeadlineAt,
-  getDxnetRouteDefinition,
-  inferDxnetJobSource,
-  type DxnetJobSource,
-  type DxnetRoutingControl,
-  type DxnetRouteDefinition,
-  getDxnetPinnedQueueName,
-  getDxnetSharedQueueName,
-  type ScoreFetchTarget,
-} from '@maimai-score-hub/shared';
-import { JobEntity } from '../schemas/job.schema';
+import { DxnetAssignmentMutexService } from './dxnet-assignment-mutex.service';
+import { DxnetRoutingControlService } from './dxnet-routing-control.service';
+import { JobFriendshipService } from './job-friendship.service';
+import { JobQueueService } from './job-queue.service';
+import { toJobResponse, toWorkerJobResponse } from './job-response.mapper';
 import {
   initialStageForJobType,
   JOB_STAGE_MAP,
   VALID_STAGE,
   VALID_STATUS,
 } from './job.constants';
-import { JobFriendshipService } from './job-friendship.service';
-import { JobQueueService } from './job-queue.service';
-import { DauService } from '../../observability/services/dau.service';
-import { MetricsService } from '../../observability/services/metrics.service';
-import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
-import { toJobResponse, toWorkerJobResponse } from './job-response.mapper';
-import { BotStatusService } from '../../bots/services/bot-status.service';
-import { DxnetRoutingControlService } from './dxnet-routing-control.service';
-import { DxnetAssignmentMutexService } from './dxnet-assignment-mutex.service';
-import { DxnetBotAssignmentBusyException } from '../dxnet-job.exceptions';
-import type { BotStatus } from '../../bots/services/bot-status.service';
-import { MusicService } from '../../music/services/music.service';
 
 export interface CreateDxnetJobInput {
   friendCode: string;
@@ -94,7 +114,7 @@ export interface RecentJobStats {
   avgDuration: number | null;
 }
 
-function isAutoUpdateJob(job: Pick<JobEntity, 'routing' | 'context'>): boolean {
+function isAutoUpdateJob(job: Pick<JobRow, 'routing' | 'context'>): boolean {
   if (job.routing?.source === 'auto_update') {
     return true;
   }
@@ -141,11 +161,6 @@ function getDxnetTimelineEventName(input: {
   return 'patched';
 }
 
-// [TODO] Change this to 1min
-// const MIN_CREATE_INTERVAL_MS = Number(
-//   process.env.MIN_CREATE_INTERVAL_MS ?? 1000 * 60,
-// );
-
 @Injectable()
 export class JobService {
   private readonly logger = new Logger(JobService.name);
@@ -156,8 +171,7 @@ export class JobService {
   private recentStatsInflight: Promise<RecentJobStats> | null = null;
 
   constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
+    private readonly pg: PgService,
     private readonly syncService: SyncService,
     private readonly tempCacheService: JobTempCacheService,
     private readonly proberExports: ProberExportService,
@@ -260,61 +274,63 @@ export class JobService {
       input.source,
       'get_full_friend_list',
     );
-    const created = await this.jobModel.create({
-      id,
-      friendCode: null,
-      jobType: 'get_full_friend_list',
-      priority: definition.priority,
-      routing: {
-        version: 2,
-        deliveryEpoch: 1,
-        source: input.source,
-        lane: definition.lane,
-        assignmentMode: 'claim',
-        deliveryMode: 'shared',
-      },
-      execution: null,
-      cabinetFriendship: {
-        status: 'pending',
-        botFriendCode: null,
-        deliveryEpoch: null,
-        attemptsStarted: null,
-        sdgbJobId: null,
-        lastError: null,
-      },
-      deadlineAt: getDxnetDeadlineAt(definition.lane, now),
-      errorCode: null,
-      botUserFriendCode: null,
-      friendRequestSentAt: null,
-      friendRequestWaitStartedAt: null,
-      status: 'queued',
-      stage: 'get_full_friend_list',
-      error: null,
-      context: {
-        purpose:
-          input.source === 'qr_login'
-            ? 'qr_login_resolution'
-            : 'cabinet_binding_resolution',
-        identityAttemptId: input.attemptId,
-      },
-      runAt: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const entity = created.toObject() as JobEntity;
+    const [entity] = await this.pg.db
+      .insert(jobs)
+      .values({
+        id,
+        friendCode: null,
+        jobType: 'get_full_friend_list',
+        priority: definition.priority,
+        routing: {
+          version: 2,
+          deliveryEpoch: 1,
+          source: input.source,
+          lane: definition.lane,
+          assignmentMode: 'claim',
+          deliveryMode: 'shared',
+        },
+        execution: null,
+        cabinetFriendship: {
+          status: 'pending',
+          botFriendCode: null,
+          deliveryEpoch: null,
+          attemptsStarted: null,
+          sdgbJobId: null,
+          lastError: null,
+        },
+        deadlineAt: getDxnetDeadlineAt(definition.lane, now),
+        errorCode: null,
+        completionPending: false,
+        botUserFriendCode: null,
+        friendRequestSentAt: null,
+        friendRequestWaitStartedAt: null,
+        status: 'queued',
+        stage: 'get_full_friend_list',
+        error: null,
+        context: {
+          purpose:
+            input.source === 'qr_login'
+              ? 'qr_login_resolution'
+              : 'cabinet_binding_resolution',
+          identityAttemptId: input.attemptId,
+        },
+        runAt: null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
     try {
       await this.jobQueue.enqueueWorkerJob(entity);
     } catch (error) {
-      await this.jobModel.updateOne(
-        { id, status: 'queued' },
-        {
-          $set: {
-            status: 'failed',
-            error: `failed to enqueue identity job: ${errorMessage(error)}`,
-            updatedAt: new Date(),
-          },
-        },
-      );
+      await this.pg.db
+        .update(jobs)
+        .set({
+          status: 'failed',
+          error: `failed to enqueue identity job: ${errorMessage(error)}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(jobs.id, id), eq(jobs.status, 'queued')));
       throw error;
     }
     return { jobId: id };
@@ -579,13 +595,7 @@ export class JobService {
     priority: number;
     assignmentMode: 'claim' | 'pinned';
     botUserFriendCode: string | null;
-    cabinetStatus:
-      | 'not_required'
-      | 'pending'
-      | 'running'
-      | 'ready'
-      | 'uncertain'
-      | 'failed';
+    cabinetStatus: CabinetStatus;
   }) {
     const runAt =
       input.input.runAt === undefined || input.input.runAt === null
@@ -593,77 +603,80 @@ export class JobService {
         : input.input.runAt instanceof Date
           ? input.input.runAt
           : this.parseIsoDate(input.input.runAt, 'runAt');
+
     if (input.input.cancelActiveJobs !== false) {
-      await this.jobModel.updateMany(
-        {
-          friendCode: input.input.friendCode,
-          status: { $nin: ['completed', 'failed', 'canceled'] },
-          completionPending: { $ne: true },
-        },
-        {
-          $set: { status: 'canceled', runAt: null, updatedAt: input.now },
-        },
-      );
+      await this.pg.db
+        .update(jobs)
+        .set({ status: 'canceled', runAt: null, updatedAt: input.now })
+        .where(
+          and(
+            eq(jobs.friendCode, input.input.friendCode),
+            inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+            eq(jobs.completionPending, false),
+          ),
+        );
     }
-    const created = await this.jobModel.create({
-      id: input.id,
-      friendCode: input.input.friendCode,
-      jobType: input.jobType,
-      priority: input.priority,
-      routing: {
-        version: 2,
-        deliveryEpoch: 1,
-        source: input.source,
-        lane: input.lane,
-        assignmentMode: input.assignmentMode,
-        deliveryMode: input.assignmentMode === 'claim' ? 'shared' : 'pinned',
-      },
-      execution: null,
-      cabinetFriendship: {
-        status: input.cabinetStatus,
-        botFriendCode: input.botUserFriendCode,
-        deliveryEpoch: null,
-        attemptsStarted: null,
-        sdgbJobId: null,
-        lastError: null,
-      },
-      deadlineAt: getDxnetDeadlineAt(input.lane, input.now),
-      errorCode: null,
-      completionPending: false,
-      botUserFriendCode: input.botUserFriendCode,
-      friendRequestSentAt: null,
-      friendRequestWaitStartedAt:
-        input.jobType === 'accept_friend_request'
-          ? input.now.toISOString()
-          : null,
-      status: 'queued',
-      stage: initialStageForJobType(input.jobType),
-      error: null,
-      result: undefined,
-      diffsToScrape: input.input.diffsToScrape ?? null,
-      musicIds: input.input.musicIds ?? null,
-      scoreFetchTargets: input.input.scoreFetchTargets ?? null,
-      fcfsOnly: input.input.fcfsOnly ?? false,
-      context: input.input.context ?? null,
-      runAt,
-      createdAt: input.now,
-      updatedAt: input.now,
-    });
-    const entity = created.toObject() as JobEntity;
+
+    const [entity] = await this.pg.db
+      .insert(jobs)
+      .values({
+        id: input.id,
+        friendCode: input.input.friendCode,
+        jobType: input.jobType,
+        priority: input.priority,
+        routing: {
+          version: 2,
+          deliveryEpoch: 1,
+          source: input.source,
+          lane: input.lane,
+          assignmentMode: input.assignmentMode,
+          deliveryMode: input.assignmentMode === 'claim' ? 'shared' : 'pinned',
+        },
+        execution: null,
+        cabinetFriendship: {
+          status: input.cabinetStatus,
+          botFriendCode: input.botUserFriendCode,
+          deliveryEpoch: null,
+          attemptsStarted: null,
+          sdgbJobId: null,
+          lastError: null,
+        },
+        deadlineAt: getDxnetDeadlineAt(input.lane, input.now),
+        errorCode: null,
+        completionPending: false,
+        botUserFriendCode: input.botUserFriendCode,
+        friendRequestSentAt: null,
+        friendRequestWaitStartedAt:
+          input.jobType === 'accept_friend_request'
+            ? input.now.toISOString()
+            : null,
+        status: 'queued',
+        stage: initialStageForJobType(input.jobType),
+        error: null,
+        result: null,
+        diffsToScrape: input.input.diffsToScrape ?? null,
+        musicIds: input.input.musicIds ?? null,
+        scoreFetchTargets: input.input.scoreFetchTargets ?? null,
+        fcfsOnly: input.input.fcfsOnly ?? false,
+        context: input.input.context ?? null,
+        runAt,
+        createdAt: input.now,
+        updatedAt: input.now,
+      })
+      .returning();
+
     try {
       await this.jobQueue.enqueueWorkerJob(entity);
     } catch (error) {
-      await this.jobModel.updateOne(
-        { id: input.id, status: 'queued' },
-        {
-          $set: {
-            status: 'failed',
-            runAt: null,
-            error: `failed to enqueue dxnet BullMQ job: ${error instanceof Error ? error.message : String(error)}`,
-            updatedAt: new Date(),
-          },
-        },
-      );
+      await this.pg.db
+        .update(jobs)
+        .set({
+          status: 'failed',
+          runAt: null,
+          error: `failed to enqueue dxnet JetStream job: ${error instanceof Error ? error.message : String(error)}`,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(jobs.id, input.id), eq(jobs.status, 'queued')));
       throw error;
     }
     this.observability.recordJobTimelineEvent({
@@ -713,16 +726,25 @@ export class JobService {
         message: 'Bot friend snapshot is unavailable',
       });
     }
-    const owningJobs = await this.jobModel.countDocuments({
-      id: { $ne: currentJobId },
-      'routing.version': 2,
-      botUserFriendCode: botFriendCode,
-      status: { $nin: ['completed', 'failed', 'canceled'] },
-      $or: [
-        { jobType: { $in: ['send_friend_request', 'accept_friend_request'] } },
-        { 'cabinetFriendship.status': { $ne: 'not_required' } },
-      ],
-    });
+    const [countRow] = await this.pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(jobs)
+      .where(
+        and(
+          ne(jobs.id, currentJobId),
+          eq(jobs.routingVersion, 2),
+          eq(jobs.botUserFriendCode, botFriendCode),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          or(
+            inArray(jobs.jobType, [
+              'send_friend_request',
+              'accept_friend_request',
+            ]),
+            sql`COALESCE(${jobs.cabinetFriendship}->>'status', '') <> 'not_required'`,
+          ),
+        ),
+      );
+    const owningJobs = Number(countRow?.count ?? 0);
     const prospectiveLoad = bot.friendCount + owningJobs + 1;
     if (prospectiveLoad >= 80) {
       if (workerAssignment) {
@@ -736,127 +758,152 @@ export class JobService {
   }
 
   async get(jobId: string): Promise<JobResponse> {
-    const job = await this.jobModel.findOne({ id: jobId });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
     if (!job || !job.friendCode) {
       throw new NotFoundException('Job not found');
     }
-    return toJobResponse(job.toObject() as JobEntity);
+    return toJobResponse(job);
   }
 
   async findById(jobId: string): Promise<JobResponse | null> {
-    const job = await this.jobModel.findOne({ id: jobId });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
     if (!job?.friendCode) {
       return null;
     }
-    return toJobResponse(job.toObject() as JobEntity);
+    return toJobResponse(job);
   }
 
   async findLatestDailyFullUpdate(
     dailyTaskId: string,
   ): Promise<JobResponse | null> {
-    const job = await this.jobModel
-      .findOne({
-        jobType: 'update_score',
-        'context.source': 'auto_update_daily_full_update',
-        'context.dailyTaskId': dailyTaskId,
-      })
-      .sort({ createdAt: -1 });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.jobType, 'update_score'),
+          eq(jobs.contextSource, 'auto_update_daily_full_update'),
+          sql`${jobs.context} ->> 'dailyTaskId' = ${dailyTaskId}`,
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
     if (!job?.friendCode) {
       return null;
     }
-    return toJobResponse(job.toObject() as JobEntity);
+    return toJobResponse(job);
   }
 
   async findLatestFcfsUpdate(fcfsTaskId: string): Promise<JobResponse | null> {
-    return this.findLatestTaskUpdateScore(
-      'auto_update_fcfs_score_window',
-      'fcfsTaskId',
-      fcfsTaskId,
-    );
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.jobType, 'update_score'),
+          eq(jobs.contextSource, 'auto_update_fcfs_score_window'),
+          sql`${jobs.context} ->> 'fcfsTaskId' = ${fcfsTaskId}`,
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
+    if (!job?.friendCode) {
+      return null;
+    }
+    return toJobResponse(job);
   }
 
   async findLatestSettledFullUpdate(
     settledTaskId: string,
   ): Promise<JobResponse | null> {
-    return this.findLatestTaskUpdateScore(
-      'auto_update_settled_full_update',
-      'settledTaskId',
-      settledTaskId,
-    );
-  }
-
-  private async findLatestTaskUpdateScore(
-    source: string,
-    taskKey: string,
-    taskId: string,
-  ): Promise<JobResponse | null> {
-    const job = await this.jobModel
-      .findOne({
-        jobType: 'update_score',
-        'context.source': source,
-        [`context.${taskKey}`]: taskId,
-      })
-      .sort({ createdAt: -1 });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.jobType, 'update_score'),
+          eq(jobs.contextSource, 'auto_update_settled_full_update'),
+          sql`${jobs.context} ->> 'settledTaskId' = ${settledTaskId}`,
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
     if (!job?.friendCode) {
       return null;
     }
-    return toJobResponse(job.toObject() as JobEntity);
+    return toJobResponse(job);
   }
 
   async getWorker(jobId: string) {
-    const job = await this.jobModel.findOne({ id: jobId });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
     if (!job) {
       throw new NotFoundException('Job not found');
     }
-    return toWorkerJobResponse(job.toObject() as JobEntity);
+    return toWorkerJobResponse(job);
   }
 
   async wake(jobId: string): Promise<JobResponse> {
-    const existing = await this.jobModel.findOne({ id: jobId });
+    const [existing] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
     if (!existing) {
       throw new NotFoundException('Job not found');
     }
 
     if (['completed', 'failed', 'canceled'].includes(existing.status)) {
-      return toJobResponse(existing.toObject() as JobEntity);
+      return toJobResponse(existing);
     }
 
-    const updated = await this.jobModel.findOneAndUpdate(
-      { id: jobId },
-      {
-        $set: {
-          runAt: null,
-          updatedAt: new Date(),
-        },
-      },
-      { new: true },
-    );
+    const [updated] = await this.pg.db
+      .update(jobs)
+      .set({
+        runAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(jobs.id, jobId))
+      .returning();
 
     if (!updated) {
       throw new NotFoundException('Job not found');
     }
 
-    await this.jobQueue.promoteOrEnqueueWorkerJob(
-      updated.toObject() as JobEntity,
-    );
-    return toJobResponse(updated.toObject() as JobEntity);
+    await this.jobQueue.promoteOrEnqueueWorkerJob(updated);
+    return toJobResponse(updated);
   }
 
   async patch(jobId: string, body: JobPatchBody) {
-    const existing = await this.jobModel.findOne({ id: jobId }).lean();
+    const [existing] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
     if (!existing) {
       throw new NotFoundException('Job not found');
     }
-    if ((existing as JobEntity).routing?.version !== 2) {
+    if (existing.routing?.version !== 2) {
       throw new ConflictException({
         code: 'invalid_route',
         message: 'DXNet job is missing routing v2 metadata',
       });
     }
-    return this.patchV2(existing as JobEntity, body);
+    return this.patchV2(existing, body);
   }
 
-  private async patchV2(existing: JobEntity, body: JobPatchBody) {
+  private async patchV2(existing: JobRow, body: JobPatchBody) {
     const execution = body.execution;
     if (!execution) {
       throw new ConflictException({
@@ -914,10 +961,7 @@ export class JobService {
     return mutate();
   }
 
-  private assertV2JobMayMutate(
-    existing: JobEntity,
-    deliveryEpoch: number,
-  ): void {
+  private assertV2JobMayMutate(existing: JobRow, deliveryEpoch: number): void {
     if (['completed', 'failed', 'canceled'].includes(existing.status)) {
       throw new GoneException({ code: 'job_terminal' });
     }
@@ -933,7 +977,7 @@ export class JobService {
   }
 
   private async assertV2AssignmentEligibility(
-    existing: JobEntity,
+    existing: JobRow,
     workerId: string,
     botFriendCode: string,
   ): Promise<void> {
@@ -949,7 +993,7 @@ export class JobService {
   }
 
   private assertV2QueueRoute(
-    existing: JobEntity,
+    existing: JobRow,
     queueName: string,
     botFriendCode: string,
   ): void {
@@ -997,7 +1041,7 @@ export class JobService {
   }
 
   private assertV2RelationshipEligibility(
-    existing: JobEntity,
+    existing: JobRow,
     bot: BotStatus,
   ): void {
     if (this.mayReuseCabinetPrerequisite(existing, bot.friendCode)) {
@@ -1021,7 +1065,7 @@ export class JobService {
   }
 
   private classifyExecutionGeneration(
-    existing: JobEntity,
+    existing: JobRow,
     incoming: NonNullable<JobPatchBody['execution']>,
     botFriendCode: string,
   ): 'new' | 'same' {
@@ -1047,23 +1091,22 @@ export class JobService {
   }
 
   private async commitV2Patch(
-    existing: JobEntity,
+    existing: JobRow,
     body: JobPatchBody,
     botFriendCode: string,
     generation: 'new' | 'same',
   ) {
     const execution = body.execution;
-    const { updateOps, finalStatuses } = this.buildPatchOperations(
+    const { updateSet, finalStatuses } = this.buildPatchOperations(
       existing,
       body,
     );
-    const set = updateOps.$set as Record<string, unknown>;
     const stagedDataCompletion =
       body.status === 'completed' && existing.jobType === 'update_score';
     if (stagedDataCompletion) {
-      set.status = 'processing';
-      set.completionPending = true;
-      set.deadlineAt = new Date(
+      updateSet.status = 'processing';
+      updateSet.completionPending = true;
+      updateSet.deadlineAt = new Date(
         Math.max(
           existing.deadlineAt?.getTime() ?? 0,
           Date.now() + COMPLETION_GRACE_MS,
@@ -1073,50 +1116,59 @@ export class JobService {
       body.status &&
       ['completed', 'failed', 'canceled'].includes(body.status)
     ) {
-      set.completionPending = false;
+      updateSet.completionPending = false;
     }
-    set.botUserFriendCode = botFriendCode;
-    set.execution = {
+    updateSet.botUserFriendCode = botFriendCode;
+    updateSet.execution = {
       deliveryEpoch: execution.deliveryEpoch,
       attemptsStarted: execution.attemptsStarted,
       workerId: execution.workerId,
       startedAt:
         generation === 'same' && existing.execution?.startedAt
           ? existing.execution.startedAt
-          : new Date(),
+          : new Date().toISOString(),
     };
-    this.applyV2CabinetExecution(
+    const nextCabinetFriendship = this.buildNextCabinetFriendship(
       existing,
-      set,
       generation,
       execution,
       botFriendCode,
     );
-
-    const filter: Record<string, unknown> = {
-      id: existing.id,
-      status: { $nin: ['completed', 'failed', 'canceled'] },
-      'routing.version': 2,
-      'routing.deliveryEpoch': execution.deliveryEpoch,
-    };
-    if (generation === 'same') {
-      filter['execution.deliveryEpoch'] = execution.deliveryEpoch;
-      filter['execution.attemptsStarted'] = execution.attemptsStarted;
-      filter['execution.workerId'] = execution.workerId;
-    } else if (existing.execution) {
-      filter['execution.deliveryEpoch'] = existing.execution.deliveryEpoch;
-      filter['execution.attemptsStarted'] = existing.execution.attemptsStarted;
-      filter['execution.workerId'] = existing.execution.workerId;
-    } else {
-      filter.execution = null;
+    if (nextCabinetFriendship !== undefined) {
+      updateSet.cabinetFriendship = nextCabinetFriendship;
     }
-    const updated = await this.jobModel.findOneAndUpdate(filter, updateOps, {
-      new: true,
-    });
+
+    const predicates: SQL[] = [
+      eq(jobs.id, existing.id),
+      inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+      eq(jobs.routingVersion, 2),
+      sql`(${jobs.routing}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+    ];
+    if (generation === 'same') {
+      predicates.push(
+        sql`(${jobs.execution}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+        sql`(${jobs.execution}->>'attemptsStarted')::int = ${execution.attemptsStarted}`,
+        sql`${jobs.execution}->>'workerId' = ${execution.workerId}`,
+      );
+    } else if (existing.execution) {
+      predicates.push(
+        sql`(${jobs.execution}->>'deliveryEpoch')::int = ${existing.execution.deliveryEpoch}`,
+        sql`(${jobs.execution}->>'attemptsStarted')::int = ${existing.execution.attemptsStarted}`,
+        sql`${jobs.execution}->>'workerId' = ${existing.execution.workerId}`,
+      );
+    } else {
+      predicates.push(isNull(jobs.execution));
+    }
+
+    const [updated] = await this.pg.db
+      .update(jobs)
+      .set(updateSet)
+      .where(and(...predicates))
+      .returning();
     if (!updated) {
       throw new ConflictException({ code: 'stale_execution' });
     }
-    let entity = updated.toObject() as JobEntity;
+    let entity: JobRow = updated;
     if (stagedDataCompletion) {
       entity = await this.finalizeStagedCompletion(
         entity,
@@ -1133,74 +1185,80 @@ export class JobService {
   }
 
   private async finalizeStagedCompletion(
-    entity: JobEntity,
+    entity: JobRow,
     jobId: string,
     execution: NonNullable<JobPatchBody['execution']>,
-  ): Promise<JobEntity> {
-    const completionCandidate = {
+  ): Promise<JobRow> {
+    const completionCandidate: JobRow = {
       ...entity,
-      status: 'completed' as const,
+      status: 'completed',
       runAt: null,
     };
     const scoresCommitted = await this.handleCompletedUpdateScore(
       completionCandidate,
       jobId,
     );
-    const finalized = await this.jobModel.findOneAndUpdate(
-      {
-        id: jobId,
-        status: 'processing',
-        completionPending: true,
-        'routing.deliveryEpoch': execution.deliveryEpoch,
-        'execution.deliveryEpoch': execution.deliveryEpoch,
-        'execution.attemptsStarted': execution.attemptsStarted,
-        'execution.workerId': execution.workerId,
-      },
-      {
-        $set: {
-          status: 'completed',
-          completionPending: false,
-          runAt: null,
-          updatedAt: new Date(),
-        },
-        ...(scoresCommitted ? { $unset: { result: 1 } } : {}),
-      },
-      { new: true },
-    );
+    const set: Partial<NewJobRow> = {
+      status: 'completed',
+      completionPending: false,
+      runAt: null,
+      updatedAt: new Date(),
+    };
+    if (scoresCommitted) {
+      set.result = null;
+    }
+    const [finalized] = await this.pg.db
+      .update(jobs)
+      .set(set)
+      .where(
+        and(
+          eq(jobs.id, jobId),
+          eq(jobs.status, 'processing'),
+          eq(jobs.completionPending, true),
+          sql`(${jobs.routing}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+          sql`(${jobs.execution}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+          sql`(${jobs.execution}->>'attemptsStarted')::int = ${execution.attemptsStarted}`,
+          sql`${jobs.execution}->>'workerId' = ${execution.workerId}`,
+        ),
+      )
+      .returning();
     if (!finalized) {
       throw new ConflictException({ code: 'stale_execution' });
     }
-    return finalized.toObject() as JobEntity;
+    return finalized;
   }
 
-  private applyV2CabinetExecution(
-    existing: JobEntity,
-    set: Record<string, unknown>,
+  private buildNextCabinetFriendship(
+    existing: JobRow,
     generation: 'new' | 'same',
     execution: NonNullable<JobPatchBody['execution']>,
     botFriendCode: string,
-  ): void {
+  ): JobCabinetFriendship | undefined {
     if (!existing.cabinetFriendship) {
-      return;
+      return undefined;
     }
-    set['cabinetFriendship.botFriendCode'] = botFriendCode;
+    const next: JobCabinetFriendship = {
+      ...existing.cabinetFriendship,
+      botFriendCode,
+    };
     if (generation !== 'new') {
-      return;
+      return next;
     }
-    set['cabinetFriendship.deliveryEpoch'] = execution.deliveryEpoch;
-    set['cabinetFriendship.attemptsStarted'] = execution.attemptsStarted;
+    next.deliveryEpoch = execution.deliveryEpoch;
+    next.attemptsStarted = execution.attemptsStarted;
     if (!this.mayReuseCabinetPrerequisite(existing, botFriendCode)) {
-      set['cabinetFriendship.status'] =
+      next.status =
         existing.cabinetFriendship.status === 'not_required'
           ? 'not_required'
           : 'pending';
-      set['cabinetFriendship.sdgbJobId'] = null;
-      set['cabinetFriendship.lastError'] = null;
+      next.sdgbJobId = null;
+      next.lastError = null;
     }
+    return next;
   }
 
   private mayReuseCabinetPrerequisite(
-    existing: JobEntity,
+    existing: JobRow,
     botFriendCode: string,
   ): boolean {
     const friendship = existing.cabinetFriendship;
@@ -1214,7 +1272,7 @@ export class JobService {
     );
   }
 
-  private isRelationshipOwning(job: JobEntity): boolean {
+  private isRelationshipOwning(job: JobRow): boolean {
     return (
       job.jobType === 'send_friend_request' ||
       job.jobType === 'accept_friend_request' ||
@@ -1224,8 +1282,8 @@ export class JobService {
   }
 
   private recordPatchTimeline(
-    existing: JobEntity,
-    updated: JobEntity,
+    existing: JobRow,
+    updated: JobRow,
     body: JobPatchBody,
   ): void {
     const statusChanged = existing.status !== updated.status;
@@ -1278,8 +1336,8 @@ export class JobService {
   }
 
   private recordPatchMetrics(input: {
-    existing: JobEntity;
-    updated: JobEntity;
+    existing: JobRow;
+    updated: JobRow;
     statusChanged: boolean;
     stageChanged: boolean;
     isTerminal: boolean;
@@ -1320,7 +1378,7 @@ export class JobService {
   }
 
   private recordTerminalJobMetrics(
-    updated: JobEntity,
+    updated: JobRow,
     totalDurationMs: number | null,
     autoUpdate: boolean,
     metricKind: 'dxnet' | 'auto_update',
@@ -1358,14 +1416,13 @@ export class JobService {
   }
 
   private buildPatchOperations(
-    existing: JobEntity,
+    existing: JobRow,
     body: JobPatchBody,
   ): {
-    updateOps: Record<string, unknown>;
+    updateSet: Partial<NewJobRow>;
     finalStatuses: JobStatus[];
   } {
-    const update: Partial<JobEntity> = {};
-    const additionalOps: Record<string, unknown> = {};
+    const update: Partial<NewJobRow> = {};
     const finalStatuses: JobStatus[] = ['completed', 'failed', 'canceled'];
 
     this.applyBotUserFriendCodePatch(update, body);
@@ -1377,16 +1434,16 @@ export class JobService {
       update.errorCode = body.errorCode;
     }
     this.applyDatePatch(update, body);
-    this.applyScorePatch(update, additionalOps, body);
+    this.applyScorePatch(update, existing, body);
     if (body.status && finalStatuses.includes(body.status)) {
       update.runAt = null;
     }
 
-    return { updateOps: { $set: update, ...additionalOps }, finalStatuses };
+    return { updateSet: update, finalStatuses };
   }
 
   private applyBotUserFriendCodePatch(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     body: JobPatchBody,
   ): void {
     if (body.botUserFriendCode === undefined) {
@@ -1404,7 +1461,7 @@ export class JobService {
   }
 
   private applyStatusPatch(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     body: JobPatchBody,
   ): void {
     if (body.status === undefined) {
@@ -1417,9 +1474,9 @@ export class JobService {
   }
 
   private applyStagePatch(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     body: JobPatchBody,
-    existing: JobEntity,
+    existing: JobRow,
   ): void {
     if (body.stage === undefined) {
       return;
@@ -1436,7 +1493,7 @@ export class JobService {
   }
 
   private applyMixedPatch(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     body: JobPatchBody,
   ): void {
     if (body.result !== undefined) {
@@ -1448,7 +1505,7 @@ export class JobService {
   }
 
   private applyStringOrNullPatch(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     body: JobPatchBody,
   ): void {
     this.applyNullableStringField(update, 'error', body.error, 'error');
@@ -1467,7 +1524,7 @@ export class JobService {
   }
 
   private applyNullableStringField(
-    update: Partial<JobEntity>,
+    update: Partial<NewJobRow>,
     key: 'error' | 'friendRequestSentAt' | 'friendRequestWaitStartedAt',
     value: string | null | undefined,
     field: string,
@@ -1481,7 +1538,7 @@ export class JobService {
     update[key] = value;
   }
 
-  private applyDatePatch(update: Partial<JobEntity>, body: JobPatchBody): void {
+  private applyDatePatch(update: Partial<NewJobRow>, body: JobPatchBody): void {
     if (body.runAt !== undefined) {
       update.runAt =
         body.runAt === null ? null : this.parseIsoDate(body.runAt, 'runAt');
@@ -1504,8 +1561,8 @@ export class JobService {
   }
 
   private applyScorePatch(
-    update: Partial<JobEntity>,
-    additionalOps: Record<string, unknown>,
+    update: Partial<NewJobRow>,
+    existing: JobRow,
     body: JobPatchBody,
   ): void {
     if (body.updateScoreDuration !== undefined) {
@@ -1526,8 +1583,17 @@ export class JobService {
       if (typeof body.addCompletedDiff !== 'number') {
         throw new BadRequestException('addCompletedDiff must be a number');
       }
-      additionalOps.$addToSet = {
-        'scoreProgress.completedDiffs': body.addCompletedDiff,
+      const base: ScoreProgress = update.scoreProgress ??
+        existing.scoreProgress ?? {
+          completedDiffs: [],
+          totalDiffs: 0,
+        };
+      const completedDiffs = base.completedDiffs.includes(body.addCompletedDiff)
+        ? [...base.completedDiffs]
+        : [...base.completedDiffs, body.addCompletedDiff];
+      update.scoreProgress = {
+        ...base,
+        completedDiffs,
       };
     }
   }
@@ -1546,7 +1612,7 @@ export class JobService {
   }
 
   private async handleCompletedUpdateScore(
-    updated: JobEntity,
+    updated: JobRow,
     jobId: string,
   ): Promise<boolean> {
     if (
@@ -1561,7 +1627,7 @@ export class JobService {
       id: updated.id,
       friendCode: updated.friendCode,
       jobType: updated.jobType,
-      result: updated.result as unknown,
+      result: updated.result,
       context: updated.context,
     });
     if (!sync?.id) {
@@ -1583,104 +1649,109 @@ export class JobService {
   async getActiveFriendCodesByBot(
     botUserFriendCode: string,
   ): Promise<string[]> {
-    const jobs = await this.jobModel
-      .find({
-        botUserFriendCode,
-        status: { $nin: ['completed', 'failed', 'canceled'] },
-      })
-      .select('friendCode')
-      .lean();
+    const activeJobs = await this.pg.db
+      .select({ friendCode: jobs.friendCode })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.botUserFriendCode, botUserFriendCode),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      );
 
-    return jobs
+    return activeJobs
       .map((job) => job.friendCode)
       .filter((friendCode): friendCode is string => !!friendCode);
   }
 
-  /**
-   * 根据 friendCode 获取当前正在执行的成绩更新相关任务。
-   */
   async getActiveByFriendCode(friendCode: string): Promise<JobResponse | null> {
-    const job = await this.jobModel
-      .findOne({
-        friendCode,
-        jobType: { $in: ['update_score', 'send_friend_request'] },
-        status: { $in: ['queued', 'processing'] },
-      })
-      .sort({ createdAt: -1 });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.friendCode, friendCode),
+          inArray(jobs.jobType, ['update_score', 'send_friend_request']),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
 
-    if (!job) {
-      return null;
-    }
-
-    return toJobResponse(job.toObject() as JobEntity);
+    return job ? toJobResponse(job) : null;
   }
 
   async getActiveUpdateScoreByFriendCode(
     friendCode: string,
   ): Promise<JobResponse | null> {
-    const job = await this.jobModel
-      .findOne({
-        friendCode,
-        jobType: 'update_score',
-        status: { $in: ['queued', 'processing'] },
-      })
-      .sort({ createdAt: -1 });
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.friendCode, friendCode),
+          eq(jobs.jobType, 'update_score'),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
 
-    if (!job) {
-      return null;
-    }
-
-    return toJobResponse(job.toObject() as JobEntity);
+    return job ? toJobResponse(job) : null;
   }
 
   async getActiveFullUpdateScoreByFriendCode(
     friendCode: string,
   ): Promise<JobResponse | null> {
-    const job = await this.jobModel
-      .findOne({
-        friendCode,
-        jobType: 'update_score',
-        status: { $in: ['queued', 'processing'] },
-        $or: [
-          { musicIds: null },
-          { musicIds: { $exists: false } },
-          { musicIds: { $size: 0 } },
-        ],
-        $and: [
-          {
-            $or: [
-              { diffsToScrape: null },
-              { diffsToScrape: { $exists: false } },
-              {
-                diffsToScrape: {
-                  $all: [...DXNET_ALL_DIFFICULTIES],
-                  $size: DXNET_ALL_DIFFICULTIES.length,
-                },
-              },
-            ],
-          },
-        ],
-      })
-      .sort({ createdAt: -1 });
-    if (!job) {
-      return null;
-    }
-    return toJobResponse(job.toObject() as JobEntity);
+    const allDiffsSql = sql.join(
+      DXNET_ALL_DIFFICULTIES.map((d) => sql`${d}`),
+      sql`, `,
+    );
+    const [job] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.friendCode, friendCode),
+          eq(jobs.jobType, 'update_score'),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          or(isNull(jobs.musicIds), sql`cardinality(${jobs.musicIds}) = 0`),
+          or(
+            isNull(jobs.diffsToScrape),
+            sql`(cardinality(${jobs.diffsToScrape}) = ${DXNET_ALL_DIFFICULTIES.length} AND ${jobs.diffsToScrape} @> ARRAY[${allDiffsSql}]::integer[])`,
+          ),
+        ),
+      )
+      .orderBy(desc(jobs.createdAt))
+      .limit(1);
+    return job ? toJobResponse(job) : null;
   }
 
   async countActiveUpdateScoreBySource(source: string): Promise<number> {
-    return this.jobModel.countDocuments({
-      jobType: 'update_score',
-      status: { $in: ['queued', 'processing'] },
-      'context.source': source,
-    });
+    const [row] = await this.pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.jobType, 'update_score'),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          eq(jobs.contextSource, source),
+        ),
+      );
+    return Number(row?.count ?? 0);
   }
 
   async countActiveUpdateScores(): Promise<number> {
-    return this.jobModel.countDocuments({
-      jobType: 'update_score',
-      status: { $in: ['queued', 'processing'] },
-    });
+    const [row] = await this.pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.jobType, 'update_score'),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      );
+    return Number(row?.count ?? 0);
   }
 
   async getRecentStats(): Promise<RecentJobStats> {
@@ -1713,54 +1784,34 @@ export class JobService {
   private async computeRecentStats(): Promise<RecentJobStats> {
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
-    const rows = await this.jobModel.aggregate<{
-      totalCount: number;
-      completedCount: number;
-      failedCount: number;
-      avgDuration: number | null;
-    }>([
-      {
-        $match: {
-          jobType: 'update_score',
-          createdAt: { $gte: oneHourAgo },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalCount: { $sum: 1 },
-          completedCount: {
-            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
-          },
-          failedCount: {
-            $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] },
-          },
-          avgDuration: {
-            $avg: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ['$status', 'completed'] },
-                    { $gt: ['$updateScoreDuration', 0] },
-                  ],
-                },
-                '$updateScoreDuration',
-                null,
-              ],
-            },
-          },
-        },
-      },
-    ]);
+    const [row] = await this.pg.query<{
+      total_count: number;
+      completed_count: number;
+      failed_count: number;
+      avg_duration: number | null;
+    }>(
+      `SELECT
+         COUNT(*)::int AS total_count,
+         COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_count,
+         COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_count,
+         AVG(update_score_duration) FILTER (
+           WHERE status = 'completed' AND update_score_duration > 0
+         )::double precision AS avg_duration
+       FROM jobs
+       WHERE job_type = 'update_score'
+         AND created_at >= $1`,
+      [oneHourAgo],
+    );
 
-    const row = rows[0];
-    const totalCount = row?.totalCount ?? 0;
-    const completedCount = row?.completedCount ?? 0;
-    const failedCount = row?.failedCount ?? 0;
-    const avgDuration =
-      typeof row?.avgDuration === 'number' && Number.isFinite(row.avgDuration)
-        ? Math.round(row.avgDuration)
+    const totalCount = Number(row?.total_count ?? 0);
+    const completedCount = Number(row?.completed_count ?? 0);
+    const failedCount = Number(row?.failed_count ?? 0);
+    const avgRaw =
+      row?.avg_duration !== null && row?.avg_duration !== undefined
+        ? Number(row.avg_duration)
         : null;
+    const avgDuration =
+      avgRaw !== null && Number.isFinite(avgRaw) ? Math.round(avgRaw) : null;
     const terminalCount = completedCount + failedCount;
 
     return {
@@ -1775,15 +1826,13 @@ export class JobService {
     };
   }
 
-  /**
-   * 清理创建时间在七天之前的所有 job
-   */
   async cleanupOldJobs(): Promise<number> {
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    const result = await this.jobModel.deleteMany({
-      createdAt: { $lt: sevenDaysAgo },
-    });
-    return result.deletedCount;
+    const deleted = await this.pg.db
+      .delete(jobs)
+      .where(lt(jobs.createdAt, sevenDaysAgo))
+      .returning({ id: jobs.id });
+    return deleted.length;
   }
 }
 

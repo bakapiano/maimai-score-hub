@@ -4,10 +4,10 @@ import { createHash } from 'crypto';
 import type { SdgbWorkerUserMapEntry } from '@maimai-score-hub/shared';
 
 import { AUTO_UPDATE_BACKOFF_POLICY } from '../auto-update-backoff';
-import {
-  AutoUpdateProbeStateEntity,
-  type AutoUpdateTier,
-} from '../schemas/auto-update-probe-state.schema';
+import type {
+  AutoUpdateProbeStateRow,
+  AutoUpdateTier,
+} from '../../../common/pg/schema';
 
 export const MINUTE = 60 * 1000;
 export const HOUR = 60 * MINUTE;
@@ -428,7 +428,7 @@ export class AutoUpdateSchedulerTimingService {
   nextProbeAt(
     tier: AutoUpdateTier,
     now: Date,
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
   ): Date {
     const base = this.intervalForTier(tier);
     const habitMultiplier = Number.isFinite(state.habitMultiplier)
@@ -447,7 +447,7 @@ export class AutoUpdateSchedulerTimingService {
   nextMapProbeAt(
     tier: AutoUpdateTier,
     now: Date,
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
   ): Date {
     const base = this.mapIntervalForTier(tier);
     const loadMultiplier = Number.isFinite(state.loadMultiplier)
@@ -458,7 +458,7 @@ export class AutoUpdateSchedulerTimingService {
     );
   }
 
-  shouldProbeRivalNow(state: AutoUpdateProbeStateEntity, now: Date): boolean {
+  shouldProbeRivalNow(state: AutoUpdateProbeStateRow, now: Date): boolean {
     if (!state.lastRivalProbeAt) {
       return true;
     }
@@ -487,7 +487,7 @@ export class AutoUpdateSchedulerTimingService {
     };
   }
 
-  decayTier(state: AutoUpdateProbeStateEntity, now: Date): AutoUpdateTier {
+  decayTier(state: AutoUpdateProbeStateRow, now: Date): AutoUpdateTier {
     const lastSignal = maxDate(state.lastScoreChangedAt, state.lastMapDeltaAt);
     if (!lastSignal) {
       return 'cold';

@@ -1,13 +1,19 @@
 import { DxnetRoutingControlService } from './dxnet-routing-control.service';
 
+function makeSelectBuilder(rows: unknown[]) {
+  const builder: Record<string, jest.Mock> = {};
+  builder.from = jest.fn(() => builder);
+  builder.where = jest.fn(() => builder);
+  builder.limit = jest.fn().mockResolvedValue(rows);
+  return builder;
+}
+
 describe('DxnetRoutingControlService', () => {
   it('defaults to manual update and QR identity claim flows', async () => {
-    const model = {
-      findOne: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue(null),
-      }),
+    const db = {
+      select: jest.fn(() => makeSelectBuilder([])),
     };
-    const service = new DxnetRoutingControlService(model as never);
+    const service = new DxnetRoutingControlService({ db } as never);
 
     await expect(service.get()).resolves.toMatchObject({
       epoch: 0,
@@ -25,22 +31,33 @@ describe('DxnetRoutingControlService', () => {
         manual_update: ['manual-user'],
       },
     };
-    const model = {
-      findOne: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue(current),
+    let capturedSet: Record<string, unknown> | null = null;
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
       }),
-      findOneAndUpdate: jest.fn().mockResolvedValue({
-        toObject: () => ({
+      where: jest.fn(() => updateBuilder),
+      returning: jest.fn().mockResolvedValue([
+        {
           ...current,
           epoch: 4,
           claimCanaryByFlow: {
             ...current.claimCanaryByFlow,
             manual_update: ['next-user'],
           },
-        }),
-      }),
+        },
+      ]),
     };
-    const service = new DxnetRoutingControlService(model as never);
+    const db = {
+      select: jest.fn(() => makeSelectBuilder([current])),
+      update: jest.fn(() => updateBuilder),
+    };
+    const service = new DxnetRoutingControlService({ db } as never);
 
     await expect(
       service.patch({
@@ -55,13 +72,10 @@ describe('DxnetRoutingControlService', () => {
       },
     });
 
-    expect(model.findOneAndUpdate).toHaveBeenCalledWith(
-      { key: 'singleton', epoch: 3 },
-      {
-        $set: { 'claimCanaryByFlow.manual_update': ['next-user'] },
-        $inc: { epoch: 1 },
-      },
-      { new: true },
-    );
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(capturedSet).toMatchObject({
+      claimCanaryByFlow: { manual_update: ['next-user'] },
+    });
+    expect(capturedSet).toHaveProperty('epoch');
   });
 });

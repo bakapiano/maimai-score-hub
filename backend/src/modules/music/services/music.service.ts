@@ -5,8 +5,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { asc, inArray, sql } from 'drizzle-orm';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { URL } from 'node:url';
@@ -14,7 +13,8 @@ import type { Cache } from 'cache-manager';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { ScoreFetchTarget } from '@maimai-score-hub/shared';
 
-import { MusicEntity } from '../schemas/music.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { musics, type MusicRow } from '../../../common/pg/schema';
 import {
   getDivingFishSourceUrl,
   convertDivingFishItemToDocument,
@@ -23,6 +23,8 @@ import {
 import { observeFetch } from '../../../common/observability/external-call-recorder';
 
 const MUSIC_DATA_SOURCE = 'diving-fish';
+const MUSIC_UPSERT_BATCH_SIZE = 500;
+const MUSIC_DELETE_BATCH_SIZE = 1000;
 
 function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -124,8 +126,7 @@ export class MusicService {
   private readonly logger = new Logger(MusicService.name);
 
   constructor(
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicEntity>,
+    private readonly pg: PgService,
     private readonly configService: ConfigService,
     @Inject(CACHE_MANAGER)
     private readonly cache: Cache,
@@ -189,15 +190,18 @@ export class MusicService {
     });
   }
 
-  async findAll() {
+  async findAll(): Promise<MusicRow[]> {
     const cacheKey = 'music:all';
-    const cached = await this.cache.get(cacheKey);
+    const cached = await this.cache.get<MusicRow[]>(cacheKey);
     if (cached) {
       return cached;
     }
 
     this.logger.log('Fetching all music data from database...');
-    const result = await this.musicModel.find().sort({ id: 1 }).lean();
+    const result = await this.pg.db
+      .select()
+      .from(musics)
+      .orderBy(asc(musics.id));
     this.logger.log(`Fetched ${result.length} music records.`);
     await this.cache.set(cacheKey, result, 1000 * 60 * 60);
     return result;
@@ -212,10 +216,18 @@ export class MusicService {
     if (!requested.length) {
       return { targets: [], missing: [] };
     }
-    const rows = await this.musicModel
-      .find({ 'charts.cid': { $in: requested } })
-      .select('id title type category charts')
-      .lean<MusicEntity[]>();
+    const rows = await this.pg.db
+      .select({
+        id: musics.id,
+        title: musics.title,
+        type: musics.type,
+        category: musics.category,
+        charts: musics.charts,
+      })
+      .from(musics)
+      .where(
+        sql`EXISTS (SELECT 1 FROM jsonb_array_elements(${musics.charts}) AS c WHERE ${inArray(sql`c->>'cid'`, requested)})`,
+      );
     const resolved = new Map<string, ScoreFetchTarget>();
     for (const music of rows) {
       if (!Array.isArray(music.charts)) {
@@ -308,22 +320,20 @@ export class MusicService {
       const incomingById = new Map(
         documents.map((document) => [document.id, document] as const),
       );
-      const existingDocs = await this.musicModel
-        .find({})
+      const existingDocs = await this.pg.db
         .select({
-          _id: 0,
-          id: 1,
-          title: 1,
-          type: 1,
-          artist: 1,
-          category: 1,
-          bpm: 1,
-          version: 1,
-          isNew: 1,
-          charts: 1,
-          'sync.createdAt': 1,
+          id: musics.id,
+          title: musics.title,
+          type: musics.type,
+          artist: musics.artist,
+          category: musics.category,
+          bpm: musics.bpm,
+          version: musics.version,
+          isNew: musics.isNew,
+          charts: musics.charts,
+          sync: musics.sync,
         })
-        .lean<MusicEntity[]>();
+        .from(musics);
       signal?.throwIfAborted();
 
       const existingSignatureById = new Map(
@@ -339,13 +349,18 @@ export class MusicService {
       );
 
       const toUpsert: typeof documents = [];
+      let matchedCount = 0;
+      let modifiedCount = 0;
+      let upsertedCount = 0;
       for (const document of incomingById.values()) {
         const existingSignature = existingSignatureById.get(document.id);
-        if (
-          existingSignature === undefined ||
-          existingSignature !== musicContentSignature(document)
-        ) {
+        if (existingSignature === undefined) {
           toUpsert.push(document);
+          upsertedCount += 1;
+        } else if (existingSignature !== musicContentSignature(document)) {
+          toUpsert.push(document);
+          matchedCount += 1;
+          modifiedCount += 1;
         }
       }
 
@@ -356,48 +371,16 @@ export class MusicService {
         }
       }
 
-      let matchedCount = 0;
-      let modifiedCount = 0;
-      let upsertedCount = 0;
-      if (toUpsert.length) {
-        signal?.throwIfAborted();
-        const result = await this.musicModel.bulkWrite(
-          toUpsert.map((document) => {
-            const { sync: _sync, ...content } = document;
-            void _sync;
-            return {
-              updateOne: {
-                filter: { id: document.id },
-                update: {
-                  $set: {
-                    ...content,
-                    sync: {
-                      createdAt:
-                        existingSyncCreatedAtById.get(document.id) ?? now,
-                      updatedAt: now,
-                      lastSyncedAt: now,
-                    },
-                  },
-                },
-                upsert: true,
-              },
-            };
-          }),
-          { ordered: false },
-        );
-        matchedCount = result.matchedCount;
-        modifiedCount = result.modifiedCount;
-        upsertedCount = result.upsertedCount;
-      }
-
-      let removedCount = 0;
-      if (staleIds.length) {
-        signal?.throwIfAborted();
-        const stale = await this.musicModel.deleteMany({
-          id: { $in: staleIds },
-        });
-        removedCount = stale.deletedCount;
-      }
+      const removedCount =
+        toUpsert.length || staleIds.length
+          ? await this.writeMusicChanges(
+              toUpsert,
+              staleIds,
+              existingSyncCreatedAtById,
+              now,
+              signal,
+            )
+          : 0;
 
       const summary = {
         matchedCount,
@@ -420,6 +403,73 @@ export class MusicService {
       );
       throw new InternalServerErrorException('Persist music data failed');
     }
+  }
+
+  private async writeMusicChanges(
+    toUpsert: Array<ReturnType<typeof convertDivingFishItemToDocument>>,
+    staleIds: string[],
+    existingSyncCreatedAtById: ReadonlyMap<string, string | Date | null>,
+    now: Date,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    signal?.throwIfAborted();
+    let removedCount = 0;
+    await this.pg.withTransaction(async (tx) => {
+      for (
+        let offset = 0;
+        offset < toUpsert.length;
+        offset += MUSIC_UPSERT_BATCH_SIZE
+      ) {
+        signal?.throwIfAborted();
+        const batch = toUpsert.slice(offset, offset + MUSIC_UPSERT_BATCH_SIZE);
+        await tx
+          .insert(musics)
+          .values(
+            batch.map((document) => {
+              const { sync: _sync, ...content } = document;
+              void _sync;
+              return {
+                ...content,
+                sync: {
+                  createdAt: existingSyncCreatedAtById.get(document.id) ?? now,
+                  updatedAt: now,
+                  lastSyncedAt: now,
+                },
+              };
+            }),
+          )
+          .onConflictDoUpdate({
+            target: musics.id,
+            set: {
+              title: sql`excluded.title`,
+              type: sql`excluded.type`,
+              artist: sql`excluded.artist`,
+              category: sql`excluded.category`,
+              bpm: sql`excluded.bpm`,
+              version: sql`excluded.version`,
+              isNew: sql`excluded.is_new`,
+              charts: sql`excluded.charts`,
+              sync: sql`excluded.sync`,
+              updatedAt: now,
+            },
+          });
+      }
+
+      for (
+        let offset = 0;
+        offset < staleIds.length;
+        offset += MUSIC_DELETE_BATCH_SIZE
+      ) {
+        signal?.throwIfAborted();
+        const batch = staleIds.slice(offset, offset + MUSIC_DELETE_BATCH_SIZE);
+        const deleted = await tx
+          .delete(musics)
+          .where(inArray(musics.id, batch))
+          .returning({ id: musics.id });
+        removedCount += deleted.length;
+      }
+    });
+    return removedCount;
   }
 
   private abortError(signal?: AbortSignal): Error {

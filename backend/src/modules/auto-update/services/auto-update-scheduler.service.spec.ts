@@ -1,20 +1,15 @@
 /* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import {
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+} from '../../../common/pg/schema';
 import { AutoUpdateSchedulerService } from './auto-update-scheduler.service';
-
-function queryResult<T>(value: T) {
-  const query: Record<string, jest.Mock> = {};
-  query.select = jest.fn(() => query);
-  query.sort = jest.fn(() => query);
-  query.limit = jest.fn(() => query);
-  query.lean = jest.fn(() => query);
-  query.exec = jest.fn().mockResolvedValue(value);
-  return query;
-}
 
 function createService(overrides?: {
   users?: Record<string, unknown>;
-  stateModel?: Record<string, unknown>;
-  taskModel?: Record<string, unknown>;
+  stateSelects?: unknown[][];
+  taskSelects?: unknown[][];
   jobs?: Record<string, unknown>;
   botStatus?: Record<string, unknown>;
   sdgb?: Record<string, unknown>;
@@ -37,19 +32,80 @@ function createService(overrides?: {
     getAutoUpdateUsers: jest.fn().mockResolvedValue([]),
     ...(overrides?.users ?? {}),
   };
-  const stateModel = {
-    find: jest.fn(() => queryResult([])),
-    bulkWrite: jest.fn().mockResolvedValue({}),
-    updateMany: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    ...(overrides?.stateModel ?? {}),
+  const stateSelectQueue = [...(overrides?.stateSelects ?? [])];
+  const taskSelectQueue = [...(overrides?.taskSelects ?? [])];
+  const insertedStates: unknown[] = [];
+  const insertedTasks: unknown[] = [];
+  const updatedStates: Array<Record<string, unknown>> = [];
+  const updatedTasks: Array<Record<string, unknown>> = [];
+  const updatedRuns: Array<Record<string, unknown>> = [];
+
+  const db = {
+    select: jest.fn(() => {
+      let table: unknown = null;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        from: jest.fn((t: unknown) => {
+          table = t;
+          return builder;
+        }),
+        where: jest.fn(() => builder),
+        orderBy: jest.fn(() => builder),
+        limit: jest.fn(() => builder),
+        then: (onfulfilled, onrejected) => {
+          let rows: unknown[] = [];
+          if (table === autoUpdateProbeStates) {
+            rows = stateSelectQueue.shift() ?? [];
+          } else if (table === autoUpdateTasks) {
+            rows = taskSelectQueue.shift() ?? [];
+          }
+          return Promise.resolve(rows).then(onfulfilled, onrejected);
+        },
+      } as never;
+      return builder;
+    }),
+    insert: jest.fn((table: unknown) => {
+      let vals: unknown;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        values: jest.fn((v: unknown) => {
+          vals = v;
+          if (table === autoUpdateProbeStates) {
+            insertedStates.push(v);
+          } else if (table === autoUpdateTasks) {
+            insertedTasks.push(v);
+          }
+          return builder;
+        }),
+        onConflictDoNothing: jest.fn(() => builder),
+        onConflictDoUpdate: jest.fn(() => builder),
+        returning: jest.fn(() =>
+          Promise.resolve(Array.isArray(vals) ? vals : [vals]),
+        ),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
+    update: jest.fn((table: unknown) => {
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        set: jest.fn((patch: Record<string, unknown>) => {
+          if (table === autoUpdateProbeStates) {
+            updatedStates.push(patch);
+          } else if (table === autoUpdateTasks) {
+            updatedTasks.push(patch);
+          } else if (table === autoUpdateRuns) {
+            updatedRuns.push(patch);
+          }
+          return builder;
+        }),
+        where: jest.fn(() => builder),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
   };
-  const taskModel = {
-    find: jest.fn(() => queryResult([])),
-    create: jest.fn().mockResolvedValue({}),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    ...(overrides?.taskModel ?? {}),
-  };
+  const pg = { db };
+
   const jobs = {
     countActiveUpdateScoreBySource: jest.fn().mockResolvedValue(0),
     create: jest.fn().mockResolvedValue({ jobId: 'recent-job' }),
@@ -95,10 +151,6 @@ function createService(overrides?: {
     }),
   };
 
-  const runsModel = {
-    findOneAndUpdate: jest.fn().mockResolvedValue(null),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-  };
   return {
     service: new AutoUpdateSchedulerService(
       users as any,
@@ -107,9 +159,7 @@ function createService(overrides?: {
       sdgb as any,
       {} as any,
       {} as any,
-      stateModel as any,
-      taskModel as any,
-      runsModel as any,
+      pg as any,
       timing as any,
       activity as any,
       fcfsWindow as any,
@@ -118,15 +168,19 @@ function createService(overrides?: {
     ),
     timing,
     users,
-    stateModel,
-    taskModel,
+    pg,
+    db,
+    insertedStates,
+    insertedTasks,
+    updatedStates,
+    updatedTasks,
+    updatedRuns,
     jobs,
     botStatus,
     sdgb,
     activity,
     fcfsWindow,
     dailyFullUpdate,
-    runsModel,
   };
 }
 
@@ -141,12 +195,8 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     const mapStates = Array.from({ length: 240 }, (_, i) => ({
       friendCode: `m${i}`,
     }));
-    const find = jest
-      .fn()
-      .mockImplementationOnce(() => queryResult(rivalStates))
-      .mockImplementationOnce(() => queryResult(mapStates));
     const { service, timing, fcfsWindow } = createService({
-      stateModel: { find },
+      stateSelects: [rivalStates, mapStates],
     });
     Object.assign(timing, {
       concurrency: 16,
@@ -194,13 +244,10 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     const mapStates = Array.from({ length: 120 }, (_, i) => ({
       friendCode: `m${i}`,
     }));
-    const find = jest
-      .fn()
-      .mockImplementationOnce(() => queryResult(rivalStates))
-      .mockImplementationOnce(() => queryResult(mapStates));
-    const { service, stateModel, fcfsWindow, dailyFullUpdate } = createService({
-      stateModel: { find },
-    });
+    const { service, updatedStates, fcfsWindow, dailyFullUpdate } =
+      createService({
+        stateSelects: [rivalStates, mapStates],
+      });
     const internal = service as any;
     jest.spyOn(internal, 'syncEnabledStates').mockResolvedValue(undefined);
     const rival = jest
@@ -227,19 +274,16 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     expect(summary.entries).toHaveLength(36);
     expect(fcfsWindow.run).toHaveBeenCalledTimes(1);
     expect(dailyFullUpdate.run).toHaveBeenCalledTimes(1);
-    // Admission does not advance dates or create tasks for deferred users.
-    expect(stateModel.updateOne).not.toHaveBeenCalled();
+    expect(updatedStates).toHaveLength(0);
   });
 
   it('finishes admitted long-running Rival calls before entering Map', async () => {
     const states = Array.from({ length: 10 }, (_, i) => ({
       friendCode: `r${i}`,
     }));
-    const find = jest
-      .fn()
-      .mockImplementationOnce(() => queryResult(states))
-      .mockImplementationOnce(() => queryResult([{ friendCode: 'map' }]));
-    const { service } = createService({ stateModel: { find } });
+    const { service } = createService({
+      stateSelects: [states, [{ friendCode: 'map' }]],
+    });
     const internal = service as any;
     jest.spyOn(internal, 'syncEnabledStates').mockResolvedValue(undefined);
     const rival = jest
@@ -261,23 +305,21 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
   });
 
   it('finalizes failed run rows rather than leaving them running forever', async () => {
-    const { service, runsModel } = createService();
+    const { service, updatedRuns } = createService();
     const error = new Error('lease hard timeout');
     jest.spyOn(service, 'runSweep').mockRejectedValue(error);
     await expect((service as any).runSweepClaimed()).rejects.toBe(error);
-    expect(runsModel.updateOne).toHaveBeenCalledWith(expect.any(Object), {
-      $set: {
-        status: 'failed',
-        finishedAt: expect.any(Date),
-        lastError: error.message,
-      },
+    expect(updatedRuns[0]).toEqual({
+      status: 'failed',
+      finishedAt: expect.any(Date),
+      lastError: error.message,
     });
   });
 });
 
 describe('AutoUpdateSchedulerService settled full updates', () => {
   it('creates a full update_score job for due pending settled updates', async () => {
-    const { service, stateModel, jobs } = createService();
+    const { service, updatedStates, jobs } = createService();
     const now = new Date('2026-07-05T07:00:00.000Z');
     const state = {
       friendCode: '634142510810999',
@@ -303,22 +345,14 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
         }),
       }),
     );
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      {
-        friendCode: '634142510810999',
-        pendingFullUpdateAt: new Date('2026-07-05T07:00:00.000Z'),
-      },
-      {
-        $set: {
-          pendingFullUpdateAt: null,
-          schedulerVersion: 'rival-first-v1',
-        },
-      },
-    );
+    expect(updatedStates[0]).toEqual({
+      pendingFullUpdateAt: null,
+      schedulerVersion: 'rival-first-v1',
+    });
   });
 
   it('tracks an active full update until it completes', async () => {
-    const { service, stateModel, jobs } = createService({
+    const { service, updatedStates, jobs } = createService({
       jobs: {
         getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue({
           id: 'active-job',
@@ -340,22 +374,14 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
 
     expect(result).toBe('coveredByActive');
     expect(jobs.create).not.toHaveBeenCalled();
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      {
-        friendCode: '634142510810999',
-        pendingFullUpdateAt: new Date('2026-07-05T07:00:00.000Z'),
-      },
-      {
-        $set: {
-          pendingFullUpdateAt: null,
-          schedulerVersion: 'rival-first-v1',
-        },
-      },
-    );
+    expect(updatedStates[0]).toEqual({
+      pendingFullUpdateAt: null,
+      schedulerVersion: 'rival-first-v1',
+    });
   });
 
   it('keeps settled work pending while a targeted update is active', async () => {
-    const { service, stateModel, jobs, taskModel } = createService({
+    const { service, updatedStates, insertedTasks, jobs } = createService({
       jobs: {
         getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue({
           id: 'targeted-job',
@@ -376,12 +402,12 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       ),
     ).resolves.toBe('deferred');
     expect(jobs.create).not.toHaveBeenCalled();
-    expect(taskModel.create).not.toHaveBeenCalled();
-    expect(stateModel.updateOne).not.toHaveBeenCalled();
+    expect(insertedTasks).toHaveLength(0);
+    expect(updatedStates).toHaveLength(0);
   });
 
   it('keeps settled work pending while a partial-difficulty update is active', async () => {
-    const { service, jobs, taskModel } = createService({
+    const { service, jobs, insertedTasks } = createService({
       jobs: {
         getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue({
           id: 'partial-diff-job',
@@ -403,7 +429,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       ),
     ).resolves.toBe('deferred');
     expect(jobs.create).not.toHaveBeenCalled();
-    expect(taskModel.create).not.toHaveBeenCalled();
+    expect(insertedTasks).toHaveLength(0);
   });
 
   it('restores settled pending state when the tracked full job fails', async () => {
@@ -417,13 +443,8 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       updatedAt: new Date('2026-07-05T07:00:00.000Z'),
       metrics: { jobId: 'full-job' },
     };
-    const taskModel = {
-      find: jest.fn(() => queryResult([task])),
-      create: jest.fn().mockResolvedValue({}),
-      updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    };
-    const { service, stateModel, jobs } = createService({
-      taskModel,
+    const { service, updatedStates, updatedTasks, jobs } = createService({
+      taskSelects: [[task]],
       jobs: {
         findById: jest.fn().mockResolvedValue({
           id: 'full-job',
@@ -436,24 +457,14 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     await expect(
       (service as any).reconcileSettledFullUpdateTasks(now),
     ).resolves.toBe(1);
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ friendCode: '634142510810999' }),
-      {
-        $set: {
-          pendingFullUpdateAt: new Date('2026-07-05T07:30:00.000Z'),
-          schedulerVersion: 'rival-first-v1',
-        },
-      },
-    );
-    expect(taskModel.updateOne).toHaveBeenCalledWith(
-      { id: 'settled-task', status: 'processing' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'failed',
-          lastError: 'job aborted',
-        }),
-      }),
-    );
+    expect(updatedStates[0]).toEqual({
+      pendingFullUpdateAt: new Date('2026-07-05T07:30:00.000Z'),
+      schedulerVersion: 'rival-first-v1',
+    });
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'failed',
+      lastError: 'job aborted',
+    });
     expect(jobs.findById).toHaveBeenCalledWith('full-job');
   });
 
@@ -464,7 +475,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       music: [],
       musicCount: 1446,
     });
-    const { service, timing, stateModel, taskModel } = createService({
+    const { service, timing, updatedStates, updatedTasks } = createService({
       sdgb: { getRivalHash },
     });
     (timing as any).rivalTimeoutMs = 15_000;
@@ -485,24 +496,17 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       expect.objectContaining({ prevHash: 'hash-existing' }),
     );
     expect(res).toMatchObject({ action: 'skipped', message: 'hash unchanged' });
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: '123456789012345' },
-      expect.objectContaining({
-        $set: expect.objectContaining({ tier: 'warm', rivalErrorCount: 0 }),
+    expect(updatedStates[0]).toMatchObject({
+      tier: 'warm',
+      rivalErrorCount: 0,
+    });
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'completed',
+      metrics: expect.objectContaining({
+        hashChanged: false,
+        musicCount: 1446,
       }),
-    );
-    expect(taskModel.updateOne).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'completed',
-          metrics: expect.objectContaining({
-            hashChanged: false,
-            musicCount: 1446,
-          }),
-        }),
-      }),
-    );
+    });
   });
 
   it('forwards prevFingerprint and skips map delta on unchanged map probe', async () => {
@@ -513,7 +517,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       maps: [],
       mapCount: 173,
     });
-    const { service, timing, stateModel, activity } = createService({
+    const { service, timing, updatedStates, activity } = createService({
       sdgb: { getUserMap },
     });
     (timing as any).mapTimeoutMs = 15_000;
@@ -536,64 +540,57 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     );
     expect(res).toMatchObject({ action: 'skipped', message: 'map unchanged' });
     expect(activity.recordActivitySignal).not.toHaveBeenCalled();
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: '123456789012345' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          mapFingerprint: 'fp-existing',
-          mapDistanceSum: 451208171,
-          mapErrorCount: 0,
-        }),
-      }),
-    );
+    expect(updatedStates[0]).toMatchObject({
+      mapFingerprint: 'fp-existing',
+      mapDistanceSum: 451208171,
+      mapErrorCount: 0,
+    });
   });
 });
 
 describe('AutoUpdateSchedulerService.syncEnabledStates', () => {
   it('performs zero writes in steady state when enabled states already match', async () => {
     const now = new Date('2026-07-05T07:00:00.000Z');
-    const { service, stateModel } = createService({
+    const { service, insertedStates, updatedStates } = createService({
       users: {
         getAutoUpdateUsers: jest.fn().mockResolvedValue([
           { friendCode: 'fc-1', cabinetUserId: 101 },
           { friendCode: 'fc-2', cabinetUserId: 102 },
         ]),
       },
-      stateModel: {
-        find: jest.fn(() =>
-          queryResult([
-            {
-              friendCode: 'fc-1',
-              cabinetUserId: 101,
-              enabled: true,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 'fc-2',
-              cabinetUserId: 102,
-              enabled: true,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 'fc-disabled',
-              cabinetUserId: 103,
-              enabled: false,
-              schedulerVersion: 'rival-first-v1',
-            },
-          ]),
-        ),
-      },
+      stateSelects: [
+        [
+          {
+            friendCode: 'fc-1',
+            cabinetUserId: 101,
+            enabled: true,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 'fc-2',
+            cabinetUserId: 102,
+            enabled: true,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 'fc-disabled',
+            cabinetUserId: 103,
+            enabled: false,
+            schedulerVersion: 'rival-first-v1',
+          },
+        ],
+      ],
     });
 
     await (service as any).syncEnabledStates(now);
 
-    expect(stateModel.bulkWrite).not.toHaveBeenCalled();
-    expect(stateModel.updateMany).not.toHaveBeenCalled();
+    expect(insertedStates).toHaveLength(0);
+    expect(updatedStates).toHaveLength(0);
   });
 
   it('upserts only new, re-enabled, rebound, or version-drifted users and disables removed users', async () => {
     const now = new Date('2026-07-05T07:00:00.000Z');
-    const { service, stateModel } = createService({
+    const { service, insertedStates, updatedStates } = createService({
       users: {
         getAutoUpdateUsers: jest.fn().mockResolvedValue([
           { friendCode: 'unchanged', cabinetUserId: 1 },
@@ -603,84 +600,71 @@ describe('AutoUpdateSchedulerService.syncEnabledStates', () => {
           { friendCode: 'old-version', cabinetUserId: 5 },
         ]),
       },
-      stateModel: {
-        find: jest.fn(() =>
-          queryResult([
-            {
-              friendCode: 'unchanged',
-              cabinetUserId: 1,
-              enabled: true,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 're-enabled',
-              cabinetUserId: 3,
-              enabled: false,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 'rebound-qr',
-              cabinetUserId: 4,
-              enabled: true,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 'old-version',
-              cabinetUserId: 5,
-              enabled: true,
-              schedulerVersion: 'legacy-v0',
-            },
-            {
-              friendCode: 'deleted-or-disabled',
-              cabinetUserId: 6,
-              enabled: true,
-              schedulerVersion: 'rival-first-v1',
-            },
-            {
-              friendCode: 'already-disabled',
-              cabinetUserId: 7,
-              enabled: false,
-              schedulerVersion: 'rival-first-v1',
-            },
-          ]),
-        ),
-      },
+      stateSelects: [
+        [
+          {
+            friendCode: 'unchanged',
+            cabinetUserId: 1,
+            enabled: true,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 're-enabled',
+            cabinetUserId: 3,
+            enabled: false,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 'rebound-qr',
+            cabinetUserId: 4,
+            enabled: true,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 'old-version',
+            cabinetUserId: 5,
+            enabled: true,
+            schedulerVersion: 'legacy-v0',
+          },
+          {
+            friendCode: 'deleted-or-disabled',
+            cabinetUserId: 6,
+            enabled: true,
+            schedulerVersion: 'rival-first-v1',
+          },
+          {
+            friendCode: 'already-disabled',
+            cabinetUserId: 7,
+            enabled: false,
+            schedulerVersion: 'rival-first-v1',
+          },
+        ],
+      ],
     });
 
     await (service as any).syncEnabledStates(now);
 
-    expect(stateModel.bulkWrite).toHaveBeenCalledTimes(1);
-    const [ops, options] = stateModel.bulkWrite.mock.calls[0];
-    expect(options).toEqual({ ordered: false });
-    expect(
-      ops.map((op: { updateOne: { filter: unknown } }) => op.updateOne.filter),
-    ).toEqual([
-      { friendCode: 'brand-new' },
-      { friendCode: 're-enabled' },
-      { friendCode: 'rebound-qr' },
-      { friendCode: 'old-version' },
+    expect(insertedStates).toHaveLength(1);
+    const rows = insertedStates[0] as Array<Record<string, unknown>>;
+    expect(rows.map((r) => r.friendCode)).toEqual([
+      'brand-new',
+      're-enabled',
+      'rebound-qr',
+      'old-version',
     ]);
-    for (const op of ops) {
-      expect(op.updateOne.upsert).toBe(true);
-      expect(Object.keys(op.updateOne.filter)).toEqual(['friendCode']);
-      expect(op.updateOne.update.$set).toEqual({
-        cabinetUserId: expect.any(Number),
+    for (const row of rows) {
+      expect(row).toMatchObject({
         enabled: true,
         schedulerVersion: 'rival-first-v1',
-      });
-      expect(op.updateOne.update.$setOnInsert).toMatchObject({
         tier: 'cold',
         lastRivalHash: null,
         nextRivalProbeAt: now,
         nextMapProbeAt: now,
       });
     }
-    expect(ops[2].updateOne.update.$set.cabinetUserId).toBe(44);
+    expect(rows[2].cabinetUserId).toBe(44);
 
-    expect(stateModel.updateMany).toHaveBeenCalledTimes(1);
-    expect(stateModel.updateMany).toHaveBeenCalledWith(
-      { friendCode: { $in: ['deleted-or-disabled'] }, enabled: true },
-      { $set: { enabled: false } },
-    );
+    expect(updatedStates).toHaveLength(1);
+    expect(updatedStates[0]).toEqual({ enabled: false });
   });
 });

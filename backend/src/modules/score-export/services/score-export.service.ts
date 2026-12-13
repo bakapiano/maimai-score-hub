@@ -2,10 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
-  Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
 import { loadImage } from '@napi-rs/canvas';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -15,20 +12,12 @@ import {
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
 
+import type { ChartPayload, ScoreChangeRow } from '../../../common/pg/schema';
 import { CoverService } from '../../cover/services/cover.service';
-import { MusicEntity } from '../../music/schemas/music.schema';
-import type {
-  ChartPayload,
-  MusicDocument,
-} from '../../music/schemas/music.schema';
 import { MusicService } from '../../music/services/music.service';
-import { SyncEntity } from '../../sync/schemas/sync.schema';
-import type { SyncDocument, SyncScore } from '../../sync/schemas/sync.schema';
-import {
-  ScoreChangeEntity,
-  type ScoreChangeDocument,
-  type ScoreChangeValue,
-} from '../../sync/schemas/score-change.schema';
+import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
+import { SyncService } from '../../sync/services/sync.service';
+import type { ScoreChangeValue, SyncScore } from '../../sync/sync.types';
 import { UsersService } from '../../users/services/users.service';
 import type { UserNetProfile } from '../../users/user.types';
 import { ensureFontsLoaded } from '../rendering/score-export.fonts';
@@ -82,15 +71,11 @@ export class ScoreExportService {
   >(64);
 
   constructor(
-    @InjectModel(SyncEntity.name)
-    private readonly syncModel: Model<SyncDocument>,
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicDocument>,
-    @InjectModel(ScoreChangeEntity.name)
-    private readonly scoreChangeModel: Model<ScoreChangeDocument>,
+    private readonly syncs: SyncService,
+    private readonly musicService: MusicService,
+    private readonly scoreHistory: ScoreChangeHistoryService,
     private readonly covers: CoverService,
     private readonly users: UsersService,
-    @Optional() private readonly musicService?: MusicService,
   ) {}
 
   async generateBest50Image(friendCode: string): Promise<Buffer> {
@@ -206,16 +191,11 @@ export class ScoreExportService {
   ): Promise<Buffer> {
     ensureFontsLoaded();
     this.assertTimeZone(query.timeZone);
-    const rows = await this.scoreChangeModel
-      .find({
-        friendCode,
-        observedAt: {
-          $gte: new Date(query.start),
-          $lt: new Date(query.end),
-        },
-      })
-      .sort({ observedAt: -1, _id: -1 })
-      .lean<ScoreChangeEntity[]>();
+    const rows = await this.scoreHistory.listRawObservedBetween(
+      friendCode,
+      new Date(query.start),
+      new Date(query.end),
+    );
     if (!rows.length) {
       throw new NotFoundException('No score history for selected day');
     }
@@ -258,14 +238,14 @@ export class ScoreExportService {
   }
 
   private mergeHistoryCards(
-    rows: ScoreChangeEntity[],
+    rows: ScoreChangeRow[],
     musicMap: Map<string, MusicRow>,
   ): HistoryExportCard[] {
     const groups = new Map<
       string,
       {
-        newest: ScoreChangeEntity;
-        oldest: ScoreChangeEntity;
+        newest: ScoreChangeRow;
+        oldest: ScoreChangeRow;
         isNew: boolean;
       }
     >();
@@ -517,14 +497,7 @@ export class ScoreExportService {
   }
 
   private async loadData(friendCode: string, includeMusics = true) {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
-      .sort({ createdAt: -1 })
-      .lean();
-
-    if (!sync) {
-      throw new NotFoundException('No sync found');
-    }
+    const sync = await this.syncs.getLatestWithScores(friendCode);
 
     const scores: SyncScore[] = Array.isArray(sync.scores) ? sync.scores : [];
     if (!scores.length) {
@@ -551,10 +524,7 @@ export class ScoreExportService {
   }
 
   private async loadAllMusics(): Promise<MusicRow[]> {
-    if (this.musicService) {
-      return (await this.musicService.findAll()) as MusicRow[];
-    }
-    return (await this.musicModel.find().lean()) as MusicRow[];
+    return (await this.musicService.findAll()) as MusicRow[];
   }
 
   private buildCompactCard(

@@ -26,6 +26,7 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:e2e:pg-migration": "jest --config ./test/jest-e2e.json --runInBand test/pg-migration.e2e-spec.ts",
     "test:e2e:auto-update": "jest --config ./test/jest-e2e.json --runInBand test/auto-update-fcfs.e2e-spec.ts",
     "test:e2e:score-updates": "jest --config ./test/jest-e2e.json --runInBand test/score-updates.e2e-spec.ts",
     "test:e2e:passkey": "node test/passkey.dev-e2e.mjs",
@@ -42,7 +43,6 @@
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.0.1",
     "@nestjs/jwt": "^11.0.0",
-    "@nestjs/mongoose": "^11.0.4",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/schedule": "^5.0.0",
     "@simplewebauthn/server": "^13.3.2",
@@ -50,8 +50,6 @@
     "cron": "^3.1.7",
     "drizzle-orm": "^0.44.7",
     "jsqr": "^1.4.0",
-    "mongodb": "^7.0.0",
-    "mongoose": "^9.1.0",
     "nats": "^2.29.2",
     "pg": "^8.23.1",
     "prom-client": "^15.1.2",
@@ -92,7 +90,8 @@
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.7.3",
-    "typescript-eslint": "^8.20.0"
+    "typescript-eslint": "^8.20.0",
+    "mongodb": "^7.0.0"
   },
   "jest": {
     "moduleFileExtensions": [

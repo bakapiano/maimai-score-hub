@@ -1,0 +1,65 @@
+# Local development & E2E infrastructure stack for the PostgreSQL 17 backend:
+#   docker compose -f scripts/dev/docker-compose.pg-local.yml up -d
+#
+# Connection strings:
+#   PG:    postgres://maimai:maimai-local-dev@127.0.0.1:55432/maimai_web
+#   Redis: redis://127.0.0.1:6379
+#   NATS:  nats://127.0.0.1:4222  (JetStream enabled)
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PG_USER:-maimai}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-maimai-local-dev}
+      POSTGRES_DB: ${PG_DB:-maimai_web}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - log_min_duration_statement=500
+    ports:
+      - '${PG_PORT:-55432}:5432'
+    volumes:
+      - pg_local_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${PG_USER:-maimai} -d ${PG_DB:-maimai_web}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'no', '--maxmemory', '256mb', '--maxmemory-policy', 'allkeys-lru']
+    ports:
+      - '${REDIS_PORT:-6379}:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    restart: unless-stopped
+    command: ['-js', '-sd', '/data', '-m', '8222']
+    ports:
+      - '${NATS_PORT:-4222}:4222'
+      - '${NATS_HTTP_PORT:-8222}:8222'
+    volumes:
+      - nats_local_data:/data
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8222/healthz']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg_local_data:
+  nats_local_data:

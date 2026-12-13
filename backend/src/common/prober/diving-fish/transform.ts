@@ -1,7 +1,7 @@
 import type {
   ChartPayload,
   SongMetadata,
-} from '../../../modules/music/schemas/music.schema';
+} from '../../../modules/music/music.types';
 import {
   getDivingFishMusicSourceUrl,
   mapDivingFishCategory,

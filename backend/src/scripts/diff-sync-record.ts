@@ -1,28 +1,18 @@
 /**
- * Diff sync scores (from DB) against diving-fish records (from record.json).
- *
- * Finds music IDs / titles that exist in one side but not the other.
+ * Diff sync scores (from PostgreSQL) against diving-fish records (from record.json).
  *
  * Usage:
- *   npx ts-node -r tsconfig-paths/register src/scripts/diff-sync-record.ts
+ *   npx ts-node -r tsconfig-paths/register src/scripts/diff-sync-record.ts [friendCode]
  */
-
-import { NestFactory } from '@nestjs/core';
-import { getModelToken } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { AppModule } from '../app.module';
-import {
-  SyncEntity,
-  type SyncDocument,
-  type SyncScore,
-} from '../modules/sync/schemas/sync.schema';
-import {
-  MusicEntity,
-  type MusicDocument,
-} from '../modules/music/schemas/music.schema';
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+
+import { buildPgRuntimeOptions } from '../common/pg/pg.config';
+import { musics, pgSchema, syncStates, userScores } from '../common/pg/schema';
 
 type RecordRow = {
   song_id: number;
@@ -34,67 +24,67 @@ type MusicLookup = Map<string, { title: string; type: string }>;
 type ChartIndexSet = Map<string, Set<number>>;
 
 async function run() {
-  const friendCode = '634142510810999';
-
-  // Bootstrap NestJS to get DB connection
-  const app = await NestFactory.createApplicationContext(AppModule, {
-    logger: ['error', 'warn'],
+  const friendCode = process.argv[2] ?? '634142510810999';
+  const options = buildPgRuntimeOptions({
+    get: <T>(key: string) => process.env[key] as T | undefined,
   });
+  const pool = new Pool(options.pool);
+  const db = drizzle(pool, { schema: pgSchema });
 
-  const syncModel = app.get<Model<SyncDocument>>(
-    getModelToken(SyncEntity.name),
-  );
-  const musicModel = app.get<Model<MusicDocument>>(
-    getModelToken(MusicEntity.name),
-  );
+  try {
+    const [sync] = await db
+      .select()
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
 
-  // 1. Get sync from DB
-  const sync = await syncModel
-    .findOne({ friendCode })
-    .sort({ createdAt: -1 })
-    .lean();
+    if (!sync) {
+      console.error(`No sync found for friendCode=${friendCode}`);
+      return;
+    }
 
-  if (!sync) {
-    console.error(`No sync found for friendCode=${friendCode}`);
-    await app.close();
-    return;
+    const scores = await db
+      .select({
+        musicId: userScores.musicId,
+        chartIndex: userScores.chartIndex,
+      })
+      .from(userScores)
+      .where(eq(userScores.friendCode, friendCode));
+
+    console.log(`Sync found: id=${sync.id}, scores=${scores.length}`);
+
+    const recordPath = join(__dirname, 'record.json');
+    const raw = await readFile(recordPath, 'utf8');
+    const recordData = JSON.parse(raw) as { records: RecordRow[] };
+    const records = recordData.records;
+    console.log(`Records in record.json: ${records.length}`);
+
+    const allMusics = await db
+      .select({ id: musics.id, title: musics.title, type: musics.type })
+      .from(musics);
+    const musicById = buildMusicLookup(allMusics);
+    console.log(`Musics in DB: ${musicById.size}`);
+
+    const syncSet = buildSyncSet(scores);
+    const recordLookup = buildRecordLookup(records);
+    const onlyInSync = findOnlyInSync(
+      syncSet,
+      recordLookup.recordSet,
+      musicById,
+    );
+    const onlyInRecord = findOnlyInRecord(recordLookup, syncSet);
+
+    printOnlyInSync(onlyInSync);
+    printOnlyInRecord(onlyInRecord);
+    printSummary(
+      syncSet,
+      recordLookup.recordSet,
+      onlyInSync.length,
+      onlyInRecord.length,
+    );
+  } finally {
+    await pool.end();
   }
-
-  console.log(`Sync found: id=${sync.id}, scores=${sync.scores?.length ?? 0}`);
-
-  // 2. Load record.json
-  const recordPath = join(__dirname, 'record.json');
-  const raw = await readFile(recordPath, 'utf8');
-  const recordData = JSON.parse(raw) as {
-    records: Array<{
-      song_id: number;
-      title: string;
-      type: string;
-      level_index: number;
-    }>;
-  };
-  const records = recordData.records;
-  console.log(`Records in record.json: ${records.length}`);
-
-  const allMusics = await musicModel.find().lean();
-  const musicById = buildMusicLookup(allMusics);
-  console.log(`Musics in DB: ${musicById.size}`);
-
-  const syncSet = buildSyncSet(sync.scores ?? []);
-  const recordLookup = buildRecordLookup(records);
-  const onlyInSync = findOnlyInSync(syncSet, recordLookup.recordSet, musicById);
-  const onlyInRecord = findOnlyInRecord(recordLookup, syncSet);
-
-  printOnlyInSync(onlyInSync);
-  printOnlyInRecord(onlyInRecord);
-  printSummary(
-    syncSet,
-    recordLookup.recordSet,
-    onlyInSync.length,
-    onlyInRecord.length,
-  );
-
-  await app.close();
 }
 
 function buildMusicLookup(
@@ -109,7 +99,9 @@ function addIndex(set: ChartIndexSet, id: string, index: number): void {
   set.set(id, indices);
 }
 
-function buildSyncSet(scores: SyncScore[]): ChartIndexSet {
+function buildSyncSet(
+  scores: Array<{ musicId: string; chartIndex: number }>,
+): ChartIndexSet {
   const set = new Map<string, Set<number>>();
   for (const score of scores) {
     addIndex(set, score.musicId, score.chartIndex);

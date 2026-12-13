@@ -192,7 +192,7 @@ jobs:
             # The backend rollout uses --no-deps to avoid touching healthy
             # replicas, so newly added dependencies like Redis must be started
             # explicitly here.
-            sudo $COMPOSE_CMD up -d mongo redis
+            sudo $COMPOSE_CMD up -d postgres redis nats
 
             wait_service_healthy() {
               local service="$1"
@@ -215,9 +215,9 @@ jobs:
               return 1
             }
 
-            if ! wait_service_healthy mongo; then
-              echo "❌ MongoDB did not become healthy within 150s"
-              sudo $COMPOSE_CMD logs --tail=100 mongo
+            if ! wait_service_healthy postgres; then
+              echo "❌ PostgreSQL did not become healthy within 150s"
+              sudo $COMPOSE_CMD logs --tail=100 postgres
               exit 1
             fi
 

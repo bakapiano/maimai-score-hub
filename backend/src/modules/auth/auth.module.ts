@@ -4,23 +4,9 @@ import { Module, forwardRef } from '@nestjs/common';
 import { AuthGuard } from './guards/auth.guard';
 import { AuthService } from './services/auth.service';
 import { AuthSessionService } from './services/auth-session.service';
-import {
-  AuthSessionEntity,
-  AuthSessionSchema,
-} from './schemas/auth-session.schema';
 import { BotsModule } from '../bots/bots.module';
 import { JobModule } from '../job/job.module';
 import { JwtModule } from '@nestjs/jwt';
-import { MongooseModule } from '@nestjs/mongoose';
-import { MusicEntity, MusicSchema } from '../music/schemas/music.schema';
-import {
-  QrLoginAttemptEntity,
-  QrLoginAttemptSchema,
-} from './schemas/qr-login-attempt.schema';
-import {
-  PasskeyCredentialEntity,
-  PasskeyCredentialSchema,
-} from './schemas/passkey-credential.schema';
 import { QrLoginService } from './services/qr-login.service';
 import { PasskeyService } from './services/passkey.service';
 import { CabinetIdentityMatcherService } from './services/cabinet-identity-matcher.service';
@@ -41,12 +27,6 @@ import { randomBytes } from 'node:crypto';
         signOptions: { expiresIn: '7d' },
       }),
     }),
-    MongooseModule.forFeature([
-      { name: MusicEntity.name, schema: MusicSchema },
-      { name: QrLoginAttemptEntity.name, schema: QrLoginAttemptSchema },
-      { name: PasskeyCredentialEntity.name, schema: PasskeyCredentialSchema },
-      { name: AuthSessionEntity.name, schema: AuthSessionSchema },
-    ]),
     UsersModule,
     SdgbWorkerModule,
     BotsModule,

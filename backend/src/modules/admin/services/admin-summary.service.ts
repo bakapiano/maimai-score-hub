@@ -1,37 +1,30 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { sql } from 'drizzle-orm';
 
+import { PgService } from '../../../common/pg/pg.service';
+import { musics, syncStates, users } from '../../../common/pg/schema';
 import { CoverService } from '../../cover/services/cover.service';
-import { MusicEntity } from '../../music/schemas/music.schema';
-import { SyncEntity } from '../../sync/schemas/sync.schema';
-import { UserEntity } from '../../users/schemas/user.schema';
 import type { AdminStats } from './admin.types';
 
 @Injectable()
 export class AdminSummaryService {
   constructor(
-    @InjectModel(UserEntity.name)
-    private readonly userModel: Model<UserEntity>,
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicEntity>,
-    @InjectModel(SyncEntity.name)
-    private readonly syncModel: Model<SyncEntity>,
+    private readonly pg: PgService,
     private readonly coverService: CoverService,
   ) {}
 
   async getStats(): Promise<AdminStats> {
-    const [userCount, musicCount, syncCount, coverCount] = await Promise.all([
-      this.userModel.estimatedDocumentCount(),
-      this.musicModel.estimatedDocumentCount(),
-      this.syncModel.estimatedDocumentCount(),
+    const [userRows, musicRows, syncRows, coverCount] = await Promise.all([
+      this.pg.db.select({ count: sql<number>`count(*)::int` }).from(users),
+      this.pg.db.select({ count: sql<number>`count(*)::int` }).from(musics),
+      this.pg.db.select({ count: sql<number>`count(*)::int` }).from(syncStates),
       this.coverService.getCoverCount(),
     ]);
 
     return {
-      userCount,
-      musicCount,
-      syncCount,
+      userCount: Number(userRows[0]?.count ?? 0),
+      musicCount: Number(musicRows[0]?.count ?? 0),
+      syncCount: Number(syncRows[0]?.count ?? 0),
       coverCount,
     };
   }

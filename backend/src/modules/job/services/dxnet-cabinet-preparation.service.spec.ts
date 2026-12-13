@@ -10,7 +10,6 @@ describe('DxnetCabinetPreparationService idempotency', () => {
       {} as never,
       {} as never,
       sdgb as never,
-      {} as never,
     );
     const subject = service as unknown as {
       enqueueOrReuseAddRival(

@@ -1,9 +1,10 @@
-import type { ChartPayload } from '../music/schemas/music.schema';
-import type { MusicEntity } from '../music/schemas/music.schema';
-import type { SyncScore } from '../sync/schemas/sync.schema';
-import type { ScoreChangeValue } from '../sync/schemas/score-change.schema';
+import type {
+  ChartPayload,
+  MusicRow as PgMusicRow,
+} from '../../common/pg/schema';
+import type { ScoreChangeValue, SyncScore } from '../sync/sync.types';
 
-export type MusicRow = MusicEntity & { charts?: ChartPayload[] };
+export type MusicRow = Omit<PgMusicRow, 'charts'> & { charts?: ChartPayload[] };
 
 export type RatingSummary = {
   newTop: SyncScore[];

@@ -10,9 +10,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
-import { isValidObjectId, Types } from 'mongoose';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   generateAuthenticationOptions,
@@ -25,11 +23,16 @@ import {
 } from '@simplewebauthn/server';
 
 import type { PasskeySummary } from '@maimai-score-hub/shared';
+import { isEntityId, newEntityId } from '../../../common/pg/ids';
+import { isPgUniqueViolation, PgService } from '../../../common/pg/pg.service';
+import {
+  passkeyCredentials,
+  type PasskeyCredentialRow,
+} from '../../../common/pg/schema';
 import { RedisService } from '../../../common/redis/redis.service';
 import { DauService } from '../../observability/services/dau.service';
 import { MetricsService } from '../../observability/services/metrics.service';
 import { UsersService } from '../../users/services/users.service';
-import { PasskeyCredentialEntity } from '../schemas/passkey-credential.schema';
 import { AuthService } from './auth.service';
 import type { SessionMeta } from './auth-session.service';
 
@@ -41,9 +44,15 @@ type PasskeyCeremony = {
 };
 
 type PasskeySummarySource = Pick<
-  PasskeyCredentialEntity,
-  'name' | 'transports' | 'deviceType' | 'backedUp' | 'createdAt' | 'lastUsedAt'
-> & { _id: unknown };
+  PasskeyCredentialRow,
+  | 'id'
+  | 'name'
+  | 'transports'
+  | 'deviceType'
+  | 'backedUp'
+  | 'createdAt'
+  | 'lastUsedAt'
+>;
 
 const CEREMONY_TTL_SECONDS = 300;
 const PASSKEY_LIMIT = 10;
@@ -55,15 +64,6 @@ function passkeyError(code: string, message: string) {
   return { code, message };
 }
 
-function isDuplicateKeyError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    Number(error.code) === 11000
-  );
-}
-
 @Injectable()
 export class PasskeyService {
   private readonly rpName: string;
@@ -71,8 +71,7 @@ export class PasskeyService {
   private readonly expectedOrigins: string[];
 
   constructor(
-    @InjectModel(PasskeyCredentialEntity.name)
-    private readonly credentialModel: Model<PasskeyCredentialEntity>,
+    private readonly pg: PgService,
     private readonly users: UsersService,
     private readonly auth: AuthService,
     private readonly redis: RedisService,
@@ -133,9 +132,11 @@ export class PasskeyService {
 
     const response = rawResponse as unknown as AuthenticationResponseJSON;
     const credentialId = typeof response.id === 'string' ? response.id : '';
-    const credential = await this.credentialModel
-      .findOne({ credentialId })
-      .select('+publicKey');
+    const [credential] = await this.pg.db
+      .select()
+      .from(passkeyCredentials)
+      .where(eq(passkeyCredentials.credentialId, credentialId))
+      .limit(1);
     if (!credential?.publicKey) {
       this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
@@ -143,7 +144,7 @@ export class PasskeyService {
 
     let user: Awaited<ReturnType<UsersService['getById']>>;
     try {
-      user = await this.users.getById(String(credential.userId));
+      user = await this.users.getById(credential.userId);
     } catch {
       this.recordAuthFailure('invalid_passkey');
       throw this.invalidPasskey();
@@ -182,17 +183,16 @@ export class PasskeyService {
       }
 
       const now = new Date();
-      await this.credentialModel.updateOne(
-        { _id: credential._id },
-        {
-          $max: { counter: verification.authenticationInfo.newCounter },
-          $set: {
-            backedUp: verification.authenticationInfo.credentialBackedUp,
-            deviceType: verification.authenticationInfo.credentialDeviceType,
-            lastUsedAt: now,
-          },
-        },
-      );
+      const newCounter = verification.authenticationInfo.newCounter;
+      await this.pg.db
+        .update(passkeyCredentials)
+        .set({
+          counter: sql`GREATEST(${passkeyCredentials.counter}, ${newCounter})`,
+          backedUp: verification.authenticationInfo.credentialBackedUp,
+          deviceType: verification.authenticationInfo.credentialDeviceType,
+          lastUsedAt: now,
+        })
+        .where(eq(passkeyCredentials.id, credential.id));
       this.auth.updateLastActiveAt(String(user._id));
       const issued = await this.auth.issueTokenForUser(user as never, meta);
       this.recordAuthSuccess(user.friendCode);
@@ -207,26 +207,37 @@ export class PasskeyService {
   }
 
   async list(userId: string): Promise<PasskeySummary[]> {
-    const ownerId = this.objectId(userId);
-    const rows = await this.credentialModel
-      .find({ userId: ownerId })
-      .sort({ createdAt: -1 })
-      .lean();
+    const ownerId = this.assertEntityId(userId);
+    const rows = await this.pg.db
+      .select({
+        id: passkeyCredentials.id,
+        name: passkeyCredentials.name,
+        transports: passkeyCredentials.transports,
+        deviceType: passkeyCredentials.deviceType,
+        backedUp: passkeyCredentials.backedUp,
+        createdAt: passkeyCredentials.createdAt,
+        lastUsedAt: passkeyCredentials.lastUsedAt,
+      })
+      .from(passkeyCredentials)
+      .where(eq(passkeyCredentials.userId, ownerId))
+      .orderBy(desc(passkeyCredentials.createdAt));
     return rows.map((row) => this.toSummary(row));
   }
 
   async createRegistrationOptions(userId: string, password: string) {
     const passwordState = await this.verifyManagementPassword(userId, password);
-    const ownerId = this.objectId(userId);
-    const [user, credentials, count] = await Promise.all([
+    const ownerId = this.assertEntityId(userId);
+    const [user, credentials] = await Promise.all([
       this.users.getById(userId),
-      this.credentialModel
-        .find({ userId: ownerId })
-        .select('credentialId transports')
-        .lean(),
-      this.credentialModel.countDocuments({ userId: ownerId }),
+      this.pg.db
+        .select({
+          credentialId: passkeyCredentials.credentialId,
+          transports: passkeyCredentials.transports,
+        })
+        .from(passkeyCredentials)
+        .where(eq(passkeyCredentials.userId, ownerId)),
     ]);
-    if (count >= PASSKEY_LIMIT) {
+    if (credentials.length >= PASSKEY_LIMIT) {
       throw new ConflictException(
         passkeyError('passkey_limit_reached', '最多只能创建 10 个网站密钥'),
       );
@@ -284,11 +295,12 @@ export class PasskeyService {
       );
     }
 
-    const ownerId = this.objectId(userId);
-    if (
-      (await this.credentialModel.countDocuments({ userId: ownerId })) >=
-      PASSKEY_LIMIT
-    ) {
+    const ownerId = this.assertEntityId(userId);
+    const [countRow] = await this.pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(passkeyCredentials)
+      .where(eq(passkeyCredentials.userId, ownerId));
+    if ((countRow?.count ?? 0) >= PASSKEY_LIMIT) {
       throw new ConflictException(
         passkeyError('passkey_limit_reached', '最多只能创建 10 个网站密钥'),
       );
@@ -312,21 +324,33 @@ export class PasskeyService {
       }
 
       const info = verification.registrationInfo;
-      const created = await this.credentialModel.create({
-        userId: ownerId,
-        credentialId: info.credential.id,
-        publicKey: Buffer.from(info.credential.publicKey),
-        counter: info.credential.counter,
-        transports:
-          info.credential.transports ?? response.response.transports ?? [],
-        deviceType: info.credentialDeviceType,
-        backedUp: info.credentialBackedUp,
-        name: name.trim(),
-        lastUsedAt: null,
-      });
+      const [created] = await this.pg.db
+        .insert(passkeyCredentials)
+        .values({
+          id: newEntityId(),
+          userId: ownerId,
+          credentialId: info.credential.id,
+          publicKey: Buffer.from(info.credential.publicKey),
+          counter: info.credential.counter,
+          transports:
+            info.credential.transports ?? response.response.transports ?? [],
+          deviceType: info.credentialDeviceType,
+          backedUp: info.credentialBackedUp,
+          name: name.trim(),
+          lastUsedAt: null,
+        })
+        .returning({
+          id: passkeyCredentials.id,
+          name: passkeyCredentials.name,
+          transports: passkeyCredentials.transports,
+          deviceType: passkeyCredentials.deviceType,
+          backedUp: passkeyCredentials.backedUp,
+          createdAt: passkeyCredentials.createdAt,
+          lastUsedAt: passkeyCredentials.lastUsedAt,
+        });
       return this.toSummary(created);
     } catch (error) {
-      if (isDuplicateKeyError(error)) {
+      if (isPgUniqueViolation(error)) {
         throw new ConflictException(
           passkeyError('passkey_already_registered', '该网站密钥已经绑定'),
         );
@@ -345,13 +369,26 @@ export class PasskeyService {
     id: string,
     name: string,
   ): Promise<PasskeySummary> {
-    const ownerId = this.objectId(userId);
-    const credentialObjectId = this.objectId(id);
-    const updated = await this.credentialModel.findOneAndUpdate(
-      { _id: credentialObjectId, userId: ownerId },
-      { $set: { name: name.trim() } },
-      { new: true },
-    );
+    const ownerId = this.assertEntityId(userId);
+    const credentialId = this.assertEntityId(id);
+    const [updated] = await this.pg.db
+      .update(passkeyCredentials)
+      .set({ name: name.trim() })
+      .where(
+        and(
+          eq(passkeyCredentials.id, credentialId),
+          eq(passkeyCredentials.userId, ownerId),
+        ),
+      )
+      .returning({
+        id: passkeyCredentials.id,
+        name: passkeyCredentials.name,
+        transports: passkeyCredentials.transports,
+        deviceType: passkeyCredentials.deviceType,
+        backedUp: passkeyCredentials.backedUp,
+        createdAt: passkeyCredentials.createdAt,
+        lastUsedAt: passkeyCredentials.lastUsedAt,
+      });
     if (!updated) {
       throw new NotFoundException(
         passkeyError('passkey_not_found', '网站密钥不存在'),
@@ -361,23 +398,34 @@ export class PasskeyService {
   }
 
   async delete(userId: string, id: string, password: string) {
-    const ownerId = this.objectId(userId);
-    const credentialObjectId = this.objectId(id);
-    const exists = await this.credentialModel.exists({
-      _id: credentialObjectId,
-      userId: ownerId,
-    });
+    const ownerId = this.assertEntityId(userId);
+    const credentialId = this.assertEntityId(id);
+    const [exists] = await this.pg.db
+      .select({ id: passkeyCredentials.id })
+      .from(passkeyCredentials)
+      .where(
+        and(
+          eq(passkeyCredentials.id, credentialId),
+          eq(passkeyCredentials.userId, ownerId),
+        ),
+      )
+      .limit(1);
     if (!exists) {
       throw new NotFoundException(
         passkeyError('passkey_not_found', '网站密钥不存在'),
       );
     }
     await this.verifyManagementPassword(userId, password);
-    const result = await this.credentialModel.deleteOne({
-      _id: credentialObjectId,
-      userId: ownerId,
-    });
-    if (!result.deletedCount) {
+    const [deleted] = await this.pg.db
+      .delete(passkeyCredentials)
+      .where(
+        and(
+          eq(passkeyCredentials.id, credentialId),
+          eq(passkeyCredentials.userId, ownerId),
+        ),
+      )
+      .returning({ id: passkeyCredentials.id });
+    if (!deleted) {
       throw new NotFoundException(
         passkeyError('passkey_not_found', '网站密钥不存在'),
       );
@@ -470,24 +518,24 @@ export class PasskeyService {
   }
 
   private userHandle(userId: string): Buffer {
-    if (!/^[0-9a-fA-F]{24}$/.test(userId)) {
+    if (!isEntityId(userId)) {
       throw new BadRequestException('Invalid user id');
     }
     return Buffer.from(userId, 'hex');
   }
 
-  private objectId(id: string): Types.ObjectId {
-    if (!isValidObjectId(id)) {
+  private assertEntityId(id: string): string {
+    if (!isEntityId(id)) {
       throw new NotFoundException(
         passkeyError('passkey_not_found', '网站密钥不存在'),
       );
     }
-    return new Types.ObjectId(id);
+    return id;
   }
 
   private toSummary(credential: PasskeySummarySource): PasskeySummary {
     return {
-      id: String(credential._id),
+      id: credential.id,
       name: credential.name,
       transports: credential.transports ?? [],
       deviceType: credential.deviceType,

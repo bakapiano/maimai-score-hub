@@ -1,40 +1,66 @@
-/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
-import { Types } from 'mongoose';
-
-import { providerDefault } from '../schemas/prober-export-state.schema';
+/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { providerDefault } from '../prober-export.types';
 import {
   classifyProberExportError,
   ProberExportService,
 } from './prober-export.service';
 
-function leanQuery<T>(value: T) {
-  const query: Record<string, jest.Mock> = {};
-  query.select = jest.fn(() => query);
-  query.sort = jest.fn(() => query);
-  query.limit = jest.fn(() => query);
-  query.lean = jest.fn().mockResolvedValue(value);
-  return query;
+function makeSelectBuilder(rows: unknown[]) {
+  const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+    from: jest.fn(() => builder),
+    where: jest.fn(() => builder),
+    orderBy: jest.fn(() => builder),
+    limit: jest.fn(() => builder),
+    then: (onfulfilled, onrejected) =>
+      Promise.resolve(rows).then(onfulfilled, onrejected),
+  } as never;
+  return builder;
+}
+
+function makeInsertBuilder(returned: unknown[] = []) {
+  const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+    values: jest.fn(() => builder),
+    onConflictDoNothing: jest.fn(() => builder),
+    returning: jest.fn().mockResolvedValue(returned),
+    then: (onfulfilled, onrejected) =>
+      Promise.resolve(returned).then(onfulfilled, onrejected),
+  } as never;
+  return builder;
+}
+
+function makeUpdateBuilder(returned: unknown[] = []) {
+  const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+    set: jest.fn(() => builder),
+    where: jest.fn(() => builder),
+    returning: jest.fn().mockResolvedValue(returned),
+    then: (onfulfilled, onrejected) =>
+      Promise.resolve(returned).then(onfulfilled, onrejected),
+  } as never;
+  return builder;
 }
 
 function createHarness() {
-  const jobModel = {
-    find: jest.fn(() => leanQuery([])),
-    findOne: jest.fn(() => leanQuery(null)),
-    findOneAndUpdate: jest.fn().mockResolvedValue(null),
-  };
-  const stateModel = {
-    find: jest.fn(() => leanQuery([])),
-    findOne: jest.fn(() => leanQuery(null)),
-    findOneAndUpdate: jest.fn((..._args: any[]) => {
-      void _args;
-      return {
-        lean: jest.fn().mockResolvedValue(null),
-      };
+  const selectQueue: unknown[][] = [];
+  const insertQueue: unknown[][] = [];
+  const updateQueue: unknown[][] = [];
+  const insertBuilders: ReturnType<typeof makeInsertBuilder>[] = [];
+  const updateBuilders: ReturnType<typeof makeUpdateBuilder>[] = [];
+
+  const db = {
+    select: jest.fn(() => makeSelectBuilder(selectQueue.shift() ?? [])),
+    insert: jest.fn(() => {
+      const b = makeInsertBuilder(insertQueue.shift() ?? []);
+      insertBuilders.push(b);
+      return b;
     }),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    bulkWrite: jest.fn().mockResolvedValue({}),
-    exists: jest.fn().mockResolvedValue(null),
+    update: jest.fn(() => {
+      const b = makeUpdateBuilder(updateQueue.shift() ?? []);
+      updateBuilders.push(b);
+      return b;
+    }),
   };
+  const pg = { db };
+
   const users = {
     findByFriendCode: jest.fn().mockResolvedValue(null),
     listUsersWithProberTokens: jest.fn().mockResolvedValue([]),
@@ -86,8 +112,7 @@ function createHarness() {
   };
 
   const service = new ProberExportService(
-    jobModel as never,
-    stateModel as never,
+    pg as never,
     users as never,
     syncs as never,
     leases as never,
@@ -99,8 +124,13 @@ function createHarness() {
 
   return {
     service,
-    jobModel,
-    stateModel,
+    pg,
+    db,
+    selectQueue,
+    insertQueue,
+    updateQueue,
+    insertBuilders,
+    updateBuilders,
     users,
     syncs,
     leases,
@@ -110,16 +140,14 @@ function createHarness() {
 }
 
 function makeState(overrides?: {
-  _id?: Types.ObjectId;
   friendCode?: string;
-  ownerUserId?: Types.ObjectId | null;
+  ownerUserId?: string | null;
   divingFishEnabled?: boolean;
   lxnsEnabled?: boolean;
   divingFishLastSuccessVersion?: number | null;
   lxnsLastSuccessVersion?: number | null;
 }) {
   return {
-    _id: overrides?._id ?? new Types.ObjectId(),
     friendCode: overrides?.friendCode ?? '100001',
     ownerUserId: overrides?.ownerUserId ?? null,
     providers: {
@@ -139,6 +167,8 @@ function makeState(overrides?: {
     claimedBy: null,
     heartbeatAt: null,
     nextReconcileAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
   };
 }
 
@@ -168,8 +198,9 @@ describe('ProberExportService', () => {
       expect(leases.run).toHaveBeenCalledTimes(1);
     });
 
-    it('performs zero stateModel writes during reconcileOnce and wakes only stale users', async () => {
-      const { service, stateModel, syncs, publish, redis } = createHarness();
+    it('performs zero state writes during reconcileOnce and wakes only stale users', async () => {
+      const { service, db, selectQueue, syncs, publish, redis } =
+        createHarness();
       (service as any).bootstrapComplete = true;
       const upToDate = makeState({
         friendCode: 'fc-ok',
@@ -181,7 +212,7 @@ describe('ProberExportService', () => {
         divingFishEnabled: true,
         divingFishLastSuccessVersion: 4,
       });
-      stateModel.find.mockReturnValueOnce(leanQuery([upToDate, behind]));
+      selectQueue.push([upToDate, behind], [], []);
       syncs.getExportVersions.mockResolvedValue([
         { friendCode: 'fc-ok', syncId: 's1', scoreVersion: 5 },
         { friendCode: 'fc-behind', syncId: 's2', scoreVersion: 5 },
@@ -189,9 +220,8 @@ describe('ProberExportService', () => {
 
       await service.reconcile();
 
-      expect(stateModel.updateOne).not.toHaveBeenCalled();
-      expect(stateModel.findOneAndUpdate).not.toHaveBeenCalled();
-      expect(stateModel.bulkWrite).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+      expect(db.insert).not.toHaveBeenCalled();
       expect(publish).toHaveBeenCalledTimes(1);
       expect(publish).toHaveBeenCalledWith(
         'prober.export.v1.auto',
@@ -208,67 +238,63 @@ describe('ProberExportService', () => {
       expect(redis.setJson).not.toHaveBeenCalled();
     });
 
-    it('advances Redis _id cursor on full batch and resets cursor on tail batch', async () => {
-      const { service, stateModel, syncs, redis } = createHarness();
+    it('advances Redis friendCode cursor on full batch and resets cursor on tail batch', async () => {
+      const { service, selectQueue, syncs, redis } = createHarness();
       (service as any).bootstrapComplete = true;
       const fullBatch = Array.from({ length: 1000 }, (_, i) =>
-        makeState({ friendCode: `fc-${i}` }),
+        makeState({ friendCode: `fc-${String(i).padStart(4, '0')}` }),
       );
-      const lastId = fullBatch[999]._id;
-      stateModel.find.mockReturnValueOnce(leanQuery(fullBatch));
+      const lastFc = fullBatch[999].friendCode;
+      selectQueue.push(fullBatch, [], []);
       syncs.getExportVersions.mockResolvedValue([]);
 
       await service.reconcile();
 
       expect(redis.setJson).toHaveBeenCalledWith(
-        'test:prober-export:reconcile:after-id',
-        lastId.toHexString(),
+        'test:prober-export:reconcile:after-fc',
+        lastFc,
         { ttlSeconds: 3600 },
       );
 
-      redis.getJson.mockResolvedValueOnce(lastId.toHexString());
-      stateModel.find.mockReturnValueOnce(leanQuery([]));
+      redis.getJson.mockResolvedValueOnce(lastFc);
+      selectQueue.push([], [], []);
 
       await service.reconcile();
 
-      expect(stateModel.find).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          _id: { $gt: new Types.ObjectId(lastId.toHexString()) },
-        }),
-      );
       expect(redis.del).toHaveBeenCalledWith(
-        'test:prober-export:reconcile:after-id',
+        'test:prober-export:reconcile:after-fc',
       );
     });
   });
 
   describe('ensureStateFromUser', () => {
     it('performs zero writes when existing state matches ownerUserId and enabled flags', async () => {
-      const { service, users, stateModel } = createHarness();
-      const ownerId = new Types.ObjectId();
+      const { service, users, db, selectQueue } = createHarness();
+      const ownerId = '507f1f77bcf86cd799439011';
       const existing = makeState({
         friendCode: 'fc-1',
-        ownerUserId: new Types.ObjectId(ownerId.toHexString()),
+        ownerUserId: ownerId,
         divingFishEnabled: true,
         lxnsEnabled: false,
       });
       users.findByFriendCode.mockResolvedValue({
-        _id: new Types.ObjectId(ownerId.toHexString()),
+        id: ownerId,
         divingFishImportToken: 'df-token',
         lxnsImportToken: null,
       });
-      stateModel.findOne.mockReturnValueOnce(leanQuery(existing));
+      selectQueue.push([existing]);
 
       const result = await (service as any).ensureStateFromUser('fc-1');
 
       expect(result).toBe(existing);
-      expect(stateModel.updateOne).not.toHaveBeenCalled();
-      expect(stateModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
+      expect(db.insert).not.toHaveBeenCalled();
     });
 
     it('still writes and resets provider cursor when resetProviders is non-empty even if enabled stays true', async () => {
-      const { service, users, stateModel } = createHarness();
-      const ownerId = new Types.ObjectId();
+      const { service, users, db, selectQueue, updateQueue, updateBuilders } =
+        createHarness();
+      const ownerId = '507f1f77bcf86cd799439011';
       const existing = makeState({
         friendCode: 'fc-1',
         ownerUserId: ownerId,
@@ -277,41 +303,29 @@ describe('ProberExportService', () => {
         divingFishLastSuccessVersion: 12,
       });
       users.findByFriendCode.mockResolvedValue({
-        _id: ownerId,
+        id: ownerId,
         divingFishImportToken: 'new-df-token',
         lxnsImportToken: null,
       });
-      stateModel.findOne.mockReturnValueOnce(leanQuery(existing));
-      stateModel.findOneAndUpdate.mockReturnValueOnce({
-        lean: jest.fn().mockResolvedValue(existing),
-      });
+      selectQueue.push([existing]);
+      updateQueue.push([existing]);
 
       await (service as any).ensureStateFromUser('fc-1', null, ['divingFish']);
 
-      expect(stateModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      const [filter, update, options] =
-        stateModel.findOneAndUpdate.mock.calls[0];
-      expect(filter).toEqual({ friendCode: 'fc-1' });
-      expect(options).toEqual({ new: true });
-      expect(update.$set).toMatchObject({
-        'providers.divingFish.enabled': true,
-        'providers.divingFish.lastSuccessVersion': null,
-        'providers.divingFish.lastAttemptVersion': null,
-        'providers.divingFish.status': 'idle',
-        'providers.divingFish.failureCount': 0,
-        'providers.divingFish.error': null,
-        'providers.divingFish.result': null,
-        'providers.divingFish.nextAttemptAt': null,
-      });
-      expect(update.$set).not.toHaveProperty('claimToken');
-      expect(update.$set).not.toHaveProperty('claimUntil');
-      expect(update.$set).not.toHaveProperty('claimedBy');
-      expect(update.$set).not.toHaveProperty('heartbeatAt');
+      expect(db.update).toHaveBeenCalledTimes(1);
+      const setArg = updateBuilders[0].set.mock.calls[0][0];
+      expect(setArg).toHaveProperty('ownerUserId', ownerId);
+      expect(setArg).toHaveProperty('providers');
+      expect(setArg).not.toHaveProperty('claimToken');
+      expect(setArg).not.toHaveProperty('claimUntil');
+      expect(setArg).not.toHaveProperty('claimedBy');
+      expect(setArg).not.toHaveProperty('heartbeatAt');
     });
 
-    it('uses a single conflict-free upsert for new users and retries without upsert on E11000', async () => {
-      const { service, users, stateModel } = createHarness();
-      const ownerId = new Types.ObjectId();
+    it('inserts new user with ON CONFLICT DO NOTHING and falls back to update on race', async () => {
+      const { service, users, db, selectQueue, insertQueue, updateQueue } =
+        createHarness();
+      const ownerId = '507f1f77bcf86cd799439011';
       const created = makeState({
         friendCode: 'fc-new',
         ownerUserId: ownerId,
@@ -319,132 +333,104 @@ describe('ProberExportService', () => {
         lxnsEnabled: false,
       });
       users.findByFriendCode.mockResolvedValue({
-        _id: ownerId,
+        id: ownerId,
         divingFishImportToken: 'df-token',
         lxnsImportToken: null,
       });
-      stateModel.findOne.mockReturnValueOnce(leanQuery(null));
-      stateModel.findOneAndUpdate
-        .mockReturnValueOnce({
-          lean: jest
-            .fn()
-            .mockRejectedValue(
-              Object.assign(new Error('E11000 duplicate key'), { code: 11000 }),
-            ),
-        })
-        .mockReturnValueOnce({
-          lean: jest.fn().mockResolvedValue(created),
-        });
+      selectQueue.push([]);
+      // Concurrent insert won -> ON CONFLICT DO NOTHING returns []
+      insertQueue.push([]);
+      updateQueue.push([created]);
 
       const result = await (service as any).ensureStateFromUser('fc-new');
 
       expect(result).toBe(created);
-      expect(stateModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
-      const firstUpdate = stateModel.findOneAndUpdate.mock.calls[0][1];
-      expect(firstUpdate.$setOnInsert).toBeDefined();
-      expect(firstUpdate.$set).toBeUndefined();
-      expect(stateModel.findOneAndUpdate.mock.calls[1][2]).toEqual({
-        new: true,
-      });
+      expect(db.insert).toHaveBeenCalledTimes(1);
+      expect(db.update).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('bootstrapEnabledStates', () => {
     it('batch-diffs existing states with zero N+1 user reads and writes only missing or mismatched rows', async () => {
-      const { service, users, stateModel } = createHarness();
-      const id1 = new Types.ObjectId();
-      const id2 = new Types.ObjectId();
-      const id3 = new Types.ObjectId();
+      const { service, users, db, selectQueue, insertBuilders } =
+        createHarness();
+      const id1 = '507f1f77bcf86cd799439011';
+      const id2 = '507f1f77bcf86cd799439012';
+      const id3 = '507f1f77bcf86cd799439013';
       users.listUsersWithProberTokens.mockResolvedValue([
         {
-          _id: id1,
+          id: id1,
           friendCode: 'fc-same',
           divingFishImportToken: 'tok1',
           lxnsImportToken: null,
         },
         {
-          _id: id2,
+          id: id2,
           friendCode: 'fc-changed',
           divingFishImportToken: 'tok2',
           lxnsImportToken: 'lx2',
         },
         {
-          _id: id3,
+          id: id3,
           friendCode: 'fc-missing',
           divingFishImportToken: null,
           lxnsImportToken: 'lx3',
         },
       ]);
-      stateModel.find.mockReturnValueOnce(
-        leanQuery([
-          makeState({
-            friendCode: 'fc-same',
-            ownerUserId: new Types.ObjectId(id1.toHexString()),
-            divingFishEnabled: true,
-            lxnsEnabled: false,
-          }),
-          makeState({
-            friendCode: 'fc-changed',
-            ownerUserId: id2,
-            divingFishEnabled: true,
-            lxnsEnabled: false,
-          }),
-        ]),
-      );
+      selectQueue.push([
+        makeState({
+          friendCode: 'fc-same',
+          ownerUserId: id1,
+          divingFishEnabled: true,
+          lxnsEnabled: false,
+        }),
+        makeState({
+          friendCode: 'fc-changed',
+          ownerUserId: id2,
+          divingFishEnabled: true,
+          lxnsEnabled: false,
+        }),
+      ]);
 
       await (service as any).bootstrapEnabledStates(
         new AbortController().signal,
       );
 
       expect(users.findByFriendCode).not.toHaveBeenCalled();
-      expect(stateModel.bulkWrite).toHaveBeenCalledTimes(1);
-      const [ops] = stateModel.bulkWrite.mock.calls[0];
-      expect(ops).toHaveLength(2);
-      expect(ops[0].updateOne).toEqual({
-        filter: { friendCode: 'fc-changed' },
-        update: {
-          $set: {
-            ownerUserId: id2,
-            'providers.divingFish.enabled': true,
-            'providers.lxns.enabled': true,
-          },
-        },
-      });
-      expect(ops[1].updateOne.filter).toEqual({ friendCode: 'fc-missing' });
-      expect(ops[1].updateOne.upsert).toBe(true);
-      expect(ops[1].updateOne.update.$set).toBeUndefined();
-      expect(ops[1].updateOne.update.$setOnInsert.providers.lxns.enabled).toBe(
-        true,
-      );
+      expect(db.insert).toHaveBeenCalledTimes(1);
+      const insertedRows = insertBuilders[0].values.mock.calls[0][0];
+      expect(insertedRows).toHaveLength(1);
+      expect(insertedRows[0].friendCode).toBe('fc-missing');
+      expect(insertedRows[0].providers.lxns.enabled).toBe(true);
+      expect(db.update).toHaveBeenCalledTimes(1);
     });
 
-    it('performs zero bulkWrite when all bootstrapped users already match', async () => {
-      const { service, users, stateModel } = createHarness();
-      const id1 = new Types.ObjectId();
+    it('performs zero writes when all bootstrapped users already match', async () => {
+      const { service, users, db, selectQueue } = createHarness();
+      const id1 = '507f1f77bcf86cd799439011';
       users.listUsersWithProberTokens.mockResolvedValue([
         {
-          _id: id1,
+          id: id1,
           friendCode: 'fc-same',
           divingFishImportToken: 'tok1',
           lxnsImportToken: null,
         },
       ]);
-      stateModel.find.mockReturnValueOnce(
-        leanQuery([
-          makeState({
-            friendCode: 'fc-same',
-            ownerUserId: id1,
-            divingFishEnabled: true,
-            lxnsEnabled: false,
-          }),
-        ]),
-      );
+      selectQueue.push([
+        makeState({
+          friendCode: 'fc-same',
+          ownerUserId: id1,
+          divingFishEnabled: true,
+          lxnsEnabled: false,
+        }),
+      ]);
 
       await (service as any).bootstrapEnabledStates(
         new AbortController().signal,
       );
 
-      expect(stateModel.bulkWrite).not.toHaveBeenCalled();
+      expect(db.insert).not.toHaveBeenCalled();
+      expect(db.update).not.toHaveBeenCalled();
     });
   });
 

@@ -1,31 +1,27 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { desc } from 'drizzle-orm';
 
-import { UserEntity } from '../../users/schemas/user.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { users } from '../../../common/pg/schema';
 
 @Injectable()
 export class AdminUsersService {
-  constructor(
-    @InjectModel(UserEntity.name)
-    private readonly userModel: Model<UserEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async getAllUsers() {
-    const users = await this.userModel
-      .find()
+    const rows = await this.pg.db
       .select({
-        _id: 1,
-        friendCode: 1,
-        profile: 1,
-        createdAt: 1,
-        updatedAt: 1,
+        id: users.id,
+        friendCode: users.friendCode,
+        profile: users.profile,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
       })
-      .sort({ createdAt: -1 })
-      .lean();
+      .from(users)
+      .orderBy(desc(users.createdAt));
 
-    return users.map((u) => ({
-      id: u._id.toString(),
+    return rows.map((u) => ({
+      id: u.id,
       friendCode: u.friendCode,
       username: u.profile?.username ?? null,
       rating: u.profile?.rating ?? null,

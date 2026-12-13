@@ -114,21 +114,20 @@ describe('ScoreExportService bounded bitmap caches', () => {
 function createServiceWithDiskCache(
   tempDir: string,
   overrides?: Partial<{
-    syncModel: unknown;
-    musicModel: unknown;
+    syncs: unknown;
     musicService: unknown;
+    scoreHistory: unknown;
   }>,
 ) {
   const covers = {
     getRemoteCacheDir: () => tempDir,
   };
   const service = new ScoreExportService(
-    (overrides?.syncModel ?? {}) as never,
-    (overrides?.musicModel ?? {}) as never,
-    {} as never,
+    (overrides?.syncs ?? {}) as never,
+    (overrides?.musicService ?? {}) as never,
+    (overrides?.scoreHistory ?? {}) as never,
     covers as never,
     {} as never,
-    overrides?.musicService as never,
   );
   const subject = service as unknown as {
     loadRemoteImage(url: string): Promise<CachedImage>;
@@ -291,18 +290,11 @@ describe('ScoreExportService in-flight dedup and MusicService reuse', () => {
     expect(loadImage).toHaveBeenCalledTimes(1);
   });
 
-  it('reuses MusicService.findAll() in loadData when MusicService is injected', async () => {
-    const syncModel = {
-      findOne: jest.fn().mockReturnValue({
-        sort: jest.fn().mockReturnValue({
-          lean: jest.fn().mockResolvedValue({
-            scores: [{ musicId: '100', chartIndex: 3, type: 'dx' }],
-          }),
-        }),
+  it('reuses MusicService.findAll() and SyncService.getLatestWithScores() in loadData', async () => {
+    const syncs = {
+      getLatestWithScores: jest.fn().mockResolvedValue({
+        scores: [{ musicId: '100', chartIndex: 3, type: 'dx' }],
       }),
-    };
-    const musicModel = {
-      find: jest.fn(),
     };
     const musicService = {
       findAll: jest
@@ -311,13 +303,12 @@ describe('ScoreExportService in-flight dedup and MusicService reuse', () => {
     };
 
     const { subject } = createServiceWithDiskCache(tempDir, {
-      syncModel,
-      musicModel,
+      syncs,
       musicService,
     });
     const result = await subject.loadData('123456', true);
+    expect(syncs.getLatestWithScores).toHaveBeenCalledWith('123456');
     expect(musicService.findAll).toHaveBeenCalledTimes(1);
-    expect(musicModel.find).not.toHaveBeenCalled();
     expect(result.musics).toHaveLength(1);
   });
 });

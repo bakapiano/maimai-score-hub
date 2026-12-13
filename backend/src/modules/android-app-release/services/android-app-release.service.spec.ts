@@ -1,4 +1,29 @@
+import {
+  androidAppReleasePolicies,
+  androidAppReleases,
+} from '../../../common/pg/schema';
 import { AndroidAppReleaseService } from './android-app-release.service';
+
+function extractParams(expr: unknown): unknown[] {
+  if (Array.isArray(expr)) {
+    return expr.flatMap((item) => extractParams(item));
+  }
+  if (!expr || typeof expr !== 'object') {
+    return [];
+  }
+  const obj = expr as {
+    encoder?: unknown;
+    value?: unknown;
+    queryChunks?: unknown[];
+  };
+  if ('encoder' in obj && 'value' in obj) {
+    return [obj.value];
+  }
+  if (Array.isArray(obj.queryChunks)) {
+    return obj.queryChunks.flatMap((chunk) => extractParams(chunk));
+  }
+  return [];
+}
 
 describe('AndroidAppReleaseService latest APK URL', () => {
   function createService(input?: {
@@ -16,53 +41,66 @@ describe('AndroidAppReleaseService latest APK URL', () => {
               'https://api.maiscorehub.bakapiano.com/api/v1/android/app/releases/android-stable-5-example/apk',
           }
         : input.release;
-    const policyExec = jest.fn().mockResolvedValue(policy);
-    const releaseExec = jest.fn().mockResolvedValue(release);
-    const releaseSort = jest.fn(() => ({
-      lean: () => ({ exec: releaseExec }),
+    const policyWhere = jest.fn((cond: unknown) => {
+      void cond;
+      return {
+        limit: jest.fn().mockResolvedValue(policy ? [policy] : []),
+      };
+    });
+    const releaseOrderBy = jest.fn(() => ({
+      limit: jest.fn().mockResolvedValue(release ? [release] : []),
     }));
-    const releaseModel = {
-      findOne: jest.fn(() => ({ sort: releaseSort })),
-    };
-    const policyModel = {
-      findOne: jest.fn(() => ({
-        lean: () => ({ exec: policyExec }),
-      })),
+    const releaseWhere = jest.fn((cond: unknown) => {
+      void cond;
+      return {
+        orderBy: releaseOrderBy,
+      };
+    });
+    const pg = {
+      db: {
+        select: jest.fn(() => ({
+          from: jest.fn((table: unknown) => {
+            if (table === androidAppReleasePolicies) {
+              return { where: policyWhere };
+            }
+            if (table === androidAppReleases) {
+              return { where: releaseWhere };
+            }
+            throw new Error('Unexpected table');
+          }),
+        })),
+      },
     };
     const config = {
       get: jest.fn((_key: string, fallback?: unknown) => fallback),
     };
     return {
-      service: new AndroidAppReleaseService(
-        releaseModel as never,
-        policyModel as never,
-        config as never,
-      ),
-      policyModel,
-      releaseModel,
-      releaseSort,
+      service: new AndroidAppReleaseService(pg as never, config as never),
+      policyWhere,
+      releaseWhere,
+      releaseOrderBy,
     };
   }
 
   it('resolves the newest enabled stable release URL', async () => {
-    const { service, policyModel, releaseModel, releaseSort } = createService();
+    const { service, policyWhere, releaseWhere, releaseOrderBy } =
+      createService();
 
     await expect(service.getLatestApkUrl('stable')).resolves.toBe(
       'https://api.maiscorehub.bakapiano.com/api/v1/android/app/releases/android-stable-5-example/apk',
     );
-    expect(policyModel.findOne).toHaveBeenCalledWith({
-      channel: 'stable',
-      enabled: true,
-    });
-    expect(releaseModel.findOne).toHaveBeenCalledWith({
-      channel: 'stable',
-      packageName: 'com.bakapiano.maiscorehub.android',
-      revoked: false,
-    });
-    expect(releaseSort).toHaveBeenCalledWith({
-      versionCode: -1,
-      publishedAt: -1,
-    });
+    expect(policyWhere).toHaveBeenCalledTimes(1);
+    expect(extractParams(policyWhere.mock.calls[0][0])).toEqual([
+      'stable',
+      true,
+    ]);
+    expect(releaseWhere).toHaveBeenCalledTimes(1);
+    expect(extractParams(releaseWhere.mock.calls[0][0])).toEqual([
+      'stable',
+      'com.bakapiano.maiscorehub.android',
+      false,
+    ]);
+    expect(releaseOrderBy).toHaveBeenCalledTimes(1);
   });
 
   it('fails when the stable channel has no published release', async () => {

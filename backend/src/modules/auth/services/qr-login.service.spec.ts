@@ -1,5 +1,46 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 import { QrLoginService } from './qr-login.service';
+
+function makePgMock(selectResults: unknown[][] = []) {
+  let selectIdx = 0;
+  const updateSetCalls: Record<string, unknown>[] = [];
+  const updateWhereMock = jest.fn().mockResolvedValue(undefined);
+  const updateSetMock = jest.fn((values: Record<string, unknown>) => {
+    updateSetCalls.push(values);
+    return { where: updateWhereMock };
+  });
+  const selectMock = jest.fn(() => {
+    const rows = selectResults[selectIdx++] ?? [];
+    const chain = {
+      from: jest.fn(),
+      where: jest.fn(),
+      orderBy: jest.fn(),
+      limit: jest.fn(() => Promise.resolve(rows)),
+      then: (
+        onFulfilled?: (value: unknown[]) => unknown,
+        onRejected?: (reason: unknown) => unknown,
+      ) => Promise.resolve(rows).then(onFulfilled, onRejected),
+    };
+    chain.from.mockReturnValue(chain);
+    chain.where.mockReturnValue(chain);
+    chain.orderBy.mockReturnValue(chain);
+    return chain;
+  });
+  const insertValuesMock = jest.fn().mockResolvedValue(undefined);
+  const pg = {
+    db: {
+      select: selectMock,
+      insert: jest.fn(() => ({ values: insertValuesMock })),
+      update: jest.fn(() => ({ set: updateSetMock })),
+    },
+  };
+  return {
+    pg,
+    updateSetMock,
+    updateSetCalls,
+    updateWhereMock,
+    insertValuesMock,
+  };
+}
 
 describe('QrLoginService claim reconciliation', () => {
   it('finishes a completed login attempt without a frontend poll', async () => {
@@ -17,21 +58,12 @@ describe('QrLoginService claim reconciliation', () => {
       dxnetJobId: 'job-1',
       resolvedFriendCode: null,
       token: null,
+      refreshToken: null,
       error: null,
       createdAt: now,
       updatedAt: now,
     };
-    const attemptModel = {
-      updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-      findOne: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue(attempt),
-      }),
-      find: jest.fn().mockReturnValue({
-        sort: jest.fn().mockReturnThis(),
-        limit: jest.fn().mockReturnThis(),
-        lean: jest.fn().mockResolvedValue([attempt]),
-      }),
-    };
+    const { pg, updateSetMock } = makePgMock([[attempt], [attempt]]);
     const users = {
       findByFriendCode: jest.fn().mockResolvedValue({
         _id: '507f1f77bcf86cd799439011',
@@ -54,10 +86,11 @@ describe('QrLoginService claim reconciliation', () => {
       {
         issueTokenForUser: jest.fn().mockResolvedValue({
           token: 'token-1',
+          refreshToken: 'refresh-1',
           user: { id: '507f1f77bcf86cd799439011' },
         }),
       } as never,
-      attemptModel as never,
+      pg as never,
       {
         getWorker: jest.fn().mockResolvedValue({
           id: 'job-1',
@@ -69,12 +102,21 @@ describe('QrLoginService claim reconciliation', () => {
         }),
       } as never,
       {
-        run: jest.fn().mockImplementation((_options, task) =>
-          task({
-            signal: new AbortController().signal,
-            assertActive: jest.fn(),
-          }).then((value: unknown) => ({ acquired: true, value })),
-        ),
+        run: jest
+          .fn()
+          .mockImplementation(
+            (
+              _options: unknown,
+              task: (ctx: {
+                signal: AbortSignal;
+                assertActive: jest.Mock;
+              }) => Promise<unknown>,
+            ) =>
+              task({
+                signal: new AbortController().signal,
+                assertActive: jest.fn(),
+              }).then((value: unknown) => ({ acquired: true, value })),
+          ),
       } as never,
     );
 
@@ -82,13 +124,12 @@ describe('QrLoginService claim reconciliation', () => {
       service as unknown as { runClaimAttemptReconcile(): Promise<void> }
     ).runClaimAttemptReconcile();
 
-    expect(attemptModel.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'attempt-1' }),
+    expect(updateSetMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'matched',
-          token: 'token-1',
-        }),
+        status: 'matched',
+        resolvedFriendCode: '123456789012345',
+        token: 'token-1',
+        refreshToken: 'refresh-1',
       }),
     );
   });
@@ -96,9 +137,7 @@ describe('QrLoginService claim reconciliation', () => {
 
 describe('QrLoginService cabinet binding fencing', () => {
   it('does not let an old binding attempt overwrite a newer binding', async () => {
-    const attemptModel = {
-      updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    };
+    const { pg, updateSetMock } = makePgMock();
     const service = new QrLoginService(
       {} as never,
       {
@@ -106,7 +145,7 @@ describe('QrLoginService cabinet binding fencing', () => {
       } as never,
       {} as never,
       {} as never,
-      attemptModel as never,
+      pg as never,
       {} as never,
       {} as never,
     );
@@ -130,13 +169,10 @@ describe('QrLoginService cabinet binding fencing', () => {
       '123456789012345',
     );
 
-    expect(attemptModel.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'attempt-2' }),
+    expect(updateSetMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'failed',
-          error: expect.stringContaining('未覆盖'),
-        }),
+        status: 'failed',
+        error: expect.stringContaining('未覆盖') as string,
       }),
     );
   });

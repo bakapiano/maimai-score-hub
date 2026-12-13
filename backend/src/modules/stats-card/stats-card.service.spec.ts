@@ -1,71 +1,155 @@
+/* eslint-disable max-lines-per-function */
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { Types } from 'mongoose';
-import { StatsCardService } from './stats-card.service';
-import type { StatsCardArtifact } from './stats-card.schemas';
-import { StatsCardRateLimit } from './stats-card.http';
 import { DEFAULT_STATS_CARD_DISPLAY } from '@maimai-score-hub/shared';
-import type { PublicStatsProfile } from './stats-card.profile';
 
-type Artifact = StatsCardArtifact & { _id: Types.ObjectId };
+import { newEntityId } from '../../common/pg/ids';
+import {
+  statsCardArtifacts,
+  statsCardShares,
+  users,
+  type NewStatsCardArtifactRow,
+  type StatsCardArtifactRow,
+} from '../../common/pg/schema';
+import { StatsCardRateLimit } from './stats-card.http';
+import type { PublicStatsProfile } from './stats-card.profile';
+import { StatsCardService } from './stats-card.service';
+
+function extractParams(expr: unknown): unknown[] {
+  if (Array.isArray(expr)) {
+    return expr.flatMap((item) => extractParams(item));
+  }
+  if (!expr || typeof expr !== 'object') {
+    return [];
+  }
+  const obj = expr as {
+    encoder?: unknown;
+    value?: unknown;
+    queryChunks?: unknown[];
+  };
+  if ('encoder' in obj && 'value' in obj) {
+    return [obj.value];
+  }
+  if (Array.isArray(obj.queryChunks)) {
+    return obj.queryChunks.flatMap((chunk) => extractParams(chunk));
+  }
+  return [];
+}
+
 function fixture() {
+  const now = new Date();
   const share = {
-    _id: new Types.ObjectId(),
-    userId: new Types.ObjectId().toHexString(),
+    id: newEntityId(),
+    userId: newEntityId(),
     enabled: true,
     generation: 1,
     code: 'a'.repeat(32),
-    updatedAt: new Date(),
+    createdAt: now,
+    updatedAt: now,
     display: { ...DEFAULT_STATS_CARD_DISPLAY },
   };
-  let artifact: Artifact | null = null;
+  let artifact: StatsCardArtifactRow | null = null;
   let profile = { username: '测试玩家', rating: 15000 };
   let databaseFailed = false;
-  const shares = {
-    findOne: jest.fn(() =>
-      query(() =>
-        share.enabled ? { ...share, display: { ...share.display } } : null,
-      ),
-    ),
-    exists: jest.fn((filter: { generation: number }) =>
-      Promise.resolve(
-        share.enabled && share.generation === filter.generation
-          ? { _id: share._id }
-          : null,
-      ),
-    ),
-  };
-  const users = {
-    findById: jest.fn(() =>
-      query(() => {
-        if (databaseFailed) {
-          throw new Error('database unavailable');
-        }
-        return { profile };
-      }),
-    ),
-  };
-  const artifacts = {
-    findOne: jest.fn(() => query(() => (artifact ? { ...artifact } : null))),
-    create: jest.fn((value: StatsCardArtifact) => {
-      artifact = { ...value, _id: new Types.ObjectId() };
-      return Promise.resolve(artifact);
-    }),
-    updateOne: jest.fn(
-      (filter: { revision: string }, update: { $set: StatsCardArtifact }) => {
-        if (artifact?.revision !== filter.revision) {
-          return Promise.resolve({ modifiedCount: 0 });
-        }
-        artifact = { ...artifact, ...update.$set };
-        return Promise.resolve({ modifiedCount: 1 });
-      },
-    ),
-    deleteOne: jest.fn((filter: { revision: string }) => {
-      if (artifact?.revision === filter.revision) {
-        artifact = null;
+
+  const artifactInsertValues = jest.fn((value: NewStatsCardArtifactRow) => {
+    const ts = new Date();
+    artifact = {
+      ...value,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    return Promise.resolve([artifact]);
+  });
+
+  const artifactUpdateWhere = jest.fn(
+    (data: Partial<StatsCardArtifactRow>, cond: unknown) => {
+      const params = extractParams(cond);
+      if (
+        !artifact ||
+        !params.includes(artifact.id) ||
+        !params.includes(artifact.revision)
+      ) {
+        return { returning: jest.fn().mockResolvedValue([]) };
       }
-      return Promise.resolve();
-    }),
+      artifact = { ...artifact, ...data, updatedAt: new Date() };
+      return { returning: jest.fn().mockResolvedValue([{ id: artifact.id }]) };
+    },
+  );
+
+  const artifactDeleteWhere = jest.fn((cond: unknown) => {
+    const params = extractParams(cond);
+    if (artifact && params.includes(artifact.revision)) {
+      artifact = null;
+    }
+    return Promise.resolve();
+  });
+
+  const pg = {
+    db: {
+      select: jest.fn((projection?: Record<string, unknown>) => ({
+        from: jest.fn((table: unknown) => ({
+          where: jest.fn((cond: unknown) => ({
+            limit: jest.fn(() => {
+              const params = extractParams(cond);
+              if (table === users) {
+                if (databaseFailed) {
+                  return Promise.reject(new Error('database unavailable'));
+                }
+                return Promise.resolve([{ profile }]);
+              }
+              if (table === statsCardShares) {
+                // assertCurrent selects { id } with [id, code, generation, true]
+                if (projection && 'id' in projection) {
+                  const matches =
+                    share.enabled &&
+                    params.includes(share.id) &&
+                    params.includes(share.generation);
+                  return Promise.resolve(matches ? [{ id: share.id }] : []);
+                }
+                // publicImage / preview
+                const matchesEnabled = params.includes(true);
+                if (matchesEnabled && !share.enabled) {
+                  return Promise.resolve([]);
+                }
+                return Promise.resolve(
+                  share.enabled
+                    ? [{ ...share, display: { ...share.display } }]
+                    : [],
+                );
+              }
+              if (table === statsCardArtifacts) {
+                return Promise.resolve(artifact ? [{ ...artifact }] : []);
+              }
+              return Promise.resolve([]);
+            }),
+          })),
+        })),
+      })),
+      insert: jest.fn((table: unknown) => {
+        if (table === statsCardArtifacts) {
+          return { values: artifactInsertValues };
+        }
+        throw new Error('Unexpected insert table');
+      }),
+      update: jest.fn((table: unknown) => {
+        if (table === statsCardArtifacts) {
+          return {
+            set: jest.fn((data: Partial<StatsCardArtifactRow>) => ({
+              where: (cond: unknown) => artifactUpdateWhere(data, cond),
+            })),
+          };
+        }
+        throw new Error('Unexpected update table');
+      }),
+      delete: jest.fn((table: unknown) => {
+        if (table === statsCardArtifacts) {
+          return { where: artifactDeleteWhere };
+        }
+        throw new Error('Unexpected delete table');
+      }),
+    },
   };
+
   const assets = {
     prepare: jest.fn((_profile: PublicStatsProfile) => {
       void _profile;
@@ -84,22 +168,18 @@ function fixture() {
     ),
   };
   const newService = () =>
-    new StatsCardService(
-      shares as never,
-      artifacts as never,
-      users as never,
-      assets as never,
-      renderer as never,
-    );
+    new StatsCardService(pg as never, assets as never, renderer as never);
   return {
     share,
-    shares,
-    artifacts,
+    pg,
+    artifactInsertValues,
+    artifactUpdateWhere,
+    artifactDeleteWhere,
     assets,
     renderer,
     newService,
     getArtifact: () => artifact,
-    setArtifact: (value: Artifact) => {
+    setArtifact: (value: StatsCardArtifactRow) => {
       artifact = value;
     },
     changeProfile: () => {
@@ -108,13 +188,6 @@ function fixture() {
     failDatabase: () => {
       databaseFailed = true;
     },
-  };
-}
-function query<T>(read: () => T) {
-  return {
-    select: () => query(read),
-    lean: () => query(read),
-    exec: () => Promise.resolve().then(read),
   };
 }
 
@@ -147,7 +220,7 @@ describe('stats card owner visibility fences', () => {
     await expect(
       f.newService().publicImage(f.share.code, 'light'),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(f.artifacts.create).not.toHaveBeenCalled();
+    expect(f.artifactInsertValues).not.toHaveBeenCalled();
   });
   it('refuses a private preview if saved visibility changes while it is rendering', async () => {
     const f = fixture();
@@ -175,7 +248,7 @@ describe('stats card service permission/cache fences', () => {
     expect(a.etag).toBe(b.etag);
     expect(a.gzip.equals(b.gzip)).toBe(true);
     expect(f.renderer.render).toHaveBeenCalledTimes(1);
-    expect(f.artifacts.create).toHaveBeenCalledTimes(1);
+    expect(f.artifactInsertValues).toHaveBeenCalledTimes(1);
   });
   it('never returns a warmed cache entry after revocation', async () => {
     const f = fixture();
@@ -210,7 +283,7 @@ describe('stats card service permission/cache fences', () => {
     await expect(
       f.newService().publicImage(f.share.code, 'light'),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(f.artifacts.create).not.toHaveBeenCalled();
+    expect(f.artifactInsertValues).not.toHaveBeenCalled();
   });
   it('does not persist a profile that changed while rendering', async () => {
     const f = fixture();
@@ -226,7 +299,7 @@ describe('stats card service permission/cache fences', () => {
     await expect(
       f.newService().publicImage(f.share.code, 'light'),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
-    expect(f.artifacts.create).not.toHaveBeenCalled();
+    expect(f.artifactInsertValues).not.toHaveBeenCalled();
   });
   it('preserves a newer concurrent artifact using the observed CAS revision', async () => {
     const f = fixture();
@@ -238,16 +311,16 @@ describe('stats card service permission/cache fences', () => {
       return Buffer.from('<svg/>');
     });
     await f.newService().publicImage(f.share.code, 'light');
-    expect(f.artifacts.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ revision: 'old' }),
-      expect.anything(),
+    expect(f.artifactUpdateWhere).toHaveBeenCalledTimes(1);
+    expect(extractParams(f.artifactUpdateWhere.mock.calls[0][1])).toContain(
+      'old',
     );
     expect(f.getArtifact()?.revision).toBe('newer-writer');
   });
   it('cleans its own late insert after revocation without retaining a readable artifact', async () => {
     const f = fixture();
-    const create = f.artifacts.create.getMockImplementation()!;
-    f.artifacts.create.mockImplementation(async (data) => {
+    const create = f.artifactInsertValues.getMockImplementation()!;
+    f.artifactInsertValues.mockImplementation(async (data) => {
       const inserted = await create(data);
       f.share.enabled = false;
       return inserted;
@@ -255,7 +328,7 @@ describe('stats card service permission/cache fences', () => {
     await expect(
       f.newService().publicImage(f.share.code, 'light'),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(f.artifacts.deleteOne).toHaveBeenCalledTimes(1);
+    expect(f.artifactDeleteWhere).toHaveBeenCalledTimes(1);
     expect(f.getArtifact()).toBeNull();
   });
   it('coalesces concurrent cold requests in one process', async () => {

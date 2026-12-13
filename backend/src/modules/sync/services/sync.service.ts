@@ -4,26 +4,37 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  ServiceUnavailableException,
+  Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Types, type Model } from 'mongoose';
-import { randomUUID } from 'crypto';
-
-import { MusicEntity } from '../../music/schemas/music.schema';
+import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
-  ChartPayload,
-  MusicDocument,
-} from '../../music/schemas/music.schema';
-import { SyncEntity } from '../schemas/sync.schema';
-import type { SyncDocument, SyncScore } from '../schemas/sync.schema';
+  ManualScoreUpdateItem,
+  ManualScoreUpdateResponse,
+  SdgbWorkerMusicEntry,
+  SdgbWorkerUserMusicDetail,
+} from '@maimai-score-hub/shared';
+
 import {
-  ScoreChangeEntity,
-  type ScoreChangeField,
-  type ScoreChangeSourceType,
-  type ScoreChangeValue,
-} from '../schemas/score-change.schema';
-import type { ScoreChangeDocument } from '../schemas/score-change.schema';
+  isEntityId,
+  isPgUniqueViolation,
+  PgService,
+  type PgTransaction,
+} from '../../../common/pg';
+import {
+  musics,
+  scoreChanges,
+  syncStates,
+  users,
+  userScores,
+  type ChartPayload,
+  type MusicRow,
+  type NewScoreChangeRow,
+  type NewUserScoreRow,
+  type SyncStateRow,
+  type UserScoreRow,
+} from '../../../common/pg/schema';
+import { RedisService } from '../../../common/redis/redis.service';
 import {
   buildB50RatingSummary,
   getRating,
@@ -33,38 +44,37 @@ import { convertSyncScoresToDivingFishRecords } from '../../../common/prober/div
 import { uploadRecords as uploadDivingFishRecords } from '../../../common/prober/diving-fish/api';
 import { convertSyncScoresToLxnsPayload } from '../../../common/prober/lxns/converter';
 import { uploadLxnsScores } from '../../../common/prober/lxns/client';
-import { ProberExportMapService } from './prober-export-map.service';
+import type { UserNetProfile } from '../../users/user.types';
 import type {
-  ManualScoreUpdateItem,
-  ManualScoreUpdateResponse,
-  SdgbWorkerMusicEntry,
-  SdgbWorkerUserMusicDetail,
-} from '@maimai-score-hub/shared';
-import { UsersService } from '../../users/services/users.service';
+  ScoreChangeField,
+  ScoreChangeSourceType,
+  ScoreChangeValue,
+  SyncAutoExportResult,
+  SyncScore,
+} from '../sync.types';
+import { ProberExportMapService } from './prober-export-map.service';
 
 type JobLike = {
   id: string;
   friendCode: string;
   jobType?: string;
-  result?: any;
+  result?: unknown;
   context?: Record<string, unknown> | null;
-};
-
-type MusicRow = MusicEntity & {
-  charts?: ChartPayload[];
 };
 
 type ScoreSnapshot = SyncScore;
 type ObservedScoreField = 'score' | 'dxScore' | 'fc' | 'fs';
 // undefined means this source did not observe the field; null is an observed
-// empty value. Keep partial observations partial until the CAS merge.
+// empty value. Keep partial observations partial until the transactional merge.
 type ScoreObservation = Omit<SyncScore, ObservedScoreField | 'rating'> &
   Partial<Pick<SyncScore, ObservedScoreField>> & {
     detailLevel: number | null;
     /** An unplayed/empty row can reset an existing chart without seeding one. */
     onlyIfExisting?: boolean;
   };
-type CurrentSync = SyncEntity & { _id: Types.ObjectId; __v: number };
+type CurrentSync = SyncStateRow & {
+  scores: SyncScore[];
+};
 type ScoreCommitOutcome = 'created' | 'updated' | 'no_change';
 type ScoreChangeDraft = {
   musicId: string;
@@ -91,7 +101,7 @@ type ScoreCommitResult<T> = {
 type SyncForExport = {
   id: string;
   friendCode: string;
-  scores?: SyncScore[];
+  scores: SyncScore[];
 };
 export type CurrentExportSnapshot = {
   syncId: string;
@@ -129,10 +139,39 @@ type TargetedVsScore = {
   fs?: unknown;
   fc?: unknown;
 };
+type SerializedSyncScore = Omit<SyncScore, 'observedAt'> & {
+  observedAt?: string | null;
+};
+type CachedLatestSync = {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  lastMergedAt: string;
+  scoreUpdatedAt: string;
+  scoreVersion: number;
+  etag: string | null;
+  scores: SerializedSyncScore[];
+};
 
 // Rank tables are used to validate observed flags and report signed changes.
 const FC_RANK = ['fc', 'fcp', 'ap', 'app'] as const;
 const FS_RANK = ['fs', 'fsp', 'fdx', 'fdxp'] as const;
+const UPSERT_BATCH_SIZE = 500;
+const SCORE_CHANGE_BATCH_SIZE = 500;
+const SYNC_LATEST_CACHE_TTL_SECONDS = 6 * 60 * 60;
+
+const EMPTY_USER_NET_PROFILE: UserNetProfile = {
+  avatarUrl: null,
+  title: null,
+  titleColor: null,
+  username: null,
+  rating: null,
+  ratingBgUrl: null,
+  courseRankUrl: null,
+  classRankUrl: null,
+  awakeningCount: null,
+};
+const EMPTY_USER_NET_PROFILE_JSON = JSON.stringify(EMPTY_USER_NET_PROFILE);
 
 function rankIdx(table: readonly string[], v: string | null): number {
   if (v === null) {
@@ -184,9 +223,115 @@ function observedVsFields(input: TargetedVsScore) {
   };
 }
 
+function scoreStringToAchievementInt(score: string | null): number | null {
+  const normalized = normalizeAchievement(score);
+  if (normalized === null) {
+    return null;
+  }
+  return Math.round(normalized * 10000);
+}
+
+function normalizeScoreCid(score: SyncScore): SyncScore {
+  return {
+    ...score,
+    cid: score.musicId + '_' + (score.chartIndex === 10 ? 0 : score.chartIndex),
+  };
+}
+
+function userScoreRowToSyncScore(row: UserScoreRow): SyncScore {
+  const base: SyncScore = {
+    musicId: row.musicId,
+    cid: row.cid,
+    chartIndex: row.chartIndex,
+    type: row.type,
+    dxScore: row.dxScore ?? null,
+    score: row.score ?? null,
+    fs: row.fs ?? null,
+    fc: row.fc ?? null,
+    rating: row.rating ?? null,
+    isNew: row.isNew ?? null,
+  };
+  if (row.observedAt !== null && row.observedAt !== undefined) {
+    base.observedAt =
+      row.observedAt instanceof Date
+        ? row.observedAt
+        : new Date(row.observedAt);
+  }
+  return base;
+}
+
+function syncScoreToUserScoreInsert(
+  friendCode: string,
+  score: SyncScore,
+  now: Date,
+): NewUserScoreRow {
+  return {
+    friendCode,
+    musicId: score.musicId,
+    chartIndex: score.chartIndex,
+    type: score.type,
+    cid: score.cid,
+    score: score.score,
+    achievement: scoreStringToAchievementInt(score.score),
+    dxScore: score.dxScore,
+    fc: score.fc,
+    fs: score.fs,
+    rating: score.rating,
+    isNew: score.isNew,
+    observedAt: score.observedAt ?? null,
+    updatedAt: now,
+  };
+}
+
+function hasScoreRowChanged(
+  previous: ScoreSnapshot | undefined,
+  next: ScoreSnapshot,
+): boolean {
+  if (!previous) {
+    return true;
+  }
+  const prevObserved = previous.observedAt
+    ? previous.observedAt.getTime()
+    : null;
+  const nextObserved = next.observedAt ? next.observedAt.getTime() : null;
+  return (
+    previous.score !== next.score ||
+    previous.dxScore !== next.dxScore ||
+    previous.fc !== next.fc ||
+    previous.fs !== next.fs ||
+    previous.rating !== next.rating ||
+    previous.cid !== next.cid ||
+    previous.type !== next.type ||
+    previous.isNew !== next.isNew ||
+    prevObserved !== nextObserved
+  );
+}
+
+function computeSyncEtag(input: {
+  id: string;
+  scoreVersion: number;
+  lastMergedAt: Date | null;
+  scoreUpdatedAt: Date | null;
+  scoreCount: number;
+}): string {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        input.id,
+        input.scoreVersion,
+        input.lastMergedAt?.toISOString() ?? '',
+        input.scoreUpdatedAt?.toISOString() ?? '',
+        input.scoreCount,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 16);
+  return `"sync-${input.id}-v${input.scoreVersion}-${digest}"`;
+}
+
 /**
  * Last successful submission wins for each explicitly observed field.
- * Partial sources preserve omitted fields, including during CAS retries.
+ * Partial sources preserve omitted fields during transactional merge.
  * A chart timestamp represents the latest accepted observation of that chart.
  */
 function mergeScoreObservation(
@@ -220,14 +365,9 @@ export class SyncService {
   private musicCache: MusicCache | null = null;
 
   constructor(
-    @InjectModel(SyncEntity.name)
-    private readonly syncModel: Model<SyncDocument>,
-    @InjectModel(ScoreChangeEntity.name)
-    private readonly scoreChangeModel: Model<ScoreChangeDocument>,
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicDocument>,
+    private readonly pg: PgService,
     private readonly proberExportMap: ProberExportMapService,
-    private readonly users: UsersService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   async createFromJob(job: JobLike) {
@@ -350,13 +490,10 @@ export class SyncService {
       submittedChartCount: input.scores.length,
       changedChartCount: committed.changedChartCount,
       scoreCount: committed.sync.scores.length,
-      scoreVersion: committed.sync.__v,
+      scoreVersion: committed.sync.scoreVersion,
     };
   }
 
-  // Keep the read/build/CAS/retry sequence contiguous; splitting it makes it
-  // too easy for a caller to accidentally reuse a stale merge after conflict.
-  // eslint-disable-next-line max-lines-per-function
   private async commitScoreDelta<T>(input: {
     friendCode: string;
     ownerUserId?: string | null;
@@ -366,197 +503,358 @@ export class SyncService {
       currentScores: readonly SyncScore[],
     ) => ScoreCommitBuild<T> | Promise<ScoreCommitBuild<T>>;
   }): Promise<ScoreCommitResult<T>> {
-    const ownerUserId = this.toOwnerUserId(input.ownerUserId);
+    const ownerUserId = this.normalizeOwnerUserId(input.ownerUserId);
 
-    for (let attempt = 1; attempt <= 8; attempt++) {
-      const current = await this.syncModel
-        .findOne({ friendCode: input.friendCode })
-        .lean<CurrentSync | null>();
-      const built = await input.buildDelta(current?.scores ?? []);
-      const observedAt = new Date();
-      const observedDelta = built.delta.map((score) => ({
-        ...score,
-        observedAt: validObservation(score.observedAt) ?? observedAt,
-      }));
-      const merged = this.mergeWithPrevious(current?.scores, observedDelta);
-
-      if (!current) {
-        if (!merged.length) {
-          return {
-            sync: null,
-            outcome: 'no_change',
-            changedChartCount: 0,
-            beforeScoreVersion: null,
-            afterScoreVersion: null,
-            meta: built.meta,
-          };
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const result = await this.pg.withTransaction(
+          (tx) => this.commitScoreDeltaInTx(tx, { ...input, ownerUserId }),
+          { maxAttempts: 3 },
+        );
+        if (result.sync) {
+          await this.refreshLatestCacheBestEffort(
+            input.friendCode,
+            result.sync,
+          );
         }
-
-        try {
-          const created = await this.syncModel.create({
-            id: randomUUID(),
-            friendCode: input.friendCode,
-            ownerUserId: ownerUserId ?? null,
-            jobId: input.sourceId,
-            scores: merged,
-            lastSourceType: input.sourceType,
-            lastSourceId: input.sourceId,
-            lastMergedAt: observedAt,
-            scoreUpdatedAt: observedAt,
-          });
-          const sync = created.toObject() as CurrentSync;
-          sync.__v = Number.isFinite(sync.__v) ? sync.__v : 0;
-          const changes = this.diffScores([], merged);
-          await this.recordScoreChangesBestEffort({
-            sync,
-            ownerUserId: ownerUserId ?? null,
-            sourceType: input.sourceType,
-            sourceId: input.sourceId,
-            beforeScoreVersion: null,
-            afterScoreVersion: sync.__v,
-            observedAt,
-            changes,
-          });
-          await this.refreshProfileRating(sync);
-          return {
-            sync,
-            outcome: 'created',
-            changedChartCount: changes.length,
-            beforeScoreVersion: null,
-            afterScoreVersion: sync.__v,
-            meta: built.meta,
-          };
-        } catch (error) {
-          if (this.isDuplicateKey(error)) {
-            await this.waitForCommitRetry(attempt);
-            continue;
-          }
-          throw error;
+        return result;
+      } catch (error) {
+        // Two simultaneous first-sync requests can race on sync_states PK
+        // before a row exists to lock with FOR UPDATE; retry once so the
+        // second writer locks the newly inserted row cleanly.
+        if (isPgUniqueViolation(error) && attempt < maxAttempts) {
+          continue;
         }
+        throw error;
+      }
+    }
+
+    throw new Error('Unreachable sync commit retry exhaustion');
+  }
+
+  // Single PG ACID transaction: lock sync_states (FOR UPDATE), diff & upsert
+  // only changed/observed user_scores rows, batch-insert score_changes
+  // (ON CONFLICT DO NOTHING), and update users.profile.rating atomically.
+  // eslint-disable-next-line max-lines-per-function
+  private async commitScoreDeltaInTx<T>(
+    tx: PgTransaction,
+    input: {
+      friendCode: string;
+      ownerUserId: string | null;
+      sourceType: ScoreChangeSourceType;
+      sourceId: string;
+      buildDelta: (
+        currentScores: readonly SyncScore[],
+      ) => ScoreCommitBuild<T> | Promise<ScoreCommitBuild<T>>;
+    },
+  ): Promise<ScoreCommitResult<T>> {
+    const [lockedState] = await tx
+      .select()
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, input.friendCode))
+      .for('update');
+
+    const previousScores: SyncScore[] = lockedState
+      ? (
+          await tx
+            .select()
+            .from(userScores)
+            .where(eq(userScores.friendCode, input.friendCode))
+        ).map(userScoreRowToSyncScore)
+      : [];
+
+    const built = await input.buildDelta(previousScores);
+    const observedAt = new Date();
+    const observedDelta = built.delta.map((score) => ({
+      ...score,
+      observedAt: validObservation(score.observedAt) ?? observedAt,
+    }));
+    const { merged, upserts } = this.mergeWithPrevious(
+      previousScores,
+      observedDelta,
+    );
+
+    if (!lockedState) {
+      if (!merged.length) {
+        return {
+          sync: null,
+          outcome: 'no_change',
+          changedChartCount: 0,
+          beforeScoreVersion: null,
+          afterScoreVersion: null,
+          meta: built.meta,
+        };
       }
 
-      const previousScores = current.scores ?? [];
-      const changes = this.diffScores(previousScores, merged);
-      const changedChartCount = changes.length;
-      const commonSet: Record<string, unknown> = {
-        jobId: input.sourceId,
-        lastSourceType: input.sourceType,
-        lastSourceId: input.sourceId,
+      const syncId = randomUUID();
+      const scoreVersion = 0;
+      const etag = computeSyncEtag({
+        id: syncId,
+        scoreVersion,
         lastMergedAt: observedAt,
-      };
-      if (ownerUserId) {
-        commonSet.ownerUserId = ownerUserId;
-      }
+        scoreUpdatedAt: observedAt,
+        scoreCount: merged.length,
+      });
 
-      if (!changedChartCount) {
-        const touched = await this.syncModel
-          .findOneAndUpdate(
-            { _id: current._id, __v: current.__v },
-            // Observation-only writes also advance the CAS version so a
-            // concurrent stale writer cannot roll back chart timestamps.
-            { $set: { ...commonSet, scores: merged }, $inc: { __v: 1 } },
-            { new: true, runValidators: true },
-          )
-          .lean<CurrentSync | null>();
-        if (touched) {
-          await this.refreshProfileRating(touched);
-          return {
-            sync: touched,
-            outcome: 'no_change',
-            changedChartCount: 0,
-            beforeScoreVersion: current.__v,
-            afterScoreVersion: touched.__v,
-            meta: built.meta,
-          };
-        }
-        await this.waitForCommitRetry(attempt);
-        continue;
-      }
+      const [createdState] = await tx
+        .insert(syncStates)
+        .values({
+          friendCode: input.friendCode,
+          id: syncId,
+          ownerUserId: input.ownerUserId,
+          jobId: input.sourceId,
+          scoreVersion,
+          etag,
+          lastSourceType: input.sourceType,
+          lastSourceId: input.sourceId,
+          lastMergedAt: observedAt,
+          scoreUpdatedAt: observedAt,
+          createdAt: observedAt,
+          updatedAt: observedAt,
+        })
+        .returning();
 
-      const updated = await this.syncModel
-        .findOneAndUpdate(
-          { _id: current._id, __v: current.__v },
-          {
-            $set: {
-              ...commonSet,
-              scores: merged,
-              scoreUpdatedAt: observedAt,
-            },
-            $inc: { __v: 1 },
-          },
-          { new: true, runValidators: true },
-        )
-        .lean<CurrentSync | null>();
-      if (!updated) {
-        await this.waitForCommitRetry(attempt);
-        continue;
-      }
-
-      await this.recordScoreChangesBestEffort({
-        sync: updated,
-        ownerUserId: ownerUserId ?? updated.ownerUserId ?? null,
+      await this.upsertUserScoresInTx(
+        tx,
+        input.friendCode,
+        upserts,
+        observedAt,
+      );
+      const changes = this.diffScores([], merged);
+      await this.insertScoreChangesInTx(tx, {
+        friendCode: input.friendCode,
+        syncId: createdState.id,
+        ownerUserId: input.ownerUserId,
         sourceType: input.sourceType,
         sourceId: input.sourceId,
-        beforeScoreVersion: current.__v,
-        afterScoreVersion: updated.__v,
+        beforeScoreVersion: null,
+        afterScoreVersion: scoreVersion,
         observedAt,
         changes,
       });
-      await this.refreshProfileRating(updated);
+      await this.refreshProfileRatingInTx(
+        tx,
+        input.friendCode,
+        merged,
+        scoreVersion,
+      );
+
       return {
-        sync: updated,
-        outcome: 'updated',
-        changedChartCount,
-        beforeScoreVersion: current.__v,
-        afterScoreVersion: updated.__v,
+        sync: { ...createdState, scores: merged },
+        outcome: 'created',
+        changedChartCount: changes.length,
+        beforeScoreVersion: null,
+        afterScoreVersion: scoreVersion,
         meta: built.meta,
       };
     }
 
-    throw new ServiceUnavailableException({
-      code: 'SYNC_COMMIT_CONTENTION',
-      message: '成绩正在被其他任务更新，请稍后重试',
+    const changes = this.diffScores(previousScores, merged);
+    const changedChartCount = changes.length;
+    const beforeScoreVersion = lockedState.scoreVersion ?? 0;
+    const afterScoreVersion = beforeScoreVersion + 1;
+    const nextScoreUpdatedAt =
+      changedChartCount > 0 ? observedAt : lockedState.scoreUpdatedAt;
+    const nextOwnerUserId =
+      input.ownerUserId ?? lockedState.ownerUserId ?? null;
+    const etag = computeSyncEtag({
+      id: lockedState.id,
+      scoreVersion: afterScoreVersion,
+      lastMergedAt: observedAt,
+      scoreUpdatedAt: nextScoreUpdatedAt,
+      scoreCount: merged.length,
     });
+
+    const [updatedState] = await tx
+      .update(syncStates)
+      .set({
+        ownerUserId: nextOwnerUserId,
+        jobId: input.sourceId,
+        scoreVersion: afterScoreVersion,
+        etag,
+        lastSourceType: input.sourceType,
+        lastSourceId: input.sourceId,
+        lastMergedAt: observedAt,
+        scoreUpdatedAt: nextScoreUpdatedAt,
+        updatedAt: observedAt,
+      })
+      .where(eq(syncStates.friendCode, input.friendCode))
+      .returning();
+
+    await this.upsertUserScoresInTx(tx, input.friendCode, upserts, observedAt);
+
+    if (changedChartCount > 0) {
+      await this.insertScoreChangesInTx(tx, {
+        friendCode: input.friendCode,
+        syncId: updatedState.id,
+        ownerUserId: nextOwnerUserId,
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+        beforeScoreVersion,
+        afterScoreVersion,
+        observedAt,
+        changes,
+      });
+    }
+
+    await this.refreshProfileRatingInTx(
+      tx,
+      input.friendCode,
+      merged,
+      afterScoreVersion,
+    );
+
+    return {
+      sync: { ...updatedState, scores: merged },
+      outcome: changedChartCount > 0 ? 'updated' : 'no_change',
+      changedChartCount,
+      beforeScoreVersion,
+      afterScoreVersion,
+      meta: built.meta,
+    };
   }
 
-  private async refreshProfileRating(sync: CurrentSync): Promise<void> {
-    // Read current IDs directly: the score-import metadata cache can still
-    // contain a song removed by a recent catalog sync.
-    const musics = await this.musicModel
-      .find({}, { id: 1, _id: 0 })
-      .lean<Array<{ id: string }>>();
+  private async upsertUserScoresInTx(
+    tx: PgTransaction,
+    friendCode: string,
+    scores: readonly SyncScore[],
+    now: Date,
+  ): Promise<void> {
+    if (!scores.length) {
+      return;
+    }
+    for (let offset = 0; offset < scores.length; offset += UPSERT_BATCH_SIZE) {
+      const batch = scores
+        .slice(offset, offset + UPSERT_BATCH_SIZE)
+        .map((score) => syncScoreToUserScoreInsert(friendCode, score, now));
+      await tx
+        .insert(userScores)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: [
+            userScores.friendCode,
+            userScores.musicId,
+            userScores.chartIndex,
+          ],
+          set: {
+            type: sql`excluded.type`,
+            cid: sql`excluded.cid`,
+            score: sql`excluded.score`,
+            achievement: sql`excluded.achievement`,
+            dxScore: sql`excluded.dx_score`,
+            fc: sql`excluded.fc`,
+            fs: sql`excluded.fs`,
+            rating: sql`excluded.rating`,
+            isNew: sql`excluded.is_new`,
+            observedAt: sql`excluded.observed_at`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
+    }
+  }
+
+  private async insertScoreChangesInTx(
+    tx: PgTransaction,
+    input: {
+      friendCode: string;
+      syncId: string;
+      ownerUserId: string | null;
+      sourceType: ScoreChangeSourceType;
+      sourceId: string;
+      beforeScoreVersion: number | null;
+      afterScoreVersion: number;
+      observedAt: Date;
+      changes: ScoreChangeDraft[];
+    },
+  ): Promise<void> {
+    if (!input.changes.length) {
+      return;
+    }
+    const changeSetId = randomUUID();
+    for (
+      let offset = 0;
+      offset < input.changes.length;
+      offset += SCORE_CHANGE_BATCH_SIZE
+    ) {
+      const batch: NewScoreChangeRow[] = input.changes
+        .slice(offset, offset + SCORE_CHANGE_BATCH_SIZE)
+        .map((change) => ({
+          id: randomUUID(),
+          changeSetId,
+          friendCode: input.friendCode,
+          ownerUserId: input.ownerUserId,
+          observedAt: input.observedAt,
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          syncId: input.syncId,
+          beforeScoreVersion: input.beforeScoreVersion,
+          afterScoreVersion: input.afterScoreVersion,
+          musicId: change.musicId,
+          chartIndex: change.chartIndex,
+          type: change.type,
+          before: change.before,
+          after: change.after,
+          changedFields: change.changedFields,
+          achievementDelta: change.achievementDelta,
+          dxScoreDelta:
+            change.dxScoreDelta === null
+              ? null
+              : Math.round(change.dxScoreDelta),
+          ratingDelta: change.ratingDelta,
+          fcRankDelta: change.fcRankDelta,
+          fsRankDelta: change.fsRankDelta,
+          createdAt: input.observedAt,
+        }));
+      await tx.insert(scoreChanges).values(batch).onConflictDoNothing();
+    }
+  }
+
+  private async refreshProfileRatingInTx(
+    tx: PgTransaction,
+    friendCode: string,
+    scores: readonly SyncScore[],
+    scoreVersion: number,
+  ): Promise<void> {
+    // Read current IDs directly inside tx: the score-import metadata cache can
+    // still contain a song removed by a recent catalog sync.
+    const catalogRows = await tx.select({ id: musics.id }).from(musics);
     const summary = buildB50RatingSummary(
-      sync.scores ?? [],
-      new Set(musics.map((music) => music.id)),
+      scores,
+      new Set(catalogRows.map((music) => music.id)),
     );
-    await this.users.updateProfileRatingFromScores({
-      friendCode: sync.friendCode,
-      rating: Math.round(summary.totalSum),
-      scoreVersion: sync.__v,
-    });
+    const rating = Math.round(summary.totalSum);
+
+    await tx
+      .update(users)
+      .set({
+        profile: sql`(${sql.raw(`'${EMPTY_USER_NET_PROFILE_JSON}'::jsonb`)} || CASE WHEN jsonb_typeof(${users.profile}) = 'object' THEN ${users.profile} ELSE '{}'::jsonb END || jsonb_build_object('rating', ${rating}::int))`,
+        profileRatingScoreVersion: scoreVersion,
+      })
+      .where(
+        and(
+          eq(users.friendCode, friendCode),
+          or(
+            isNull(users.profileRatingScoreVersion),
+            lte(users.profileRatingScoreVersion, scoreVersion),
+          ),
+        ),
+      );
   }
 
   async getLatestMeta(friendCode: string) {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
+    const [sync] = await this.pg.db
       .select({
-        _id: 0,
-        id: 1,
-        createdAt: 1,
-        updatedAt: 1,
-        lastMergedAt: 1,
-        scoreUpdatedAt: 1,
-        __v: 1,
+        id: syncStates.id,
+        createdAt: syncStates.createdAt,
+        updatedAt: syncStates.updatedAt,
+        lastMergedAt: syncStates.lastMergedAt,
+        scoreUpdatedAt: syncStates.scoreUpdatedAt,
+        scoreVersion: syncStates.scoreVersion,
       })
-      .lean<Pick<
-        CurrentSync,
-        | 'id'
-        | 'createdAt'
-        | 'updatedAt'
-        | 'lastMergedAt'
-        | 'scoreUpdatedAt'
-        | '__v'
-      > | null>();
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
 
     if (!sync) {
       throw new NotFoundException('No sync found');
@@ -568,74 +866,231 @@ export class SyncService {
       updatedAt: sync.updatedAt,
       lastMergedAt: sync.lastMergedAt ?? sync.updatedAt ?? sync.createdAt,
       scoreUpdatedAt: sync.scoreUpdatedAt ?? sync.updatedAt ?? sync.createdAt,
-      scoreVersion: sync.__v ?? 0,
+      scoreVersion: sync.scoreVersion ?? 0,
     };
   }
 
   async getLatestWithScores(friendCode: string) {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
-      .lean<CurrentSync | null>();
+    const [state] = await this.pg.db
+      .select({
+        id: syncStates.id,
+        createdAt: syncStates.createdAt,
+        updatedAt: syncStates.updatedAt,
+        lastMergedAt: syncStates.lastMergedAt,
+        scoreUpdatedAt: syncStates.scoreUpdatedAt,
+        scoreVersion: syncStates.scoreVersion,
+        etag: syncStates.etag,
+      })
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
 
-    if (!sync) {
+    if (!state) {
       throw new NotFoundException('No sync found');
     }
 
-    const scores = (Array.isArray(sync.scores) ? sync.scores : []).map(
-      (score) => ({
-        ...score,
-        cid:
-          score.musicId +
-          '_' +
-          (score.chartIndex === 10 ? 0 : score.chartIndex),
-      }),
+    const scoreVersion = state.scoreVersion ?? 0;
+    const cached = await this.readLatestCacheBestEffort(friendCode);
+    if (
+      cached &&
+      cached.id === state.id &&
+      cached.scoreVersion === scoreVersion &&
+      (cached.etag ?? null) === (state.etag ?? null)
+    ) {
+      return {
+        id: state.id,
+        createdAt: state.createdAt,
+        updatedAt: state.updatedAt,
+        lastMergedAt: state.lastMergedAt ?? state.updatedAt ?? state.createdAt,
+        scoreUpdatedAt:
+          state.scoreUpdatedAt ?? state.updatedAt ?? state.createdAt,
+        scoreVersion,
+        scores: cached.scores.map((score) =>
+          normalizeScoreCid(this.deserializeScore(score)),
+        ),
+      };
+    }
+
+    const scoreRows = await this.pg.db
+      .select()
+      .from(userScores)
+      .where(eq(userScores.friendCode, friendCode));
+    const scores = scoreRows.map((row) =>
+      normalizeScoreCid(userScoreRowToSyncScore(row)),
     );
 
-    return {
-      id: sync.id,
-      createdAt: sync.createdAt,
-      updatedAt: sync.updatedAt,
-      lastMergedAt: sync.lastMergedAt ?? sync.updatedAt ?? sync.createdAt,
-      scoreUpdatedAt: sync.scoreUpdatedAt ?? sync.updatedAt ?? sync.createdAt,
-      scoreVersion: sync.__v ?? 0,
+    const result = {
+      id: state.id,
+      createdAt: state.createdAt,
+      updatedAt: state.updatedAt,
+      lastMergedAt: state.lastMergedAt ?? state.updatedAt ?? state.createdAt,
+      scoreUpdatedAt:
+        state.scoreUpdatedAt ?? state.updatedAt ?? state.createdAt,
+      scoreVersion,
       scores,
     };
+
+    await this.writeLatestCacheBestEffort(friendCode, {
+      ...result,
+      etag: state.etag ?? null,
+    });
+
+    return result;
+  }
+
+  async invalidateLatestCache(friendCode: string): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    try {
+      await this.redis.del(this.latestCacheKey(friendCode));
+    } catch (error) {
+      this.logger.warn(
+        `Failed to invalidate sync cache for ${friendCode}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async updateAutoExportResultBySyncId(
     syncId: string,
-    autoExportResult: {
-      divingFish?: { status: string; message?: string } | null;
-      lxns?: { status: string; message?: string } | null;
-    },
+    autoExportResult: SyncAutoExportResult,
   ) {
-    await this.syncModel.updateOne(
-      { id: syncId },
-      { $set: { autoExportResult } },
-    );
+    await this.pg.db
+      .update(syncStates)
+      .set({ autoExportResult })
+      .where(eq(syncStates.id, syncId));
   }
 
   async getLatestSyncId(friendCode: string): Promise<string> {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
-      .select({ id: 1 })
-      .lean<{ id: string } | null>();
+    const [sync] = await this.pg.db
+      .select({ id: syncStates.id })
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
     if (!sync) {
       throw new NotFoundException('Sync not found');
     }
     return sync.id;
   }
 
+  private latestCacheKey(friendCode: string): string {
+    return this.redis
+      ? this.redis.key(`sync:latest:${friendCode}`)
+      : `sync:latest:${friendCode}`;
+  }
+
+  private serializeScore(score: SyncScore): SerializedSyncScore {
+    const { observedAt, ...rest } = score;
+    return {
+      ...rest,
+      ...(observedAt !== undefined
+        ? {
+            observedAt:
+              observedAt instanceof Date
+                ? observedAt.toISOString()
+                : observedAt,
+          }
+        : {}),
+    };
+  }
+
+  private deserializeScore(score: SerializedSyncScore): SyncScore {
+    const { observedAt, ...rest } = score;
+    const base: SyncScore = { ...rest };
+    if (observedAt !== undefined) {
+      base.observedAt =
+        observedAt === null ? null : (validObservation(observedAt) ?? null);
+    }
+    return base;
+  }
+
+  private async readLatestCacheBestEffort(
+    friendCode: string,
+  ): Promise<CachedLatestSync | null> {
+    if (!this.redis) {
+      return null;
+    }
+    try {
+      return await this.redis.getJson<CachedLatestSync>(
+        this.latestCacheKey(friendCode),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Sync cache read failed for ${friendCode}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  private async refreshLatestCacheBestEffort(
+    friendCode: string,
+    sync: CurrentSync,
+  ): Promise<void> {
+    await this.writeLatestCacheBestEffort(friendCode, {
+      id: sync.id,
+      createdAt: sync.createdAt,
+      updatedAt: sync.updatedAt,
+      lastMergedAt: sync.lastMergedAt ?? sync.updatedAt ?? sync.createdAt,
+      scoreUpdatedAt: sync.scoreUpdatedAt ?? sync.updatedAt ?? sync.createdAt,
+      scoreVersion: sync.scoreVersion ?? 0,
+      etag: sync.etag ?? null,
+      scores: sync.scores.map(normalizeScoreCid),
+    });
+  }
+
+  private async writeLatestCacheBestEffort(
+    friendCode: string,
+    payload: {
+      id: string;
+      createdAt: Date;
+      updatedAt: Date;
+      lastMergedAt: Date;
+      scoreUpdatedAt: Date;
+      scoreVersion: number;
+      etag: string | null;
+      scores: SyncScore[];
+    },
+  ): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    const key = this.latestCacheKey(friendCode);
+    const serialized: CachedLatestSync = {
+      id: payload.id,
+      createdAt: payload.createdAt.toISOString(),
+      updatedAt: payload.updatedAt.toISOString(),
+      lastMergedAt: payload.lastMergedAt.toISOString(),
+      scoreUpdatedAt: payload.scoreUpdatedAt.toISOString(),
+      scoreVersion: payload.scoreVersion,
+      etag: payload.etag,
+      scores: payload.scores.map((score) => this.serializeScore(score)),
+    };
+    try {
+      await this.redis.setJson(key, serialized, {
+        ttlSeconds: SYNC_LATEST_CACHE_TTL_SECONDS,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Sync cache write failed for ${friendCode}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      await this.redis.del(key).catch(() => undefined);
+    }
+  }
+
   private mergeWithPrevious(
     previousScores: SyncScore[] | undefined,
     newScores: ScoreObservation[],
-  ): ScoreSnapshot[] {
+  ): { merged: ScoreSnapshot[]; upserts: ScoreSnapshot[] } {
+    const previousByKey = new Map<string, ScoreSnapshot>();
     const merged = new Map<string, ScoreSnapshot>();
     if (Array.isArray(previousScores)) {
       for (const s of previousScores) {
-        merged.set(`${s.musicId}::${s.chartIndex}`, s);
+        const key = `${s.musicId}::${s.chartIndex}`;
+        previousByKey.set(key, s);
+        merged.set(key, s);
       }
     }
+    const touchedKeys = new Set<string>();
     for (const s of newScores) {
       const key = `${s.musicId}::${s.chartIndex}`;
       const old = merged.get(key);
@@ -643,8 +1098,17 @@ export class SyncService {
         continue;
       }
       merged.set(key, mergeScoreObservation(old, s));
+      touchedKeys.add(key);
     }
-    return [...merged.values()];
+
+    const upserts: ScoreSnapshot[] = [];
+    for (const key of touchedKeys) {
+      const next = merged.get(key)!;
+      if (hasScoreRowChanged(previousByKey.get(key), next)) {
+        upserts.push(next);
+      }
+    }
+    return { merged: [...merged.values()], upserts };
   }
 
   private diffScores(
@@ -714,62 +1178,6 @@ export class SyncService {
     return changes;
   }
 
-  private async recordScoreChangesBestEffort(input: {
-    sync: CurrentSync;
-    ownerUserId: Types.ObjectId | null;
-    sourceType: ScoreChangeSourceType;
-    sourceId: string;
-    beforeScoreVersion: number | null;
-    afterScoreVersion: number;
-    observedAt: Date;
-    changes: ScoreChangeDraft[];
-  }): Promise<void> {
-    if (!input.changes.length) {
-      return;
-    }
-    const changeSetId = randomUUID();
-
-    try {
-      for (let offset = 0; offset < input.changes.length; offset += 500) {
-        const batch = input.changes.slice(offset, offset + 500);
-        await this.scoreChangeModel.bulkWrite(
-          batch.map((change) => ({
-            updateOne: {
-              filter: {
-                sourceType: input.sourceType,
-                sourceId: input.sourceId,
-                musicId: change.musicId,
-                chartIndex: change.chartIndex,
-              },
-              update: {
-                $setOnInsert: {
-                  id: randomUUID(),
-                  changeSetId,
-                  friendCode: input.sync.friendCode,
-                  ownerUserId: input.ownerUserId,
-                  observedAt: input.observedAt,
-                  sourceType: input.sourceType,
-                  sourceId: input.sourceId,
-                  syncId: input.sync.id,
-                  beforeScoreVersion: input.beforeScoreVersion,
-                  afterScoreVersion: input.afterScoreVersion,
-                  ...change,
-                  createdAt: input.observedAt,
-                },
-              },
-              upsert: true,
-            },
-          })),
-          { ordered: false },
-        );
-      }
-    } catch (error) {
-      this.logger.warn(
-        `best-effort score diff write failed source=${input.sourceType}/${input.sourceId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-
   private scoreKey(score: Pick<SyncScore, 'musicId' | 'chartIndex'>): string {
     return `${score.musicId}::${score.chartIndex}`;
   }
@@ -829,31 +1237,16 @@ export class SyncService {
     return rankIdx(table, after) - rankIdx(table, before ?? null);
   }
 
-  private toOwnerUserId(
+  private normalizeOwnerUserId(
     value: string | null | undefined,
-  ): Types.ObjectId | null {
+  ): string | null {
     if (!value) {
       return null;
     }
-    if (!Types.ObjectId.isValid(value)) {
+    if (!isEntityId(value)) {
       throw new BadRequestException('ownerUserId must be a valid ObjectId');
     }
-    return new Types.ObjectId(value);
-  }
-
-  private isDuplicateKey(error: unknown): boolean {
-    return (
-      typeof error === 'object' &&
-      error !== null &&
-      'code' in error &&
-      (error as { code?: unknown }).code === 11000
-    );
-  }
-
-  private async waitForCommitRetry(attempt: number): Promise<void> {
-    const maxDelay = Math.min(200, 10 * 2 ** (attempt - 1));
-    const delay = Math.max(1, Math.round(maxDelay * (0.5 + Math.random())));
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    return value;
   }
 
   private async getMusicCache(): Promise<MusicCache> {
@@ -862,7 +1255,7 @@ export class SyncService {
       return this.musicCache;
     }
 
-    const rows = (await this.musicModel.find().lean()) as MusicRow[];
+    const rows = await this.pg.db.select().from(musics);
     const byId = new Map<string, MusicRow>();
     const byTitleKey = new Map<string, MusicRow>();
     const byCid = new Map<
@@ -1030,9 +1423,7 @@ export class SyncService {
     chartIndex: number,
   ): ChartPayload | undefined {
     return Array.isArray(music.charts)
-      ? (music.charts[chartIndex === 10 ? 0 : chartIndex] as
-          | ChartPayload
-          | undefined)
+      ? music.charts[chartIndex === 10 ? 0 : chartIndex]
       : undefined;
   }
 
@@ -1074,11 +1465,7 @@ export class SyncService {
 
       for (const detail of entry.userRivalMusicDetailList ?? []) {
         const chartIndex = detail.level;
-        const chart = Array.isArray(music.charts)
-          ? (music.charts[chartIndex === 10 ? 0 : chartIndex] as
-              | ChartPayload
-              | undefined)
-          : undefined;
+        const chart = this.resolveChartForIndex(music, chartIndex);
         if (!chart || chart.cid === undefined || chart.cid === null) {
           continue;
         }
@@ -1334,18 +1721,45 @@ export class SyncService {
   async getCurrentExportSnapshot(
     friendCode: string,
   ): Promise<CurrentExportSnapshot> {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
-      .select({ id: 1, friendCode: 1, scores: 1, __v: 1 })
-      .lean<CurrentSync | null>();
-    if (!sync) {
+    const [state] = await this.pg.db
+      .select({
+        id: syncStates.id,
+        friendCode: syncStates.friendCode,
+        scoreVersion: syncStates.scoreVersion,
+        etag: syncStates.etag,
+      })
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
+    if (!state) {
       throw new NotFoundException('Sync not found');
     }
+
+    const scoreVersion = state.scoreVersion ?? 0;
+    const cached = await this.readLatestCacheBestEffort(friendCode);
+    if (
+      cached &&
+      cached.id === state.id &&
+      cached.scoreVersion === scoreVersion &&
+      (cached.etag ?? null) === (state.etag ?? null)
+    ) {
+      return {
+        syncId: state.id,
+        friendCode: state.friendCode,
+        scoreVersion,
+        scores: cached.scores.map((score) => this.deserializeScore(score)),
+      };
+    }
+
+    const scoreRows = await this.pg.db
+      .select()
+      .from(userScores)
+      .where(eq(userScores.friendCode, friendCode));
     return {
-      syncId: sync.id,
-      friendCode: sync.friendCode,
-      scoreVersion: sync.__v ?? 0,
-      scores: Array.isArray(sync.scores) ? sync.scores : [],
+      syncId: state.id,
+      friendCode: state.friendCode,
+      scoreVersion,
+      scores: scoreRows.map(userScoreRowToSyncScore),
     };
   }
 
@@ -1357,14 +1771,18 @@ export class SyncService {
     if (!friendCodes.length) {
       return [];
     }
-    const rows = await this.syncModel
-      .find({ friendCode: { $in: friendCodes } })
-      .select({ _id: 0, friendCode: 1, id: 1, __v: 1 })
-      .lean<Array<Pick<CurrentSync, 'friendCode' | 'id' | '__v'>>>();
+    const rows = await this.pg.db
+      .select({
+        friendCode: syncStates.friendCode,
+        id: syncStates.id,
+        scoreVersion: syncStates.scoreVersion,
+      })
+      .from(syncStates)
+      .where(inArray(syncStates.friendCode, friendCodes));
     return rows.map((row) => ({
       friendCode: row.friendCode,
       syncId: row.id,
-      scoreVersion: row.__v ?? 0,
+      scoreVersion: row.scoreVersion ?? 0,
     }));
   }
 
@@ -1411,17 +1829,51 @@ export class SyncService {
     friendCode: string;
     syncId?: string;
   }): Promise<SyncForExport> {
-    const query = input.syncId
-      ? { id: input.syncId, friendCode: input.friendCode }
-      : { friendCode: input.friendCode };
-    let dbQuery = this.syncModel.findOne(query);
-    if (!input.syncId) {
-      dbQuery = dbQuery.sort({ createdAt: -1 });
-    }
-    const sync = await dbQuery.lean<SyncForExport | null>();
-    if (!sync) {
+    const whereClause = input.syncId
+      ? and(
+          eq(syncStates.friendCode, input.friendCode),
+          eq(syncStates.id, input.syncId),
+        )
+      : eq(syncStates.friendCode, input.friendCode);
+
+    const [state] = await this.pg.db
+      .select({
+        id: syncStates.id,
+        friendCode: syncStates.friendCode,
+        scoreVersion: syncStates.scoreVersion,
+        etag: syncStates.etag,
+      })
+      .from(syncStates)
+      .where(whereClause)
+      .limit(1);
+
+    if (!state) {
       throw new NotFoundException('Sync not found');
     }
-    return sync;
+
+    const scoreVersion = state.scoreVersion ?? 0;
+    const cached = await this.readLatestCacheBestEffort(input.friendCode);
+    if (
+      cached &&
+      cached.id === state.id &&
+      cached.scoreVersion === scoreVersion &&
+      (cached.etag ?? null) === (state.etag ?? null)
+    ) {
+      return {
+        id: state.id,
+        friendCode: state.friendCode,
+        scores: cached.scores.map((score) => this.deserializeScore(score)),
+      };
+    }
+
+    const scoreRows = await this.pg.db
+      .select()
+      .from(userScores)
+      .where(eq(userScores.friendCode, input.friendCode));
+    return {
+      id: state.id,
+      friendCode: state.friendCode,
+      scores: scoreRows.map(userScoreRowToSyncScore),
+    };
   }
 }

@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { eq } from 'drizzle-orm';
 
 import {
   buildB50RatingSummary,
@@ -9,22 +8,16 @@ import {
   type SdgbWorkerMusicEntry,
 } from '@maimai-score-hub/shared';
 
+import { PgService } from '../../../common/pg/pg.service';
+import { musics, qrLoginAttempts } from '../../../common/pg/schema';
 import { getRating } from '../../../common/rating';
 import { BotFriendSnapshotService } from '../../bots/services/bot-friend-snapshot.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { JobService } from '../../job/services/job.service';
-import { MusicEntity } from '../../music/schemas/music.schema';
-import type {
-  ChartPayload,
-  MusicDocument,
-} from '../../music/schemas/music.schema';
+import type { ChartPayload } from '../../music/music.types';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import { DxnetRoutingControlService } from '../../job/services/dxnet-routing-control.service';
-import {
-  QrLoginAttemptEntity,
-  type QrLoginAttemptDocument,
-  type QrLoginAttemptEntity as QrIdentityAttempt,
-} from '../schemas/qr-login-attempt.schema';
+import type { QrLoginAttemptEntity as QrIdentityAttempt } from '../auth.types';
 import { randomUUID } from 'node:crypto';
 
 export type CabinetIdentityScan = Awaited<
@@ -62,10 +55,7 @@ export class CabinetIdentityMatcherService {
     private readonly botStatus: BotStatusService,
     private readonly snapshot: BotFriendSnapshotService,
     private readonly jobs: JobService,
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicDocument>,
-    @InjectModel(QrLoginAttemptEntity.name)
-    private readonly attemptModel: Model<QrLoginAttemptDocument>,
+    private readonly pg: PgService,
     private readonly routingControl: DxnetRoutingControlService,
   ) {}
 
@@ -104,7 +94,7 @@ export class CabinetIdentityMatcherService {
     const identity = await this.prepareIdentity(scan);
     const attemptId = randomUUID();
     const dxnetJobId = randomUUID();
-    await this.attemptModel.create({
+    await this.pg.db.insert(qrLoginAttempts).values({
       id: attemptId,
       purpose: input.purpose,
       ownerUserId: input.ownerUserId ?? null,
@@ -117,6 +107,7 @@ export class CabinetIdentityMatcherService {
       dxnetJobId,
       resolvedFriendCode: null,
       token: null,
+      refreshToken: null,
       error: null,
     });
     try {
@@ -129,15 +120,13 @@ export class CabinetIdentityMatcherService {
         throw new Error('DXNet identity job id mismatch');
       }
     } catch (error) {
-      await this.attemptModel.updateOne(
-        { id: attemptId },
-        {
-          $set: {
-            status: 'failed',
-            error: error instanceof Error ? error.message : String(error),
-          },
-        },
-      );
+      await this.pg.db
+        .update(qrLoginAttempts)
+        .set({
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .where(eq(qrLoginAttempts.id, attemptId));
       throw error;
     }
     return { attemptId, identity };
@@ -322,12 +311,19 @@ export class CabinetIdentityMatcherService {
   private async computeB50(
     music: SdgbWorkerMusicEntry[],
   ): Promise<number | null> {
-    const allMusic = (await this.musicModel.find().lean()) as Array<{
+    const allMusic: Array<{
       id: string;
       type?: string;
       isNew?: boolean | null;
       charts?: ChartPayload[];
-    }>;
+    }> = await this.pg.db
+      .select({
+        id: musics.id,
+        type: musics.type,
+        isNew: musics.isNew,
+        charts: musics.charts,
+      })
+      .from(musics);
     const byId = new Map(allMusic.map((item) => [item.id, item]));
 
     const rows: B50ScoreLike[] = [];

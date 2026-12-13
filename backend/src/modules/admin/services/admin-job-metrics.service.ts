@@ -1,11 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model, PipelineStage } from 'mongoose';
 
-import { JobEntity } from '../../job/schemas/job.schema';
+import { PgService } from '../../../common/pg/pg.service';
 import {
   JOB_STATS_CACHE_TTL_MS,
-  JOB_STATS_MAX_TIME_MS,
   JOB_STATS_RANGES,
   type JobErrorStats,
   type JobErrorStatsItem,
@@ -17,15 +14,23 @@ import {
   type JobTrendPoint,
 } from './admin.types';
 
+interface TrendQueryRow {
+  year: number;
+  month: number;
+  day: number;
+  bucket: number;
+  total_count: number;
+  completed_count: number;
+  failed_count: number;
+  avg_duration: number | null;
+}
+
 @Injectable()
 export class AdminJobMetricsService {
   private jobStatsCache: { value: JobStats; expiresAt: number } | null = null;
   private jobStatsInFlight: Promise<JobStats> | null = null;
 
-  constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async getJobStats(): Promise<JobStats> {
     const now = Date.now();
@@ -81,73 +86,47 @@ export class AdminJobMetricsService {
     includeDuration: boolean,
     now: number,
   ): Promise<JobStatsAggregateRow> {
+    const oneHourAgo = new Date(now - JOB_STATS_RANGES[0].ms);
+    const oneDayAgo = new Date(now - JOB_STATS_RANGES[1].ms);
     const sevenDaysAgo = new Date(now - JOB_STATS_RANGES[2].ms);
-    const group = { _id: null } as PipelineStage.Group['$group'] &
-      Record<string, unknown>;
 
-    for (const range of JOB_STATS_RANGES) {
-      const start = new Date(now - range.ms);
-      const inRange = { $gte: ['$createdAt', start] };
-      const completedInRange = {
-        $and: [inRange, { $eq: ['$status', 'completed'] }],
-      };
-      const failedInRange = {
-        $and: [inRange, { $eq: ['$status', 'failed'] }],
-      };
+    const jobTypePredicate =
+      kind === 'score'
+        ? `job_type = 'update_score'`
+        : `job_type <> 'update_score'`;
 
-      group[`${range.key}Total`] = {
-        $sum: { $cond: [inRange, 1, 0] },
-      };
-      group[`${range.key}Completed`] = {
-        $sum: { $cond: [completedInRange, 1, 0] },
-      };
-      group[`${range.key}Failed`] = {
-        $sum: { $cond: [failedInRange, 1, 0] },
-      };
+    const rangeDefs = [
+      { key: 'oneHour', param: '$1' },
+      { key: 'oneDay', param: '$2' },
+      { key: 'sevenDays', param: '$3' },
+    ] as const;
 
+    const selectParts: string[] = [];
+    for (const r of rangeDefs) {
+      selectParts.push(
+        `COUNT(*) FILTER (WHERE created_at >= ${r.param})::int AS "${r.key}Total"`,
+        `COUNT(*) FILTER (WHERE created_at >= ${r.param} AND status = 'completed')::int AS "${r.key}Completed"`,
+        `COUNT(*) FILTER (WHERE created_at >= ${r.param} AND status = 'failed')::int AS "${r.key}Failed"`,
+      );
       if (includeDuration) {
-        const durationInRange = {
-          $and: [
-            completedInRange,
-            { $ne: ['$updateScoreDuration', null] },
-            { $gt: ['$updateScoreDuration', 0] },
-          ],
-        };
-        group[`${range.key}DurationCount`] = {
-          $sum: { $cond: [durationInRange, 1, 0] },
-        };
-        group[`${range.key}AvgDuration`] = {
-          $avg: { $cond: [durationInRange, '$updateScoreDuration', null] },
-        };
-        group[`${range.key}MinDuration`] = {
-          $min: {
-            $cond: [
-              durationInRange,
-              '$updateScoreDuration',
-              Number.MAX_SAFE_INTEGER,
-            ],
-          },
-        };
-        group[`${range.key}MaxDuration`] = {
-          $max: { $cond: [durationInRange, '$updateScoreDuration', -1] },
-        };
+        const durCond = `created_at >= ${r.param} AND status = 'completed' AND update_score_duration IS NOT NULL AND update_score_duration > 0`;
+        selectParts.push(
+          `COUNT(*) FILTER (WHERE ${durCond})::int AS "${r.key}DurationCount"`,
+          `AVG(update_score_duration) FILTER (WHERE ${durCond})::double precision AS "${r.key}AvgDuration"`,
+          `MIN(update_score_duration) FILTER (WHERE ${durCond})::double precision AS "${r.key}MinDuration"`,
+          `MAX(update_score_duration) FILTER (WHERE ${durCond})::double precision AS "${r.key}MaxDuration"`,
+        );
       }
     }
 
-    const pipeline: PipelineStage[] = [
-      {
-        $match: {
-          jobType: kind === 'score' ? 'update_score' : { $ne: 'update_score' },
-          status: { $in: ['completed', 'failed'] },
-          createdAt: { $gte: sevenDaysAgo },
-        },
-      },
-      { $group: group },
-    ];
-    const [row] = await this.jobModel
-      .aggregate<JobStatsAggregateRow>(pipeline)
-      .option({ maxTimeMS: JOB_STATS_MAX_TIME_MS })
-      .exec();
+    const [row] = await this.pg.query<JobStatsAggregateRow>(
+      `SELECT ${selectParts.join(', ')}
+       FROM jobs
+       WHERE ${jobTypePredicate}
+         AND status IN ('completed', 'failed')
+         AND created_at >= $3`,
+      [oneHourAgo, oneDayAgo, sevenDaysAgo],
+    );
     return row ?? {};
   }
 
@@ -171,13 +150,13 @@ export class AdminJobMetricsService {
   }
 
   private numberValue(value: number | null | undefined): number {
-    return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    const n = typeof value === 'string' ? Number(value) : value;
+    return typeof n === 'number' && Number.isFinite(n) ? n : 0;
   }
 
   private roundNullable(value: number | null | undefined): number | null {
-    return typeof value === 'number' && Number.isFinite(value)
-      ? Math.round(value)
-      : null;
+    const n = typeof value === 'string' ? Number(value) : value;
+    return typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : null;
   }
 
   async getJobTrend(hours = 24): Promise<JobTrend> {
@@ -233,108 +212,58 @@ export class AdminJobMetricsService {
     return timePoints;
   }
 
-  private buildTrendGroupId(granularityHours: number) {
-    if (granularityHours < 24) {
-      return {
-        year: { $year: '$createdAt' },
-        month: { $month: '$createdAt' },
-        day: { $dayOfMonth: '$createdAt' },
-        bucket: {
-          $multiply: [
-            {
-              $floor: {
-                $divide: [{ $hour: '$createdAt' }, granularityHours],
-              },
-            },
-            granularityHours,
-          ],
-        },
-      };
-    }
-    return {
-      year: { $year: '$createdAt' },
-      month: { $month: '$createdAt' },
-      day: { $dayOfMonth: '$createdAt' },
-      bucket: { $literal: 0 },
-    };
-  }
-
   private async buildTrendForType(
     kind: 'score' | 'non-score',
     startTime: Date,
     timePoints: Date[],
     granularityHours: number,
   ): Promise<JobTrendPoint[]> {
-    const results = await this.jobModel.aggregate<{
-      _id: { year: number; month: number; day: number; bucket: number };
-      totalCount: number;
-      completedCount: number;
-      failedCount: number;
-      avgDuration: number | null;
-    }>([
-      {
-        $match: {
-          jobType: kind === 'score' ? 'update_score' : { $ne: 'update_score' },
-          createdAt: { $gte: startTime },
-        },
-      },
-      {
-        $group: {
-          _id: this.buildTrendGroupId(granularityHours),
-          totalCount: { $sum: 1 },
-          completedCount: {
-            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
-          },
-          failedCount: {
-            $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] },
-          },
-          avgDuration: this.avgCompletedDurationExpression(),
-        },
-      },
-      {
-        $sort: {
-          '_id.year': 1,
-          '_id.month': 1,
-          '_id.day': 1,
-          '_id.bucket': 1,
-        },
-      },
-    ] as never);
+    const jobTypePredicate =
+      kind === 'score'
+        ? `job_type = 'update_score'`
+        : `job_type <> 'update_score'`;
+
+    const bucketExpr =
+      granularityHours < 24
+        ? `(FLOOR(EXTRACT(HOUR FROM created_at AT TIME ZONE 'UTC') / $2) * $2)::int`
+        : `0::int`;
+
+    const params: unknown[] =
+      granularityHours < 24 ? [startTime, granularityHours] : [startTime];
+
+    const results = await this.pg.query<TrendQueryRow>(
+      `SELECT
+         EXTRACT(YEAR FROM created_at AT TIME ZONE 'UTC')::int AS year,
+         EXTRACT(MONTH FROM created_at AT TIME ZONE 'UTC')::int AS month,
+         EXTRACT(DAY FROM created_at AT TIME ZONE 'UTC')::int AS day,
+         ${bucketExpr} AS bucket,
+         COUNT(*)::int AS total_count,
+         COUNT(*) FILTER (WHERE status = 'completed')::int AS completed_count,
+         COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_count,
+         AVG(update_score_duration) FILTER (
+           WHERE status = 'completed'
+             AND update_score_duration IS NOT NULL
+             AND update_score_duration > 0
+         )::double precision AS avg_duration
+       FROM jobs
+       WHERE ${jobTypePredicate}
+         AND created_at >= $1
+       GROUP BY 1, 2, 3, 4
+       ORDER BY 1, 2, 3, 4`,
+      params,
+    );
+
     return this.toTrendPoints(results, timePoints, granularityHours);
   }
 
-  private avgCompletedDurationExpression() {
-    return {
-      $avg: {
-        $cond: [
-          {
-            $and: [
-              { $eq: ['$status', 'completed'] },
-              { $ne: ['$updateScoreDuration', null] },
-              { $gt: ['$updateScoreDuration', 0] },
-            ],
-          },
-          '$updateScoreDuration',
-          null,
-        ],
-      },
-    };
-  }
-
   private toTrendPoints(
-    results: Array<{
-      _id: { year: number; month: number; day: number; bucket: number };
-      totalCount: number;
-      completedCount: number;
-      failedCount: number;
-      avgDuration: number | null;
-    }>,
+    results: TrendQueryRow[],
     timePoints: Date[],
     granularityHours: number,
   ): JobTrendPoint[] {
-    const resultMap = new Map<string, (typeof results)[0]>();
+    const resultMap = new Map<string, TrendQueryRow>();
     for (const r of results) {
-      const key = `${r._id.year}-${r._id.month}-${r._id.day}-${r._id.bucket}`;
+      const key = `${r.year}-${r.month}-${r.day}-${r.bucket}`;
       resultMap.set(key, r);
     }
     return timePoints.map((tp) =>
@@ -344,15 +273,7 @@ export class AdminJobMetricsService {
 
   private toTrendPoint(
     tp: Date,
-    resultMap: Map<
-      string,
-      {
-        totalCount: number;
-        completedCount: number;
-        failedCount: number;
-        avgDuration: number | null;
-      }
-    >,
+    resultMap: Map<string, TrendQueryRow>,
     granularityHours: number,
   ): JobTrendPoint {
     const bucket =
@@ -364,10 +285,15 @@ export class AdminJobMetricsService {
 
     return {
       hour: tp.toISOString(),
-      totalCount: data?.totalCount ?? 0,
-      completedCount: data?.completedCount ?? 0,
-      failedCount: data?.failedCount ?? 0,
-      avgDuration: data?.avgDuration ? Math.round(data.avgDuration) : null,
+      totalCount: Number(data?.total_count ?? 0),
+      completedCount: Number(data?.completed_count ?? 0),
+      failedCount: Number(data?.failed_count ?? 0),
+      avgDuration:
+        data?.avg_duration !== null &&
+        data?.avg_duration !== undefined &&
+        Number.isFinite(Number(data.avg_duration))
+          ? Math.round(Number(data.avg_duration))
+          : null,
     };
   }
 
@@ -384,32 +310,28 @@ export class AdminJobMetricsService {
     const buildErrorStatsForRange = async (
       startTime: Date | null,
     ): Promise<JobErrorStatsItem[]> => {
-      const matchFilter: Record<string, unknown> = {
-        status: 'failed',
-        error: { $ne: null, $exists: true },
-      };
-      if (startTime) {
-        matchFilter.createdAt = { $gte: startTime };
-      }
+      const sqlText = startTime
+        ? `SELECT error, COUNT(*)::int AS count
+           FROM jobs
+           WHERE status = 'failed' AND error IS NOT NULL AND created_at >= $1
+           GROUP BY error
+           ORDER BY count DESC
+           LIMIT 50`
+        : `SELECT error, COUNT(*)::int AS count
+           FROM jobs
+           WHERE status = 'failed' AND error IS NOT NULL
+           GROUP BY error
+           ORDER BY count DESC
+           LIMIT 50`;
 
-      const results = await this.jobModel.aggregate<{
-        _id: string;
-        count: number;
-      }>([
-        { $match: matchFilter },
-        {
-          $group: {
-            _id: '$error',
-            count: { $sum: 1 },
-          },
-        },
-        { $sort: { count: -1 } },
-        { $limit: 50 },
-      ]);
+      const results = await this.pg.query<{ error: string; count: number }>(
+        sqlText,
+        startTime ? [startTime] : [],
+      );
 
       return results.map((r) => ({
-        error: r._id || '未知错误',
-        count: r.count,
+        error: r.error || '未知错误',
+        count: Number(r.count),
       }));
     };
 

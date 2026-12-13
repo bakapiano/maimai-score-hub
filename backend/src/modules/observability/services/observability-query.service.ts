@@ -1,14 +1,17 @@
 /* eslint-disable max-lines */
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, asc, count, desc, eq, gte, inArray } from 'drizzle-orm';
 
-import { AutoUpdateProbeStateEntity } from '../../auto-update/schemas/auto-update-probe-state.schema';
-import { BotStatusEntity } from '../../bots/schemas/bot-status.schema';
-import { JobEntity } from '../../job/schemas/job.schema';
-import { ProberExportJobEntity } from '../../prober-export/schemas/prober-export-job.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  autoUpdateProbeStates,
+  botStatuses,
+  jobs,
+  proberExportJobs,
+  sdgbJobs,
+} from '../../../common/pg/schema';
 import { RedisService } from '../../../common/redis/redis.service';
-import { SdgbJobEntity } from '../../sdgb-worker/schemas/sdgb-job.schema';
 import {
   parseObservabilityEnvironment,
   type ObservabilityEnvironment,
@@ -99,16 +102,7 @@ const AUTO_UPDATE_PROJECTS: Array<{
 export class ObservabilityQueryService {
   constructor(
     private readonly vlg: VictoriaLogsService,
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
-    @InjectModel(SdgbJobEntity.name)
-    private readonly sdgbJobModel: Model<SdgbJobEntity>,
-    @InjectModel(BotStatusEntity.name)
-    private readonly botStatusModel: Model<BotStatusEntity>,
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly autoUpdateStateModel: Model<AutoUpdateProbeStateEntity>,
-    @InjectModel(ProberExportJobEntity.name)
-    private readonly proberExportJobModel: Model<ProberExportJobEntity>,
+    private readonly pg: PgService,
     private readonly redis: RedisService,
   ) {}
 
@@ -130,34 +124,43 @@ export class ObservabilityQueryService {
 
     const [
       systemStatus,
-      botTotal,
-      botAvailable,
-      botCabinetAvailable,
+      botCountsRows,
       dxnetQueue,
       sdgbQueue,
-      oldestDxnetQueued,
-      oldestSdgbQueued,
+      oldestDxnetRows,
+      oldestSdgbRows,
     ] = await Promise.all([
       this.getStatus(),
-      this.botStatusModel.countDocuments({}),
-      this.botStatusModel.countDocuments({ available: true }),
-      this.botStatusModel.countDocuments({
-        available: true,
-        cabinetUserId: { $ne: null },
-      }),
+      this.pg.query<{
+        total: number;
+        available: number;
+        cabinet_available: number;
+      }>(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE available = true)::int AS available,
+           COUNT(*) FILTER (WHERE available = true AND cabinet_user_id IS NOT NULL)::int AS cabinet_available
+         FROM bot_statuses`,
+      ),
       this.countDxnetQueue(),
       this.countSdgbQueue(),
-      this.jobModel
-        .findOne({ status: 'queued' })
-        .sort({ createdAt: 1 })
-        .select('createdAt')
-        .lean<JobEntity>(),
-      this.sdgbJobModel
-        .findOne({ status: 'queued' })
-        .sort({ createdAt: 1 })
-        .select('createdAt')
-        .lean<SdgbJobEntity>(),
+      this.pg.db
+        .select({ createdAt: jobs.createdAt })
+        .from(jobs)
+        .where(eq(jobs.status, 'queued'))
+        .orderBy(asc(jobs.createdAt))
+        .limit(1),
+      this.pg.db
+        .select({ createdAt: sdgbJobs.createdAt })
+        .from(sdgbJobs)
+        .where(eq(sdgbJobs.status, 'queued'))
+        .orderBy(asc(sdgbJobs.createdAt))
+        .limit(1),
     ]);
+
+    const botCounts = botCountsRows[0];
+    const oldestDxnetQueued = oldestDxnetRows[0];
+    const oldestSdgbQueued = oldestSdgbRows[0];
 
     return {
       environment,
@@ -165,9 +168,9 @@ export class ObservabilityQueryService {
       generatedAt: now.toISOString(),
       system: systemStatus,
       bots: {
-        total: botTotal,
-        available: botAvailable,
-        cabinetAvailable: botCabinetAvailable,
+        total: Number(botCounts?.total ?? 0),
+        available: Number(botCounts?.available ?? 0),
+        cabinetAvailable: Number(botCounts?.cabinet_available ?? 0),
       },
       queues: {
         dxnet: {
@@ -223,9 +226,11 @@ export class ObservabilityQueryService {
   async getAutoUpdateOverview(environmentInput: unknown, windowInput: unknown) {
     const environment = parseObservabilityEnvironment(environmentInput);
     const window = parseAutoUpdateWindow(windowInput);
-    const enabledUsers = await this.autoUpdateStateModel
-      .countDocuments({ enabled: true })
-      .exec();
+    const [row] = await this.pg.db
+      .select({ count: count() })
+      .from(autoUpdateProbeStates)
+      .where(eq(autoUpdateProbeStates.enabled, true));
+    const enabledUsers = Number(row?.count ?? 0);
 
     return {
       environment,
@@ -316,10 +321,14 @@ export class ObservabilityQueryService {
   async getJobDebug(jobId: string, environmentInput: unknown) {
     const environment = parseObservabilityEnvironment(environmentInput);
     const escapedJobId = quoteLogsQl(jobId);
-    const [job, sdgbJob, rawTimeline, rawExternal, rawLogs] = await Promise.all(
-      [
-        this.jobModel.findOne({ id: jobId }).lean<JobEntity>(),
-        this.sdgbJobModel.findOne({ id: jobId }).lean<SdgbJobEntity>(),
+    const [jobRows, sdgbJobRows, rawTimeline, rawExternal, rawLogs] =
+      await Promise.all([
+        this.pg.db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1),
+        this.pg.db
+          .select()
+          .from(sdgbJobs)
+          .where(eq(sdgbJobs.id, jobId))
+          .limit(1),
         this.vlg.queryLogs(
           `stream:="job_timeline" jobId:=${escapedJobId} | sort by (_time) asc`,
           1000,
@@ -332,17 +341,18 @@ export class ObservabilityQueryService {
           `stream:="structured_logs" jobId:=${escapedJobId} | sort by (_time) asc`,
           2000,
         ),
-      ],
-    );
+      ]);
 
+    const job = jobRows[0] ?? null;
+    const sdgbJob = sdgbJobRows[0] ?? null;
     const timeline = rawTimeline.map((row) => mapTimelineRow(row));
     const externalApiCalls = rawExternal.map((row) => mapExternalCallRow(row));
     const logs = rawLogs.map((row) => mapStructuredLogRow(row));
 
     return {
       environment,
-      job: job ?? null,
-      sdgbJob: sdgbJob ?? null,
+      job,
+      sdgbJob,
       timeline,
       externalApiCalls,
       logs,
@@ -353,44 +363,64 @@ export class ObservabilityQueryService {
   }
 
   private async countDxnetQueue() {
-    const statuses = ['queued', 'processing', 'failed', 'completed'];
-    const pairs = await Promise.all(
-      statuses.map(
-        async (status) =>
-          [status, await this.jobModel.countDocuments({ status })] as const,
-      ),
+    const rows = await this.pg.query<{ status: string; count: number }>(
+      `SELECT status, COUNT(*)::int AS count
+       FROM jobs
+       WHERE status IN ('queued', 'processing', 'failed', 'completed')
+       GROUP BY status`,
     );
-    return Object.fromEntries(pairs);
+    const counts: Record<string, number> = {
+      queued: 0,
+      processing: 0,
+      failed: 0,
+      completed: 0,
+    };
+    for (const row of rows) {
+      if (row.status in counts) {
+        counts[row.status] = Number(row.count);
+      }
+    }
+    return counts;
   }
 
   private async countSdgbQueue() {
-    const statuses = ['queued', 'processing', 'failed', 'completed'];
-    const pairs = await Promise.all(
-      statuses.map(
-        async (status) =>
-          [status, await this.sdgbJobModel.countDocuments({ status })] as const,
-      ),
+    const rows = await this.pg.query<{ status: string; count: number }>(
+      `SELECT status, COUNT(*)::int AS count
+       FROM sdgb_jobs
+       WHERE status IN ('queued', 'processing', 'failed', 'completed')
+       GROUP BY status`,
     );
-    return Object.fromEntries(pairs);
+    const counts: Record<string, number> = {
+      queued: 0,
+      processing: 0,
+      failed: 0,
+      completed: 0,
+    };
+    for (const row of rows) {
+      if (row.status in counts) {
+        counts[row.status] = Number(row.count);
+      }
+    }
+    return counts;
   }
 
   private async buildDxnetWorkerGroup(now: Date): Promise<WorkerGroup> {
     const [bots, queueByJobType, activeJobs] = await Promise.all([
-      this.botStatusModel
-        .find()
-        .sort({ available: -1, lastReportedAt: -1 })
-        .lean<BotStatusEntity[]>(),
+      this.pg.db
+        .select()
+        .from(botStatuses)
+        .orderBy(desc(botStatuses.available), desc(botStatuses.lastReportedAt)),
       this.getQueueByJobType({
-        model: this.jobModel,
-        typeField: 'jobType',
-        statuses: ['queued', 'processing'],
+        table: 'jobs',
+        typeColumn: 'job_type',
         now,
       }),
-      this.jobModel
-        .find({ status: { $in: ['queued', 'processing'] } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .lean<JobEntity[]>(),
+      this.pg.db
+        .select()
+        .from(jobs)
+        .where(inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]))
+        .orderBy(desc(jobs.createdAt))
+        .limit(100),
     ]);
 
     return {
@@ -426,16 +456,16 @@ export class ObservabilityQueryService {
     const [workers, queueByJobType, activeJobs] = await Promise.all([
       this.getSdgbWorkerStatuses(),
       this.getQueueByJobType({
-        model: this.sdgbJobModel,
-        typeField: 'jobType',
-        statuses: ['queued', 'processing'],
+        table: 'sdgb_jobs',
+        typeColumn: 'job_type',
         now,
       }),
-      this.sdgbJobModel
-        .find({ status: { $in: ['queued', 'processing'] } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .lean<SdgbJobEntity[]>(),
+      this.pg.db
+        .select()
+        .from(sdgbJobs)
+        .where(inArray(sdgbJobs.status, [...ACTIVE_QUEUE_STATUSES]))
+        .orderBy(desc(sdgbJobs.createdAt))
+        .limit(100),
     ]);
 
     return {
@@ -466,23 +496,37 @@ export class ObservabilityQueryService {
   ): Promise<WorkerGroup> {
     const [queueByJobType, activeJobs, terminalJobs] = await Promise.all([
       this.getQueueByJobType({
-        model: this.proberExportJobModel,
-        typeField: 'trigger',
-        statuses: ['queued', 'processing'],
+        table: 'prober_export_jobs',
+        typeColumn: 'trigger',
         now,
       }),
-      this.proberExportJobModel
-        .find({ status: { $in: ['queued', 'processing'] } })
-        .sort({ createdAt: -1 })
-        .limit(100)
-        .lean<ProberExportJobEntity[]>(),
-      this.proberExportJobModel
-        .find({
-          status: { $in: ['completed', 'failed', 'partial_failed', 'skipped'] },
-          updatedAt: { $gte: since },
+      this.pg.db
+        .select()
+        .from(proberExportJobs)
+        .where(inArray(proberExportJobs.status, [...ACTIVE_QUEUE_STATUSES]))
+        .orderBy(desc(proberExportJobs.createdAt))
+        .limit(100),
+      this.pg.db
+        .select({
+          trigger: proberExportJobs.trigger,
+          status: proberExportJobs.status,
+          error: proberExportJobs.error,
+          createdAt: proberExportJobs.createdAt,
+          updatedAt: proberExportJobs.updatedAt,
+          completedAt: proberExportJobs.completedAt,
         })
-        .select('trigger status error createdAt updatedAt completedAt')
-        .lean<ProberExportJobEntity[]>(),
+        .from(proberExportJobs)
+        .where(
+          and(
+            inArray(proberExportJobs.status, [
+              'completed',
+              'failed',
+              'partial_failed',
+              'skipped',
+            ]),
+            gte(proberExportJobs.updatedAt, since),
+          ),
+        ),
     ]);
 
     const normalizedTerminalJobs: TerminalJob[] = terminalJobs.map((job) => ({
@@ -538,81 +582,37 @@ export class ObservabilityQueryService {
   }
 
   private async getQueueByJobType(input: {
-    model: Model<any>;
-    typeField: string;
-    statuses: string[];
+    table: 'jobs' | 'sdgb_jobs' | 'prober_export_jobs';
+    typeColumn: 'job_type' | 'trigger';
     now: Date;
   }): Promise<QueueRow[]> {
-    const [counts, oldestQueuedRows] = await Promise.all([
-      input.model
-        .aggregate<{
-          _id: { jobType: string; status: string };
-          count: number;
-        }>([
-          { $match: { status: { $in: input.statuses } } },
-          {
-            $group: {
-              _id: {
-                jobType: `$${input.typeField}`,
-                status: '$status',
-              },
-              count: { $sum: 1 },
-            },
-          },
-        ])
-        .exec(),
-      input.model
-        .aggregate<{
-          _id: string;
-          oldestQueuedAt: Date;
-        }>([
-          { $match: { status: 'queued' } },
-          {
-            $group: {
-              _id: `$${input.typeField}`,
-              oldestQueuedAt: { $min: '$createdAt' },
-            },
-          },
-        ])
-        .exec(),
-    ]);
+    const queryRows = await this.pg.query<{
+      job_type: string | null;
+      queued: number;
+      processing: number;
+      oldest_queued_at: Date | null;
+    }>(
+      `SELECT ${input.typeColumn} AS job_type,
+              COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
+              COUNT(*) FILTER (WHERE status = 'processing')::int AS processing,
+              MIN(created_at) FILTER (WHERE status = 'queued') AS oldest_queued_at
+       FROM ${input.table}
+       WHERE status IN ('queued', 'processing')
+       GROUP BY ${input.typeColumn}
+       ORDER BY ${input.typeColumn} ASC`,
+    );
 
-    const rows = new Map<string, QueueRow>();
-    const ensure = (jobType: string): QueueRow => {
-      const key = jobType || 'unknown';
-      const existing = rows.get(key);
-      if (existing) {
-        return existing;
-      }
-      const next: QueueRow = {
-        jobType: key,
-        queued: 0,
-        processing: 0,
+    return queryRows
+      .map((row) => ({
+        jobType: row.job_type || 'unknown',
+        queued: Number(row.queued ?? 0),
+        processing: Number(row.processing ?? 0),
         delayed: 0,
         failed: 0,
         completed: 0,
-        oldestQueuedAgeSeconds: null,
-      };
-      rows.set(key, next);
-      return next;
-    };
-
-    for (const count of counts) {
-      const row = ensure(count._id.jobType);
-      if (count._id.status in row) {
-        (row as unknown as Record<string, number>)[count._id.status] =
-          count.count;
-      }
-    }
-
-    for (const oldest of oldestQueuedRows) {
-      const row = ensure(oldest._id);
-      row.oldestQueuedAgeSeconds = ageSeconds(oldest.oldestQueuedAt, input.now);
-    }
-
-    return [...rows.values()].sort((a, b) =>
-      a.jobType.localeCompare(b.jobType),
-    );
+        oldestQueuedAgeSeconds: ageSeconds(row.oldest_queued_at, input.now),
+      }))
+      .sort((a, b) => a.jobType.localeCompare(b.jobType));
   }
 
   private async getSdgbWorkerStatuses(): Promise<

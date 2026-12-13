@@ -1,33 +1,27 @@
+/* eslint-disable max-lines-per-function */
 import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { getModelToken, MongooseModule } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, eq, like, sql } from 'drizzle-orm';
 
+import { PgModule } from '../src/common/pg/pg.module';
+import { PgService } from '../src/common/pg/pg.service';
+import {
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+} from '../src/common/pg/schema';
 import { RedisModule } from '../src/common/redis/redis.module';
 import { RedisService } from '../src/common/redis/redis.service';
+import { AutoUpdateDailyFullUpdateService } from '../src/modules/auto-update/services/auto-update-daily-full-update.service';
+import { AutoUpdateFcfsWindowService } from '../src/modules/auto-update/services/auto-update-fcfs-window.service';
+import { AutoUpdateSchedulerTimingService } from '../src/modules/auto-update/services/auto-update-scheduler-timing.service';
 import { BotStatusService } from '../src/modules/bots/services/bot-status.service';
 import { JobService } from '../src/modules/job/services/job.service';
 import { ObservabilityIngestService } from '../src/modules/observability/services/observability-ingest.service';
 import { ScoreChangeHistoryService } from '../src/modules/sync/services/score-change-history.service';
-import {
-  AutoUpdateProbeStateEntity,
-  AutoUpdateProbeStateSchema,
-} from '../src/modules/auto-update/schemas/auto-update-probe-state.schema';
-import {
-  AutoUpdateRunEntity,
-  AutoUpdateRunSchema,
-} from '../src/modules/auto-update/schemas/auto-update-run.schema';
-import {
-  AutoUpdateTaskEntity,
-  AutoUpdateTaskSchema,
-} from '../src/modules/auto-update/schemas/auto-update-task.schema';
-import { AutoUpdateFcfsWindowService } from '../src/modules/auto-update/services/auto-update-fcfs-window.service';
-import { AutoUpdateDailyFullUpdateService } from '../src/modules/auto-update/services/auto-update-daily-full-update.service';
-import { AutoUpdateSchedulerTimingService } from '../src/modules/auto-update/services/auto-update-scheduler-timing.service';
 
 jest.setTimeout(60_000);
 
-const databaseName = `maimai_score_hub_auto_update_e2e_${process.pid}`;
 const redisPrefix = `auto-update-e2e:${process.pid}:`;
 const testNow = new Date('2026-08-18T18:00:00.000Z');
 
@@ -71,15 +65,7 @@ async function createModule(created: CreatedJob[]): Promise<TestingModule> {
   const module = await Test.createTestingModule({
     imports: [
       ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
-      MongooseModule.forRoot(`mongodb://127.0.0.1:27017/${databaseName}`),
-      MongooseModule.forFeature([
-        {
-          name: AutoUpdateProbeStateEntity.name,
-          schema: AutoUpdateProbeStateSchema,
-        },
-        { name: AutoUpdateRunEntity.name, schema: AutoUpdateRunSchema },
-        { name: AutoUpdateTaskEntity.name, schema: AutoUpdateTaskSchema },
-      ]),
+      PgModule,
       RedisModule,
     ],
     providers: [
@@ -102,17 +88,21 @@ async function createModule(created: CreatedJob[]): Promise<TestingModule> {
   return module;
 }
 
-describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
+describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
   let moduleA: TestingModule;
   let moduleB: TestingModule;
-  let stateModel: Model<AutoUpdateProbeStateEntity>;
-  let taskModel: Model<AutoUpdateTaskEntity>;
-  let runModel: Model<AutoUpdateRunEntity>;
+  let pg: PgService;
   const createdA: CreatedJob[] = [];
   const createdB: CreatedJob[] = [];
 
   beforeAll(async () => {
     Object.assign(process.env, {
+      PG_HOST: process.env.PG_HOST ?? '127.0.0.1',
+      PG_PORT: process.env.PG_PORT ?? '55432',
+      PG_DB: process.env.PG_TEST_DB ?? 'maimai_test',
+      PG_USER: process.env.PG_USER ?? 'maimai',
+      PG_PASSWORD: process.env.PG_PASSWORD ?? 'maimai-local-dev',
+      PG_RETENTION_ENABLED: 'false',
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: '6379',
       REDIS_DB: '0',
@@ -130,16 +120,14 @@ describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
     });
 
     moduleA = await createModule(createdA);
-    stateModel = moduleA.get(getModelToken(AutoUpdateProbeStateEntity.name));
-    taskModel = moduleA.get(getModelToken(AutoUpdateTaskEntity.name));
-    runModel = moduleA.get(getModelToken(AutoUpdateRunEntity.name));
-    await stateModel.db.dropDatabase();
-    await Promise.all([stateModel.init(), taskModel.init(), runModel.init()]);
+    pg = moduleA.get(PgService);
     moduleB = await createModule(createdB);
   });
 
   afterAll(async () => {
-    await stateModel.db.dropDatabase();
+    await pg.pool.query(
+      'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs',
+    );
     const redis = moduleA.get(RedisService);
     const keys = await redis.keys(`${redisPrefix}*`);
     await Promise.all(keys.map((key) => redis.del(key)));
@@ -150,24 +138,32 @@ describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
   beforeEach(async () => {
     createdA.length = 0;
     createdB.length = 0;
-    await Promise.all([
-      stateModel.deleteMany({}),
-      taskModel.deleteMany({}),
-      runModel.deleteMany({}),
-    ]);
+    await pg.pool.query(
+      'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs',
+    );
     const redis = moduleA.get(RedisService);
     const keys = await redis.keys(`${redisPrefix}*`);
     await Promise.all(keys.map((key) => redis.del(key)));
   });
 
+  async function countTasks(
+    where: ReturnType<typeof eq> | ReturnType<typeof and>,
+  ) {
+    const [row] = await pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(autoUpdateTasks)
+      .where(where);
+    return row?.count ?? 0;
+  }
+
   it('shares an 8/minute burst-2 bucket across backend replicas and chunks CID lists', async () => {
     const musicIds = Array.from({ length: 40 }, (_, index) => `${index}_3`);
-    await stateModel.insertMany(
+    await pg.db.insert(autoUpdateProbeStates).values(
       ['friend-a', 'friend-b', 'friend-c'].map((friendCode) => ({
         friendCode,
         cabinetUserId: 100,
         enabled: true,
-        tier: 'hot',
+        tier: 'hot' as const,
         nextFcfsUpdateAt: new Date(testNow.getTime() - 60_000),
         pendingFcfsRequestedAt: new Date(testNow.getTime() - 60_000),
         pendingFcfsMusicIds: musicIds,
@@ -185,7 +181,7 @@ describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
     });
     expect(createdA).toHaveLength(2);
     expect(createdA.every((job) => job.musicIds?.length === 32)).toBe(true);
-    expect(await taskModel.countDocuments({ status: 'processing' })).toBe(2);
+    expect(await countTasks(eq(autoUpdateTasks.status, 'processing'))).toBe(2);
 
     await expect(serviceB.runDrainOnce(testNow)).resolves.toMatchObject({
       dispatched: 0,
@@ -201,37 +197,41 @@ describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
     expect(createdB).toHaveLength(1);
   });
 
-  it('stages daily full-update tasks through the real timestamped schema', async () => {
-    await stateModel.insertMany(
+  it('stages daily full-update tasks through the real PG schema', async () => {
+    await pg.db.insert(autoUpdateProbeStates).values(
       ['daily-a', 'daily-b'].map((friendCode) => ({
         friendCode,
         cabinetUserId: 200,
         enabled: true,
-        tier: 'cold',
+        tier: 'cold' as const,
       })),
     );
     const daily = moduleA.get(AutoUpdateDailyFullUpdateService);
 
     await expect(daily.run(testNow)).resolves.toMatchObject({ staged: 2 });
-    expect(await taskModel.countDocuments({ type: 'daily_full_update' })).toBe(
-      2,
-    );
     expect(
-      await runModel.countDocuments({
-        bucketKey: /^daily-full-update:/,
-        status: 'completed',
-      }),
-    ).toBe(1);
+      await countTasks(eq(autoUpdateTasks.type, 'daily_full_update')),
+    ).toBe(2);
+    const [runCount] = await pg.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(autoUpdateRuns)
+      .where(
+        and(
+          like(autoUpdateRuns.bucketKey, 'daily-full-update:%'),
+          eq(autoUpdateRuns.status, 'completed'),
+        ),
+      );
+    expect(runCount?.count).toBe(1);
   });
 
   it('fills an independent eight-job daily waterline in one drain tick', async () => {
-    await taskModel.insertMany(
+    await pg.db.insert(autoUpdateTasks).values(
       Array.from({ length: 10 }, (_, index) => ({
         id: `daily-full-update:2026-08-17:daily-${index}`,
-        type: 'daily_full_update',
+        type: 'daily_full_update' as const,
         friendCode: `daily-${index}`,
         cabinetUserId: 10_000 + index,
-        status: 'queued',
+        status: 'queued' as const,
         runAt: testNow,
         attempts: 0,
         metrics: { businessDate: '2026-08-17' },
@@ -247,16 +247,20 @@ describe('auto-update FC/FS producer (local Mongo + Redis e2e)', () => {
       dispatched: 8,
     });
     expect(
-      await taskModel.countDocuments({
-        type: 'daily_full_update',
-        status: 'processing',
-      }),
+      await countTasks(
+        and(
+          eq(autoUpdateTasks.type, 'daily_full_update'),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      ),
     ).toBe(8);
     expect(
-      await taskModel.countDocuments({
-        type: 'daily_full_update',
-        status: 'queued',
-      }),
+      await countTasks(
+        and(
+          eq(autoUpdateTasks.type, 'daily_full_update'),
+          eq(autoUpdateTasks.status, 'queued'),
+        ),
+      ),
     ).toBe(2);
   });
 });

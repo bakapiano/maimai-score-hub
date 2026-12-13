@@ -2,18 +2,36 @@ import { NotFoundException } from '@nestjs/common';
 
 import { SdgbJobService } from './sdgb-job.service';
 
+function makeSelectBuilder(rows: unknown[]) {
+  const builder: Record<string, jest.Mock> = {};
+  builder.from = jest.fn(() => builder);
+  builder.where = jest.fn(() => builder);
+  builder.orderBy = jest.fn(() => builder);
+  builder.limit = jest.fn().mockResolvedValue(rows);
+  return builder;
+}
+
 describe('SdgbJobService (durable get_music_score sessions)', () => {
   function setup() {
     const now = new Date();
-    const model = {
-      create: jest
-        .fn()
-        .mockImplementation((values: Record<string, unknown>) => {
-          const doc = { ...values, createdAt: now, updatedAt: now };
-          return Promise.resolve({ ...doc, toObject: () => doc });
-        }),
-      findOne: jest.fn(),
+    const selectQueue: unknown[][] = [];
+    let insertedValues: Record<string, unknown> | null = null;
+    const insertBuilder: { values: jest.Mock; returning: jest.Mock } = {
+      values: jest.fn((values: Record<string, unknown>) => {
+        insertedValues = values;
+        return insertBuilder;
+      }),
+      returning: jest.fn(() =>
+        Promise.resolve([
+          { ...insertedValues, createdAt: now, updatedAt: now },
+        ]),
+      ),
     };
+    const db = {
+      insert: jest.fn(() => insertBuilder),
+      select: jest.fn(() => makeSelectBuilder(selectQueue.shift() ?? [])),
+    };
+    const pg = { db };
     const observability = {
       recordJobTimelineEvent: jest.fn(),
     };
@@ -30,15 +48,22 @@ describe('SdgbJobService (durable get_music_score sessions)', () => {
       }),
     };
     const service = new SdgbJobService(
-      model as never,
+      pg as never,
       observability as never,
       natsMusicScore as never,
     );
-    return { service, model, observability, natsMusicScore };
+    return {
+      service,
+      db,
+      insertBuilder,
+      selectQueue,
+      observability,
+      natsMusicScore,
+    };
   }
 
   it('persists durable get_music_score job and starts NATS execution', async () => {
-    const { service, model, observability, natsMusicScore } = setup();
+    const { service, insertBuilder, observability, natsMusicScore } = setup();
     const view = await service.enqueue({
       jobType: 'get_music_score',
       payload: { qrCode: 'SGWCMAID-1', expectedCabinetUserId: 12345 },
@@ -47,7 +72,7 @@ describe('SdgbJobService (durable get_music_score sessions)', () => {
       requesterTag: 'cabinet-score:123456789012345',
     });
 
-    expect(model.create).toHaveBeenCalledWith(
+    expect(insertBuilder.values).toHaveBeenCalledWith(
       expect.objectContaining({
         jobType: 'get_music_score',
         lane: 'interactive',
@@ -92,8 +117,8 @@ describe('SdgbJobService (durable get_music_score sessions)', () => {
   });
 
   it('throws NotFoundException when getOwned cannot find the job', async () => {
-    const { service, model } = setup();
-    model.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+    const { service, selectQueue } = setup();
+    selectQueue.push([]);
     await expect(service.getOwned('missing', 'user-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );

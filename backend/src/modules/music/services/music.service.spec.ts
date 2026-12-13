@@ -1,9 +1,30 @@
-/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment */
 import { MusicService } from './music.service';
+
+function extractParams(expr: unknown): unknown[] {
+  if (Array.isArray(expr)) {
+    return expr.flatMap((item) => extractParams(item));
+  }
+  if (!expr || typeof expr !== 'object') {
+    return [];
+  }
+  const obj = expr as {
+    encoder?: unknown;
+    value?: unknown;
+    queryChunks?: unknown[];
+  };
+  if ('encoder' in obj && 'value' in obj) {
+    return [obj.value];
+  }
+  if (Array.isArray(obj.queryChunks)) {
+    return obj.queryChunks.flatMap((chunk) => extractParams(chunk));
+  }
+  return [];
+}
 
 describe('MusicService.resolveScoreFetchTargets', () => {
   it('resolves chart-specific cids into genre and level page metadata', async () => {
-    const lean = jest.fn().mockResolvedValue([
+    const where = jest.fn().mockResolvedValue([
       {
         id: '100',
         title: 'Tell Your World',
@@ -24,12 +45,14 @@ describe('MusicService.resolveScoreFetchTargets', () => {
         charts: [{ cid: '100018_0', level: '12?' }],
       },
     ]);
-    const model = {
-      find: jest.fn().mockReturnValue({
-        select: jest.fn().mockReturnValue({ lean }),
-      }),
+    const pg = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({ where }),
+        }),
+      },
     };
-    const service = new MusicService(model as any, {} as any, {} as any);
+    const service = new MusicService(pg as any, {} as any, {} as any);
 
     await expect(
       service.resolveScoreFetchTargets(['100_3', '100018_0', 'missing_0']),
@@ -65,19 +88,40 @@ describe('MusicService.syncMusicData', () => {
   });
 
   function createSyncHarness(existingDocs: unknown[]) {
-    const lean = jest.fn().mockResolvedValue(existingDocs);
-    const bulkWrite = jest.fn().mockResolvedValue({
-      matchedCount: 0,
-      modifiedCount: 0,
-      upsertedCount: 0,
-    });
-    const deleteMany = jest.fn().mockResolvedValue({ deletedCount: 0 });
-    const model = {
-      find: jest.fn().mockReturnValue({
-        select: jest.fn().mockReturnValue({ lean }),
+    const insertedBatches: any[][] = [];
+    const deletedIdBatches: string[][] = [];
+    const onConflictDoUpdate = jest.fn().mockResolvedValue(undefined);
+    const txInsert = jest.fn(() => ({
+      values: jest.fn((rows: any[]) => {
+        insertedBatches.push(rows);
+        return { onConflictDoUpdate };
       }),
-      bulkWrite,
-      deleteMany,
+    }));
+    const txDelete = jest.fn(() => ({
+      where: jest.fn((cond: unknown) => {
+        const ids = extractParams(cond).filter(
+          (value): value is string => typeof value === 'string',
+        );
+        deletedIdBatches.push(ids);
+        return {
+          returning: jest.fn().mockResolvedValue(ids.map((id) => ({ id }))),
+        };
+      }),
+    }));
+    const tx = {
+      insert: txInsert,
+      delete: txDelete,
+    };
+    const withTransaction = jest.fn((fn: (t: typeof tx) => Promise<unknown>) =>
+      fn(tx),
+    );
+    const pg = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockResolvedValue(existingDocs),
+        }),
+      },
+      withTransaction,
     };
     const config = {
       get: jest.fn((_key: string, fallback?: unknown) => fallback),
@@ -87,8 +131,18 @@ describe('MusicService.syncMusicData', () => {
       set: jest.fn(),
       del: jest.fn().mockResolvedValue(undefined),
     };
-    const service = new MusicService(model as any, config as any, cache as any);
-    return { service, model, bulkWrite, deleteMany, cache };
+    const service = new MusicService(pg as any, config as any, cache as any);
+    return {
+      service,
+      pg,
+      withTransaction,
+      txInsert,
+      txDelete,
+      onConflictDoUpdate,
+      insertedBatches,
+      deletedIdBatches,
+      cache,
+    };
   }
 
   function jsonResponse(body: unknown): Response {
@@ -99,27 +153,28 @@ describe('MusicService.syncMusicData', () => {
   }
 
   it('performs zero writes and skips cache invalidation on unchanged snapshot even with undefined charter and reordered notes keys', async () => {
-    const { service, bulkWrite, deleteMany, cache } = createSyncHarness([
-      {
-        id: '100',
-        title: 'Tell Your World',
-        type: 'standard',
-        artist: 'livetune',
-        category: 'niconico＆VOCALOID™',
-        bpm: 150,
-        version: 'maimai',
-        isNew: false,
-        charts: [
-          {
-            cid: '100_0',
-            level: '7',
-            detailLevel: 7.5,
-            charter: '-',
-            notes: { charter: '-', notes: [1, 2, 3, 4] },
-          },
-        ],
-      },
-    ]);
+    const { service, withTransaction, txInsert, txDelete, cache } =
+      createSyncHarness([
+        {
+          id: '100',
+          title: 'Tell Your World',
+          type: 'standard',
+          artist: 'livetune',
+          category: 'niconico＆VOCALOID™',
+          bpm: 150,
+          version: 'maimai',
+          isNew: false,
+          charts: [
+            {
+              cid: '100_0',
+              level: '7',
+              detailLevel: 7.5,
+              charter: '-',
+              notes: { charter: '-', notes: [1, 2, 3, 4] },
+            },
+          ],
+        },
+      ]);
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse([
         {
@@ -149,33 +204,35 @@ describe('MusicService.syncMusicData', () => {
       removedCount: 0,
       total: 1,
     });
-    expect(bulkWrite).not.toHaveBeenCalled();
-    expect(deleteMany).not.toHaveBeenCalled();
+    expect(withTransaction).not.toHaveBeenCalled();
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(txDelete).not.toHaveBeenCalled();
     expect(cache.del).not.toHaveBeenCalled();
   });
 
   it('treats charter: undefined in incoming chart as equal to charter: null in stored chart', async () => {
-    const { service, bulkWrite, deleteMany, cache } = createSyncHarness([
-      {
-        id: '101',
-        title: 'No Designer Song',
-        type: 'dx',
-        artist: 'Artist',
-        category: '舞萌',
-        bpm: 180,
-        version: '舞萌DX',
-        isNew: true,
-        charts: [
-          {
-            cid: '101_0',
-            level: '13',
-            detailLevel: 13.4,
-            charter: null,
-            notes: { notes: [10, 20, 30, 40, 50] },
-          },
-        ],
-      },
-    ]);
+    const { service, withTransaction, txInsert, txDelete, cache } =
+      createSyncHarness([
+        {
+          id: '101',
+          title: 'No Designer Song',
+          type: 'dx',
+          artist: 'Artist',
+          category: '舞萌',
+          bpm: 180,
+          version: '舞萌DX',
+          isNew: true,
+          charts: [
+            {
+              cid: '101_0',
+              level: '13',
+              detailLevel: 13.4,
+              charter: null,
+              notes: { notes: [10, 20, 30, 40, 50] },
+            },
+          ],
+        },
+      ]);
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse([
         {
@@ -198,14 +255,24 @@ describe('MusicService.syncMusicData', () => {
 
     await service.syncMusicData();
 
-    expect(bulkWrite).not.toHaveBeenCalled();
-    expect(deleteMany).not.toHaveBeenCalled();
+    expect(withTransaction).not.toHaveBeenCalled();
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(txDelete).not.toHaveBeenCalled();
     expect(cache.del).not.toHaveBeenCalled();
   });
 
   it('upserts only changed songs, preserves sync.createdAt (and handles sync: null), deletes removed songs, and invalidates cache', async () => {
     const existingCreatedAt = new Date('2026-01-01T00:00:00.000Z');
-    const { service, bulkWrite, deleteMany, cache } = createSyncHarness([
+    const {
+      service,
+      withTransaction,
+      txInsert,
+      onConflictDoUpdate,
+      txDelete,
+      insertedBatches,
+      deletedIdBatches,
+      cache,
+    } = createSyncHarness([
       {
         id: '100',
         title: 'Unchanged',
@@ -277,12 +344,6 @@ describe('MusicService.syncMusicData', () => {
         charts: [],
       },
     ]);
-    bulkWrite.mockResolvedValue({
-      matchedCount: 2,
-      modifiedCount: 2,
-      upsertedCount: 0,
-    });
-    deleteMany.mockResolvedValue({ deletedCount: 1 });
 
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse([
@@ -343,11 +404,13 @@ describe('MusicService.syncMusicData', () => {
       removedCount: 1,
       total: 3,
     });
-    expect(bulkWrite).toHaveBeenCalledTimes(1);
-    const [ops] = bulkWrite.mock.calls[0];
-    expect(ops).toHaveLength(2);
-    expect(ops[0].updateOne.filter).toEqual({ id: '200' });
-    expect(ops[0].updateOne.update.$set).toMatchObject({
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(txInsert).toHaveBeenCalledTimes(1);
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+    const [batch] = insertedBatches;
+    expect(batch).toHaveLength(2);
+    expect(batch[0]).toMatchObject({
+      id: '200',
       title: 'New Title',
       sync: {
         createdAt: existingCreatedAt,
@@ -355,9 +418,8 @@ describe('MusicService.syncMusicData', () => {
         lastSyncedAt: expect.any(Date),
       },
     });
-    expect(ops[0].updateOne.update.$setOnInsert).toBeUndefined();
-    expect(ops[1].updateOne.filter).toEqual({ id: '250' });
-    expect(ops[1].updateOne.update.$set).toMatchObject({
+    expect(batch[1]).toMatchObject({
+      id: '250',
       title: 'Legacy Null Sync New Title',
       sync: {
         createdAt: expect.any(Date),
@@ -365,14 +427,16 @@ describe('MusicService.syncMusicData', () => {
         lastSyncedAt: expect.any(Date),
       },
     });
-    expect(deleteMany).toHaveBeenCalledWith({ id: { $in: ['300'] } });
+    expect(txDelete).toHaveBeenCalledTimes(1);
+    expect(deletedIdBatches).toEqual([['300']]);
     expect(cache.del).toHaveBeenCalledWith('music:all');
   });
 
   it('skips writes and deletes on empty remote payload', async () => {
-    const { service, bulkWrite, deleteMany, cache } = createSyncHarness([
-      { id: '100', title: 'Keep Me', type: 'standard', charts: [] },
-    ]);
+    const { service, withTransaction, txInsert, txDelete, cache } =
+      createSyncHarness([
+        { id: '100', title: 'Keep Me', type: 'standard', charts: [] },
+      ]);
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse([]));
 
     const summary = await service.syncMusicData();
@@ -383,8 +447,9 @@ describe('MusicService.syncMusicData', () => {
       modifiedCount: 0,
       total: 0,
     });
-    expect(bulkWrite).not.toHaveBeenCalled();
-    expect(deleteMany).not.toHaveBeenCalled();
+    expect(withTransaction).not.toHaveBeenCalled();
+    expect(txInsert).not.toHaveBeenCalled();
+    expect(txDelete).not.toHaveBeenCalled();
     expect(cache.del).not.toHaveBeenCalled();
   });
 });

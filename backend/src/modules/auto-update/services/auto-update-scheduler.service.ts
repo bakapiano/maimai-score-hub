@@ -1,4 +1,5 @@
 /* eslint-disable max-lines */
+import { DXNET_ALL_DIFFICULTIES } from '@maimai-score-hub/shared';
 import {
   Injectable,
   Logger,
@@ -6,12 +7,31 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { randomUUID } from 'crypto';
 import { CronJob } from 'cron';
-import type { Model } from 'mongoose';
-import { DXNET_ALL_DIFFICULTIES } from '@maimai-score-hub/shared';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+  type AutoUpdateProbeStateRow,
+  type AutoUpdateTaskRow,
+  type AutoUpdateTier,
+  type NewAutoUpdateProbeStateRow,
+} from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import type { JobResponse } from '../../job/job.types';
@@ -22,19 +42,13 @@ import { ProberExportService } from '../../prober-export/services/prober-export.
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import { SyncService } from '../../sync/services/sync.service';
 import { UsersService } from '../../users/services/users.service';
-import {
-  AutoUpdateProbeStateEntity,
-  type AutoUpdateTier,
-} from '../schemas/auto-update-probe-state.schema';
-import { AutoUpdateRunEntity } from '../schemas/auto-update-run.schema';
-import { AutoUpdateTaskEntity } from '../schemas/auto-update-task.schema';
+import { AutoUpdateActivityService } from './auto-update-activity.service';
+import { AutoUpdateDailyFullUpdateService } from './auto-update-daily-full-update.service';
+import { AutoUpdateFcfsWindowService } from './auto-update-fcfs-window.service';
 import {
   AutoUpdateSchedulerTimingService,
   countRivalDetails,
 } from './auto-update-scheduler-timing.service';
-import { AutoUpdateActivityService } from './auto-update-activity.service';
-import { AutoUpdateDailyFullUpdateService } from './auto-update-daily-full-update.service';
-import { AutoUpdateFcfsWindowService } from './auto-update-fcfs-window.service';
 import { runTimeBudgetedBatch } from './time-budgeted-batch';
 
 const SCHEDULER_VERSION = 'rival-first-v1';
@@ -86,12 +100,7 @@ export class AutoUpdateSchedulerService
     private readonly sdgb: SdgbJobDispatcher,
     private readonly syncService: SyncService,
     private readonly proberExports: ProberExportService,
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly stateModel: Model<AutoUpdateProbeStateEntity>,
-    @InjectModel(AutoUpdateTaskEntity.name)
-    private readonly taskModel: Model<AutoUpdateTaskEntity>,
-    @InjectModel(AutoUpdateRunEntity.name)
-    private readonly runsModel: Model<AutoUpdateRunEntity>,
+    private readonly pg: PgService,
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly activity: AutoUpdateActivityService,
     private readonly fcfsWindow: AutoUpdateFcfsWindowService,
@@ -153,35 +162,22 @@ export class AutoUpdateSchedulerService
   > | null> {
     signal?.throwIfAborted();
     const bucketKey = this.currentBucketKey();
-    let won = false;
-    try {
-      const previous = await this.runsModel.findOneAndUpdate(
-        { bucketKey },
-        {
-          $setOnInsert: {
-            bucketKey,
-            triggeredAt: new Date(),
-            ranOn: process.env.HOSTNAME || 'unknown',
-            status: 'running',
-            totalUsers: 0,
-            triggered: 0,
-            skippedNoChange: 0,
-            failed: 0,
-          },
-        },
-        { upsert: true, returnDocument: 'before' },
-      );
-      won = previous === null;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('E11000')) {
-        won = false;
-      } else {
-        throw err;
-      }
-    }
+    const inserted = await this.pg.db
+      .insert(autoUpdateRuns)
+      .values({
+        bucketKey,
+        triggeredAt: new Date(),
+        ranOn: process.env.HOSTNAME || 'unknown',
+        status: 'running',
+        totalUsers: 0,
+        triggered: 0,
+        skippedNoChange: 0,
+        failed: 0,
+      })
+      .onConflictDoNothing()
+      .returning({ bucketKey: autoUpdateRuns.bucketKey });
 
-    if (!won) {
+    if (inserted.length === 0) {
       return null;
     }
 
@@ -191,50 +187,43 @@ export class AutoUpdateSchedulerService
       summary = await this.runSweep(signal);
       signal?.throwIfAborted();
     } catch (error) {
-      await this.runsModel
-        .updateOne(
-          { bucketKey },
-          {
-            $set: {
-              status: 'failed',
-              finishedAt: new Date(),
-              lastError: error instanceof Error ? error.message : String(error),
-            },
-          },
-        )
-        .catch((err) =>
-          this.logger.warn(
-            `failed to finalize aborted auto-update run: ${err}`,
-          ),
+      try {
+        await this.pg.db
+          .update(autoUpdateRuns)
+          .set({
+            status: 'failed',
+            finishedAt: new Date(),
+            lastError: error instanceof Error ? error.message : String(error),
+          })
+          .where(eq(autoUpdateRuns.bucketKey, bucketKey));
+      } catch (err) {
+        this.logger.warn(
+          `failed to finalize aborted auto-update run: ${String(err)}`,
         );
+      }
       throw error;
     }
-    await this.runsModel
-      .updateOne(
-        { bucketKey },
-        {
-          $set: {
-            status: 'completed',
-            finishedAt: new Date(),
-            lastError: null,
-            totalUsers: summary.totalUsers,
-            triggered: summary.triggered,
-            skippedNoChange: summary.skippedNoChange,
-            failed: summary.failed,
-          },
-        },
-      )
-      .catch((err) =>
-        this.logger.warn(`failed to finalize auto-update run row: ${err}`),
+    try {
+      await this.pg.db
+        .update(autoUpdateRuns)
+        .set({
+          status: 'completed',
+          finishedAt: new Date(),
+          lastError: null,
+          totalUsers: summary.totalUsers,
+          triggered: summary.triggered,
+          skippedNoChange: summary.skippedNoChange,
+          failed: summary.failed,
+        })
+        .where(eq(autoUpdateRuns.bucketKey, bucketKey));
+    } catch (err) {
+      this.logger.warn(
+        `failed to finalize auto-update run row: ${String(err)}`,
       );
+    }
     return summary;
   }
 
-  // Rival, map, FC/FS, settled and daily lanes intentionally share one leased
-  // snapshot so all due calculations use the same `now`. Probe phases have
-  // separate admission budgets so a busy Rival batch cannot starve Map or
-  // the following settlement phases. Do not run Map and Rival concurrently:
-  // they update shared per-user tier/backoff state.
   // eslint-disable-next-line complexity
   async runSweep(signal?: AbortSignal): Promise<{
     totalUsers: number;
@@ -265,29 +254,12 @@ export class AutoUpdateSchedulerService
       const now = new Date();
       await this.syncEnabledStates(now, signal);
       signal?.throwIfAborted();
-      const due = await this.stateModel
-        .find({
-          enabled: true,
-          nextRivalProbeAt: { $lte: now },
-          $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-        })
-        .sort({ nextRivalProbeAt: 1 })
-        .limit(this.timing.rivalBatchLimit)
-        .lean<AutoUpdateProbeStateEntity[]>()
-        .exec();
 
+      const due = await this.findDueRivalStates(now);
       const results = await this.runDueStates(due, signal);
       signal?.throwIfAborted();
-      const mapDue = await this.stateModel
-        .find({
-          enabled: true,
-          nextMapProbeAt: { $lte: now },
-          $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-        })
-        .sort({ nextMapProbeAt: 1 })
-        .limit(this.timing.mapBatchLimit)
-        .lean<AutoUpdateProbeStateEntity[]>()
-        .exec();
+
+      const mapDue = await this.findDueMapStates(now);
       const mapResults = await this.runDueMapStates(mapDue, signal);
       signal?.throwIfAborted();
       const fcfsWindow = await this.fcfsWindow.run(now, signal).catch((err) => {
@@ -310,16 +282,10 @@ export class AutoUpdateSchedulerService
       const pendingFullDispatchLimit =
         this.timing.settledFullUpdateDispatchLimit(pendingFullActive);
       const pendingFullUpdateDue = pendingFullDispatchLimit
-        ? await this.stateModel
-            .find({
-              enabled: true,
-              pendingFullUpdateAt: { $lte: now },
-              $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-            })
-            .sort({ pendingFullUpdateAt: 1 })
-            .limit(pendingFullDispatchLimit)
-            .lean<AutoUpdateProbeStateEntity[]>()
-            .exec()
+        ? await this.findDuePendingFullUpdateStates(
+            now,
+            pendingFullDispatchLimit,
+          )
         : [];
       const pendingFullUpdate = await this.runDuePendingFullUpdateStates(
         pendingFullUpdateDue,
@@ -361,6 +327,68 @@ export class AutoUpdateSchedulerService
     }
   }
 
+  private async findDueRivalStates(
+    now: Date,
+  ): Promise<AutoUpdateProbeStateRow[]> {
+    return this.pg.db
+      .select()
+      .from(autoUpdateProbeStates)
+      .where(
+        and(
+          eq(autoUpdateProbeStates.enabled, true),
+          lte(autoUpdateProbeStates.nextRivalProbeAt, now),
+          or(
+            isNull(autoUpdateProbeStates.backoffUntil),
+            lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+        ),
+      )
+      .orderBy(asc(autoUpdateProbeStates.nextRivalProbeAt))
+      .limit(this.timing.rivalBatchLimit);
+  }
+
+  private async findDueMapStates(
+    now: Date,
+  ): Promise<AutoUpdateProbeStateRow[]> {
+    return this.pg.db
+      .select()
+      .from(autoUpdateProbeStates)
+      .where(
+        and(
+          eq(autoUpdateProbeStates.enabled, true),
+          lte(autoUpdateProbeStates.nextMapProbeAt, now),
+          or(
+            isNull(autoUpdateProbeStates.backoffUntil),
+            lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+        ),
+      )
+      .orderBy(asc(autoUpdateProbeStates.nextMapProbeAt))
+      .limit(this.timing.mapBatchLimit);
+  }
+
+  private async findDuePendingFullUpdateStates(
+    now: Date,
+    limit: number,
+  ): Promise<AutoUpdateProbeStateRow[]> {
+    return this.pg.db
+      .select()
+      .from(autoUpdateProbeStates)
+      .where(
+        and(
+          eq(autoUpdateProbeStates.enabled, true),
+          isNotNull(autoUpdateProbeStates.pendingFullUpdateAt),
+          lte(autoUpdateProbeStates.pendingFullUpdateAt, now),
+          or(
+            isNull(autoUpdateProbeStates.backoffUntil),
+            lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+        ),
+      )
+      .orderBy(asc(autoUpdateProbeStates.pendingFullUpdateAt))
+      .limit(limit);
+  }
+
   private async syncEnabledStates(
     now: Date,
     signal?: AbortSignal,
@@ -368,24 +396,14 @@ export class AutoUpdateSchedulerService
     signal?.throwIfAborted();
     const users = await this.users.getAutoUpdateUsers();
     signal?.throwIfAborted();
-    const existingStates = await this.stateModel
-      .find({})
+    const existingStates = await this.pg.db
       .select({
-        _id: 0,
-        friendCode: 1,
-        cabinetUserId: 1,
-        enabled: 1,
-        schedulerVersion: 1,
+        friendCode: autoUpdateProbeStates.friendCode,
+        cabinetUserId: autoUpdateProbeStates.cabinetUserId,
+        enabled: autoUpdateProbeStates.enabled,
+        schedulerVersion: autoUpdateProbeStates.schedulerVersion,
       })
-      .lean<
-        Array<{
-          friendCode: string;
-          cabinetUserId?: number | null;
-          enabled?: boolean;
-          schedulerVersion?: string;
-        }>
-      >()
-      .exec();
+      .from(autoUpdateProbeStates);
 
     const existingByFriendCode = new Map(
       existingStates.map((state) => [state.friendCode, state] as const),
@@ -412,50 +430,43 @@ export class AutoUpdateSchedulerService
     ) {
       signal?.throwIfAborted();
       const chunk = toUpsert.slice(offset, offset + SYNC_STATE_CHUNK_SIZE);
-      await this.stateModel.bulkWrite(
-        chunk.map((u) => {
-          const initialDue = this.timing.initialRivalProbeAt(u.friendCode, now);
-          const initialMapDue = this.timing.initialMapProbeAt(
-            u.friendCode,
-            now,
-          );
-          return {
-            updateOne: {
-              filter: { friendCode: u.friendCode },
-              update: {
-                $set: {
-                  cabinetUserId: u.cabinetUserId,
-                  enabled: true,
-                  schedulerVersion: SCHEDULER_VERSION,
-                },
-                $setOnInsert: {
-                  tier: 'cold',
-                  lastRivalHash: null,
-                  nextRivalProbeAt: initialDue,
-                  nextMapProbeAt: initialMapDue,
-                  habitMultiplier: 1,
-                  loadMultiplier: 1,
-                  rivalErrorCount: 0,
-                  mapErrorCount: 0,
-                  lastAutoUpdateActivityAt: null,
-                  pendingFullUpdateAt: null,
-                  lastFcfsUpdateAt: null,
-                  nextFcfsUpdateAt: null,
-                  pendingFcfsMusicIds: [],
-                  pendingFcfsWindowStart: null,
-                  pendingFcfsWindowEnd: null,
-                  pendingFcfsRequestedAt: null,
-                  pendingFcfsCount: 0,
-                  fcfsErrorCount: 0,
-                  backoffUntil: null,
-                },
-              },
-              upsert: true,
-            },
-          };
-        }),
-        { ordered: false },
-      );
+      const rows: NewAutoUpdateProbeStateRow[] = chunk.map((u) => ({
+        friendCode: u.friendCode,
+        cabinetUserId: u.cabinetUserId,
+        enabled: true,
+        schedulerVersion: SCHEDULER_VERSION,
+        tier: 'cold',
+        lastRivalHash: null,
+        nextRivalProbeAt: this.timing.initialRivalProbeAt(u.friendCode, now),
+        nextMapProbeAt: this.timing.initialMapProbeAt(u.friendCode, now),
+        habitMultiplier: 1,
+        loadMultiplier: 1,
+        rivalErrorCount: 0,
+        mapErrorCount: 0,
+        lastAutoUpdateActivityAt: null,
+        pendingFullUpdateAt: null,
+        lastFcfsUpdateAt: null,
+        nextFcfsUpdateAt: null,
+        pendingFcfsMusicIds: [],
+        pendingFcfsWindowStart: null,
+        pendingFcfsWindowEnd: null,
+        pendingFcfsRequestedAt: null,
+        pendingFcfsCount: 0,
+        fcfsErrorCount: 0,
+        backoffUntil: null,
+      }));
+      await this.pg.db
+        .insert(autoUpdateProbeStates)
+        .values(rows)
+        .onConflictDoUpdate({
+          target: autoUpdateProbeStates.friendCode,
+          set: {
+            cabinetUserId: sql`excluded.cabinet_user_id`,
+            enabled: true,
+            schedulerVersion: SCHEDULER_VERSION,
+            updatedAt: now,
+          },
+        });
     }
 
     const toDisable: string[] = [];
@@ -472,15 +483,20 @@ export class AutoUpdateSchedulerService
     ) {
       signal?.throwIfAborted();
       const chunk = toDisable.slice(offset, offset + SYNC_STATE_CHUNK_SIZE);
-      await this.stateModel.updateMany(
-        { friendCode: { $in: chunk }, enabled: true },
-        { $set: { enabled: false } },
-      );
+      await this.pg.db
+        .update(autoUpdateProbeStates)
+        .set({ enabled: false })
+        .where(
+          and(
+            inArray(autoUpdateProbeStates.friendCode, chunk),
+            eq(autoUpdateProbeStates.enabled, true),
+          ),
+        );
     }
   }
 
   private async runDueStates(
-    states: AutoUpdateProbeStateEntity[],
+    states: AutoUpdateProbeStateRow[],
     signal?: AbortSignal,
   ): Promise<AutoUpdateProbeResult[]> {
     return runTimeBudgetedBatch({
@@ -493,7 +509,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async runDueMapStates(
-    states: AutoUpdateProbeStateEntity[],
+    states: AutoUpdateProbeStateRow[],
     signal?: AbortSignal,
   ): Promise<AutoUpdateProbeResult[]> {
     return runTimeBudgetedBatch({
@@ -506,7 +522,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async runDuePendingFullUpdateStates(
-    states: AutoUpdateProbeStateEntity[],
+    states: AutoUpdateProbeStateRow[],
     now: Date,
     signal?: AbortSignal,
   ): Promise<PendingFullUpdateSummary> {
@@ -538,7 +554,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async processPendingFullUpdate(
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
     now: Date,
   ): Promise<'created' | 'coveredByActive' | 'deferred' | 'failed'> {
     const active = await this.jobs.getActiveUpdateScoreByFriendCode(
@@ -554,7 +570,7 @@ export class AutoUpdateSchedulerService
       lastActivityAt: state.lastAutoUpdateActivityAt?.toISOString() ?? null,
       outcome: 'claiming',
     };
-    const taskSnapshot = {
+    const taskSnapshot: AutoUpdateTaskRow = {
       id: taskId,
       type: SETTLED_FULL_UPDATE_TASK_TYPE,
       friendCode: state.friendCode,
@@ -567,8 +583,8 @@ export class AutoUpdateSchedulerService
       metrics,
       createdAt: now,
       updatedAt: now,
-    } as AutoUpdateTaskEntity;
-    await this.taskModel.create(taskSnapshot);
+    };
+    await this.pg.db.insert(autoUpdateTasks).values(taskSnapshot);
     try {
       if (active) {
         await Promise.all([
@@ -590,9 +606,6 @@ export class AutoUpdateSchedulerService
         jobType: 'update_score',
         source: 'auto_update',
         diffsToScrape: [...DXNET_ALL_DIFFICULTIES],
-        // Rival probes already persist achievement and DX score. The settled
-        // sweep only closes whole-catalog FC/FS gaps, so one score type halves
-        // DX NET page work and reduces background hard-timeout pressure.
         fcfsOnly: true,
         cancelActiveJobs: false,
         context: {
@@ -628,28 +641,36 @@ export class AutoUpdateSchedulerService
     friendCode: string,
     pendingAt?: Date | null,
   ): Promise<void> {
-    const filter: Record<string, unknown> = { friendCode };
-    if (pendingAt) {
-      filter.pendingFullUpdateAt = pendingAt;
-    }
-    await this.stateModel.updateOne(filter, {
-      $set: {
+    const where = pendingAt
+      ? and(
+          eq(autoUpdateProbeStates.friendCode, friendCode),
+          eq(autoUpdateProbeStates.pendingFullUpdateAt, pendingAt),
+        )
+      : eq(autoUpdateProbeStates.friendCode, friendCode);
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({
         pendingFullUpdateAt: null,
         schedulerVersion: SCHEDULER_VERSION,
-      },
-    });
+      })
+      .where(where);
   }
 
   private async reconcileSettledFullUpdateTasks(
     now: Date,
     signal?: AbortSignal,
   ): Promise<number> {
-    const tasks = await this.taskModel
-      .find({ type: SETTLED_FULL_UPDATE_TASK_TYPE, status: 'processing' })
-      .sort({ updatedAt: 1 })
-      .limit(100)
-      .lean<AutoUpdateTaskEntity[]>()
-      .exec();
+    const tasks = await this.pg.db
+      .select()
+      .from(autoUpdateTasks)
+      .where(
+        and(
+          eq(autoUpdateTasks.type, SETTLED_FULL_UPDATE_TASK_TYPE),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      )
+      .orderBy(asc(autoUpdateTasks.updatedAt))
+      .limit(100);
     let reconciled = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
@@ -661,7 +682,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async reconcileSettledFullUpdateTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
   ): Promise<boolean> {
     const trackedJobId = this.taskMetricString(task, 'jobId');
@@ -689,26 +710,29 @@ export class AutoUpdateSchedulerService
   }
 
   private async reconcileSettledTrackedJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     job: JobResponse,
     now: Date,
   ): Promise<boolean> {
     if (job.status === 'completed') {
-      await this.taskModel.updateOne(
-        { id: task.id, status: 'processing' },
-        {
-          $set: {
-            status: 'completed',
-            runAt: null,
-            lastError: null,
-            metrics: {
-              ...(task.metrics ?? {}),
-              jobId: job.id,
-              outcome: 'completed',
-            },
+      await this.pg.db
+        .update(autoUpdateTasks)
+        .set({
+          status: 'completed',
+          runAt: null,
+          lastError: null,
+          metrics: {
+            ...(task.metrics ?? {}),
+            jobId: job.id,
+            outcome: 'completed',
           },
-        },
-      );
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        );
       return true;
     }
     if (job.status === 'failed' || job.status === 'canceled') {
@@ -728,23 +752,26 @@ export class AutoUpdateSchedulerService
   }
 
   private async trackSettledFullUpdateJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     jobId: string,
     outcome: string,
   ): Promise<void> {
-    await this.taskModel.updateOne(
-      { id: task.id, status: 'processing' },
-      {
-        $set: {
-          metrics: { ...(task.metrics ?? {}), jobId, outcome },
-          lastError: null,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        metrics: { ...(task.metrics ?? {}), jobId, outcome },
+        lastError: null,
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
   private async failSettledFullUpdateTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
     error: string,
     previousJobId?: string,
@@ -753,43 +780,45 @@ export class AutoUpdateSchedulerService
       now.getTime() + this.timing.settledFullUpdateRetryMs,
     );
     await Promise.all([
-      this.stateModel.updateOne(
-        {
-          friendCode: task.friendCode,
-          $or: [
-            { pendingFullUpdateAt: null },
-            { pendingFullUpdateAt: { $exists: false } },
-            { pendingFullUpdateAt: { $gt: retryAt } },
-          ],
-        },
-        {
-          $set: {
-            pendingFullUpdateAt: retryAt,
-            schedulerVersion: SCHEDULER_VERSION,
+      this.pg.db
+        .update(autoUpdateProbeStates)
+        .set({
+          pendingFullUpdateAt: retryAt,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(
+          and(
+            eq(autoUpdateProbeStates.friendCode, task.friendCode),
+            or(
+              isNull(autoUpdateProbeStates.pendingFullUpdateAt),
+              gt(autoUpdateProbeStates.pendingFullUpdateAt, retryAt),
+            ),
+          ),
+        ),
+      this.pg.db
+        .update(autoUpdateTasks)
+        .set({
+          status: 'failed',
+          runAt: null,
+          lastError: error,
+          metrics: {
+            ...(task.metrics ?? {}),
+            jobId: null,
+            ...(previousJobId ? { previousJobId } : {}),
+            outcome: 'retry_scheduled',
           },
-        },
-      ),
-      this.taskModel.updateOne(
-        { id: task.id, status: 'processing' },
-        {
-          $set: {
-            status: 'failed',
-            runAt: null,
-            lastError: error,
-            metrics: {
-              ...(task.metrics ?? {}),
-              jobId: null,
-              ...(previousJobId ? { previousJobId } : {}),
-              outcome: 'retry_scheduled',
-            },
-          },
-        },
-      ),
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        ),
     ]);
   }
 
   private taskMetricString(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     key: string,
   ): string | null {
     const value = task.metrics?.[key];
@@ -797,7 +826,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async processRivalProbe(
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
   ): Promise<AutoUpdateProbeResult> {
     const taskId = randomUUID();
     const startedAt = Date.now();
@@ -851,9 +880,9 @@ export class AutoUpdateSchedulerService
 
   private async createRivalTask(
     taskId: string,
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
   ): Promise<void> {
-    await this.taskModel.create({
+    await this.pg.db.insert(autoUpdateTasks).values({
       id: taskId,
       type: 'rival_score_probe',
       friendCode: state.friendCode,
@@ -868,7 +897,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async completeChangedRivalProbe(input: {
-    state: AutoUpdateProbeStateEntity;
+    state: AutoUpdateProbeStateRow;
     taskId: string;
     now: Date;
     durationMs: number;
@@ -898,21 +927,20 @@ export class AutoUpdateSchedulerService
     if (sync.changedChartCount > 0) {
       this.enqueueRivalAutoExport(state.friendCode);
     }
-    await this.stateModel.updateOne(
-      { friendCode: state.friendCode },
-      {
-        $set: {
-          tier: 'hot',
-          lastRivalHash: hash,
-          lastRivalProbeAt: now,
-          lastScoreChangedAt: now,
-          nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
-          rivalErrorCount: 0,
-          backoffUntil: null,
-          schedulerVersion: SCHEDULER_VERSION,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({
+        tier: 'hot',
+        lastRivalHash: hash,
+        lastRivalProbeAt: now,
+        lastScoreChangedAt: now,
+        nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
+        rivalErrorCount: 0,
+        backoffUntil: null,
+        schedulerVersion: SCHEDULER_VERSION,
+      })
+      .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
+
     await this.completeTask(taskId, {
       durationMs,
       hashChanged: true,
@@ -952,7 +980,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async completeUnchangedRivalProbe(input: {
-    state: AutoUpdateProbeStateEntity;
+    state: AutoUpdateProbeStateRow;
     taskId: string;
     now: Date;
     durationMs: number;
@@ -961,19 +989,18 @@ export class AutoUpdateSchedulerService
   }): Promise<AutoUpdateProbeResult> {
     const { state, taskId, now, durationMs, musicCount, detailCount } = input;
     const nextTier = this.timing.decayTier(state, now);
-    await this.stateModel.updateOne(
-      { friendCode: state.friendCode },
-      {
-        $set: {
-          tier: nextTier,
-          lastRivalProbeAt: now,
-          nextRivalProbeAt: this.timing.nextProbeAt(nextTier, now, state),
-          rivalErrorCount: 0,
-          backoffUntil: null,
-          schedulerVersion: SCHEDULER_VERSION,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({
+        tier: nextTier,
+        lastRivalProbeAt: now,
+        nextRivalProbeAt: this.timing.nextProbeAt(nextTier, now, state),
+        rivalErrorCount: 0,
+        backoffUntil: null,
+        schedulerVersion: SCHEDULER_VERSION,
+      })
+      .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
+
     await this.completeTask(taskId, {
       durationMs,
       hashChanged: false,
@@ -995,7 +1022,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async failRivalProbe(
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
     taskId: string,
     startedAt: number,
     err: unknown,
@@ -1007,29 +1034,25 @@ export class AutoUpdateSchedulerService
       now.getTime() + this.timing.rivalBackoffDelayMs(failureCount),
     );
     await Promise.all([
-      this.stateModel.updateOne(
-        { friendCode: state.friendCode },
-        {
-          $set: {
-            rivalErrorCount: failureCount,
-            backoffUntil,
-            nextRivalProbeAt: backoffUntil,
-            lastRivalProbeAt: now,
-            schedulerVersion: SCHEDULER_VERSION,
-          },
-        },
-      ),
-      this.taskModel.updateOne(
-        { id: taskId },
-        {
-          $set: {
-            status: 'failed',
-            lastError: msg,
-            updatedAt: now,
-            metrics: { durationMs: Date.now() - startedAt },
-          },
-        },
-      ),
+      this.pg.db
+        .update(autoUpdateProbeStates)
+        .set({
+          rivalErrorCount: failureCount,
+          backoffUntil,
+          nextRivalProbeAt: backoffUntil,
+          lastRivalProbeAt: now,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(eq(autoUpdateProbeStates.friendCode, state.friendCode)),
+      this.pg.db
+        .update(autoUpdateTasks)
+        .set({
+          status: 'failed',
+          lastError: msg,
+          updatedAt: now,
+          metrics: { durationMs: Date.now() - startedAt },
+        })
+        .where(eq(autoUpdateTasks.id, taskId)),
     ]);
     this.metrics?.recordJobTerminal({
       kind: 'auto_update',
@@ -1053,20 +1076,18 @@ export class AutoUpdateSchedulerService
     taskId: string,
     metrics: Record<string, unknown>,
   ): Promise<void> {
-    await this.taskModel.updateOne(
-      { id: taskId },
-      {
-        $set: {
-          status: 'completed',
-          metrics,
-          lastError: null,
-          updatedAt: new Date(),
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'completed',
+        metrics,
+        lastError: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(autoUpdateTasks.id, taskId));
   }
 
-  private async processMapProbe(state: AutoUpdateProbeStateEntity): Promise<{
+  private async processMapProbe(state: AutoUpdateProbeStateRow): Promise<{
     friendCode: string;
     cabinetUserId: number;
     action: 'triggered' | 'skipped' | 'failed';
@@ -1074,7 +1095,7 @@ export class AutoUpdateSchedulerService
   }> {
     const taskId = randomUUID();
     const startedAt = Date.now();
-    await this.taskModel.create({
+    await this.pg.db.insert(autoUpdateTasks).values({
       id: taskId,
       type: 'map_auxiliary_probe',
       friendCode: state.friendCode,
@@ -1120,7 +1141,7 @@ export class AutoUpdateSchedulerService
       const nextTier: AutoUpdateTier = changed
         ? 'hot'
         : this.timing.decayTier(state, now);
-      const set: Record<string, unknown> = {
+      const set: Partial<NewAutoUpdateProbeStateRow> = {
         tier: nextTier,
         mapFingerprint: fingerprint.mapFingerprint,
         mapDistanceSum: fingerprint.mapDistanceSum,
@@ -1138,10 +1159,11 @@ export class AutoUpdateSchedulerService
         }
       }
 
-      await this.stateModel.updateOne(
-        { friendCode: state.friendCode },
-        { $set: set },
-      );
+      await this.pg.db
+        .update(autoUpdateProbeStates)
+        .set(set)
+        .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
+
       const durationMs = Date.now() - startedAt;
       await this.completeTask(taskId, {
         durationMs,
@@ -1176,7 +1198,7 @@ export class AutoUpdateSchedulerService
   }
 
   private async failMapProbe(
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
     taskId: string,
     startedAt: number,
     err: unknown,
@@ -1188,27 +1210,23 @@ export class AutoUpdateSchedulerService
       now.getTime() + this.timing.mapBackoffDelayMs(failureCount),
     );
     await Promise.all([
-      this.stateModel.updateOne(
-        { friendCode: state.friendCode },
-        {
-          $set: {
-            mapErrorCount: failureCount,
-            nextMapProbeAt: backoffUntil,
-            schedulerVersion: SCHEDULER_VERSION,
-          },
-        },
-      ),
-      this.taskModel.updateOne(
-        { id: taskId },
-        {
-          $set: {
-            status: 'failed',
-            lastError: msg,
-            updatedAt: now,
-            metrics: { durationMs: Date.now() - startedAt },
-          },
-        },
-      ),
+      this.pg.db
+        .update(autoUpdateProbeStates)
+        .set({
+          mapErrorCount: failureCount,
+          nextMapProbeAt: backoffUntil,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(eq(autoUpdateProbeStates.friendCode, state.friendCode)),
+      this.pg.db
+        .update(autoUpdateTasks)
+        .set({
+          status: 'failed',
+          lastError: msg,
+          updatedAt: now,
+          metrics: { durationMs: Date.now() - startedAt },
+        })
+        .where(eq(autoUpdateTasks.id, taskId)),
     ]);
     this.metrics?.recordJobTerminal({
       kind: 'auto_update',

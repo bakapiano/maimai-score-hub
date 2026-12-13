@@ -1,12 +1,17 @@
+import {
+  autoUpdateProbeStates,
+  jobs,
+  sdgbJobs,
+} from '../../../common/pg/schema';
 import { ObservabilityQueryService } from './observability-query.service';
 
 function makeQueryService(overrides?: {
   queryLogs?: jest.Mock;
   ping?: jest.Mock;
   getStatus?: jest.Mock;
-  jobFindOne?: jest.Mock;
-  sdgbFindOne?: jest.Mock;
-  autoUpdateCount?: jest.Mock;
+  jobRow?: Record<string, unknown> | null;
+  sdgbJobRow?: Record<string, unknown> | null;
+  autoUpdateEnabledCount?: number;
 }) {
   const vlg = {
     queryLogs: overrides?.queryLogs ?? jest.fn().mockResolvedValue([]),
@@ -23,31 +28,55 @@ function makeQueryService(overrides?: {
         lastError: null,
       }),
   };
-  const jobModel = {
-    findOne:
-      overrides?.jobFindOne ??
-      jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
+
+  const select = jest.fn(() => ({
+    from: jest.fn((table: unknown) => {
+      if (table === jobs) {
+        return {
+          where: jest.fn(() => ({
+            limit: jest
+              .fn()
+              .mockResolvedValue(overrides?.jobRow ? [overrides.jobRow] : []),
+          })),
+        };
+      }
+      if (table === sdgbJobs) {
+        return {
+          where: jest.fn(() => ({
+            limit: jest
+              .fn()
+              .mockResolvedValue(
+                overrides?.sdgbJobRow ? [overrides.sdgbJobRow] : [],
+              ),
+          })),
+        };
+      }
+      if (table === autoUpdateProbeStates) {
+        return {
+          where: jest
+            .fn()
+            .mockResolvedValue([
+              { count: overrides?.autoUpdateEnabledCount ?? 259 },
+            ]),
+        };
+      }
+      return {
+        where: jest.fn().mockResolvedValue([]),
+      };
+    }),
+  }));
+
+  const pg = {
+    db: { select },
+    query: jest.fn().mockResolvedValue([]),
   };
-  const sdgbJobModel = {
-    findOne:
-      overrides?.sdgbFindOne ??
-      jest.fn(() => ({ lean: jest.fn().mockResolvedValue(null) })),
-  };
-  const autoUpdateStateModel = {
-    countDocuments:
-      overrides?.autoUpdateCount ??
-      jest.fn(() => ({ exec: jest.fn().mockResolvedValue(259) })),
-  };
+
   const service = new ObservabilityQueryService(
     vlg as never,
-    jobModel as never,
-    sdgbJobModel as never,
-    {} as never,
-    autoUpdateStateModel as never,
-    {} as never,
+    pg as never,
     {} as never,
   );
-  return { service, vlg, autoUpdateStateModel };
+  return { service, vlg, pg };
 }
 
 describe('ObservabilityQueryService VictoriaLogs queries', () => {
@@ -126,7 +155,7 @@ describe('ObservabilityQueryService VictoriaLogs queries', () => {
     ]);
   });
 
-  it('queries MongoDB + VictoriaLogs for JobDebugPage and extracts artifact keys', async () => {
+  it('queries PostgreSQL + VictoriaLogs for JobDebugPage and extracts artifact keys', async () => {
     const queryLogs = jest
       .fn()
       .mockResolvedValueOnce([
@@ -162,11 +191,7 @@ describe('ObservabilityQueryService VictoriaLogs queries', () => {
       ]);
     const { service } = makeQueryService({
       queryLogs,
-      jobFindOne: jest.fn(() => ({
-        lean: jest
-          .fn()
-          .mockResolvedValue({ id: 'job-42', status: 'completed' }),
-      })),
+      jobRow: { id: 'job-42', status: 'completed' },
     });
 
     const debug = await service.getJobDebug('job-42', 'prod');
@@ -180,14 +205,12 @@ describe('ObservabilityQueryService VictoriaLogs queries', () => {
 });
 
 describe('ObservabilityQueryService operational overviews & legacy history stubs', () => {
-  it('returns MongoDB enabledUsers for auto-update overview and empty arrays for retired history endpoints', async () => {
-    const { service, autoUpdateStateModel } = makeQueryService();
+  it('returns PostgreSQL enabledUsers for auto-update overview and empty arrays for retired history endpoints', async () => {
+    const { service, pg } = makeQueryService();
 
     const overview = await service.getAutoUpdateOverview('prod', '6h');
 
-    expect(autoUpdateStateModel.countDocuments).toHaveBeenCalledWith({
-      enabled: true,
-    });
+    expect(pg.db.select).toHaveBeenCalledTimes(1);
     expect(overview.enabledUsers).toBe(259);
     expect(overview.projects).toHaveLength(3);
     expect(overview.trend).toEqual([]);

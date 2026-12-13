@@ -1,98 +1,48 @@
-import { MongoClient } from 'mongodb';
+/**
+ * PostgreSQL schema migration & DXNet routing-v2 readiness script.
+ *
+ * Replaces the former MongoDB `migrate-dxnet-routing-indexes.ts` deploy hook:
+ *   1. Applies pending forward-only PG migrations (`runPgMigrations`).
+ *   2. Ensures `score_changes` monthly partitions exist (`ensureScoreChangePartitions`).
+ *   3. Records the `dxnet-routing-v2-cutover` marker in `schema_migrations`
+ *      and cancels any legacy non-v2 active jobs.
+ */
+import { Pool } from 'pg';
+
+import { buildPgRuntimeOptions } from '../common/pg/pg.config';
+import { runPgMigrations } from '../common/pg/pg-migrator';
+import { ensureScoreChangePartitions } from '../common/pg/score-change-partitions';
 
 async function main(): Promise<void> {
-  const client = new MongoClient(mongoUrl());
-  await client.connect();
+  const options = buildPgRuntimeOptions({
+    get: <T>(key: string) => process.env[key] as T | undefined,
+  });
+  const pool = new Pool(options.pool);
   try {
-    const database =
-      process.env.MONGO_DB ||
-      (process.env.MONGO_URL ? undefined : 'maimai_web');
-    const db = client.db(database);
-    const jobs = db.collection('jobs');
-    const sdgbJobs = db.collection('sdgb_jobs');
-    const control = db.collection('dxnet_routing_control');
-    const migrations = db.collection('schema_migrations');
-    const cutoverKey = 'dxnet-routing-v2-cutover';
-    const cutoverMarker = await migrations.findOne({ key: cutoverKey });
-    if (!cutoverMarker) {
-      if (process.env.DXNET_V2_CUTOVER_CONFIRMED !== 'true') {
-        throw new Error(
-          'DXNet routing-v2 cutover requires confirm_dxnet_v2_cutover=true',
-        );
-      }
-      const freshWorkerCutoff = new Date(Date.now() - 90_000);
-      const onlineBots = await db
-        .collection('bot_statuses')
-        .find({ available: true, lastReportedAt: { $gte: freshWorkerCutoff } })
-        .project({ friendCode: 1, _id: 0 })
-        .toArray();
-      if (onlineBots.length > 0) {
-        throw new Error(
-          `DXNet workers still report online: ${onlineBots.map((row) => String(row.friendCode)).join(', ')}`,
-        );
-      }
-    }
-    const cutover = await jobs.updateMany(
-      {
-        status: { $in: ['queued', 'processing'] },
-        'routing.version': { $ne: 2 },
-      },
-      {
-        $set: {
-          status: 'canceled',
-          runAt: null,
-          error: 'Canceled during routing-v2 cutover',
-          updatedAt: new Date(),
-        },
-      },
+    const mig = await runPgMigrations(pool);
+    const parts = await ensureScoreChangePartitions(pool, {
+      monthsAhead: options.partitionMonthsAhead,
+    });
+    const cutover = await pool.query(
+      `UPDATE jobs
+          SET status = 'canceled',
+              run_at = NULL,
+              error = 'Canceled during routing-v2 cutover',
+              updated_at = now()
+        WHERE status IN ('queued', 'processing')
+          AND coalesce(routing_version, 0) <> 2`,
     );
-    await jobs.createIndex(
-      { 'routing.version': 1, status: 1, deadlineAt: 1 },
-      { name: 'routing_status_deadline' },
-    );
-    await jobs.createIndex(
-      { botUserFriendCode: 1, status: 1 },
-      { name: 'bot_status' },
-    );
-    await sdgbJobs.createIndex(
-      { idempotencyKey: 1 },
-      {
-        name: 'idempotency_key_unique',
-        unique: true,
-        partialFilterExpression: { idempotencyKey: { $type: 'string' } },
-      },
-    );
-    await control.createIndex(
-      { key: 1 },
-      { name: 'routing_control_key_unique', unique: true },
-    );
-    await migrations.updateOne(
-      { key: cutoverKey },
-      { $setOnInsert: { key: cutoverKey, completedAt: new Date() } },
-      { upsert: true },
+    await pool.query(
+      `INSERT INTO schema_migrations (key, applied_at)
+       VALUES ('dxnet-routing-v2-cutover', now())
+       ON CONFLICT (key) DO NOTHING`,
     );
     console.log(
-      `DXNet routing indexes are ready; canceled ${cutover.modifiedCount} pre-v2 jobs`,
+      `PG migrations applied=${mig.applied.length}, partitions created=${parts.created.length}, canceled ${cutover.rowCount ?? 0} pre-v2 jobs`,
     );
   } finally {
-    await client.close();
+    await pool.end();
   }
-}
-
-function mongoUrl(): string {
-  if (process.env.MONGO_URL) {
-    return process.env.MONGO_URL;
-  }
-  const host = process.env.MONGO_HOST || '127.0.0.1';
-  const port = process.env.MONGO_PORT || '27017';
-  const database = process.env.MONGO_DB || 'maimai_web';
-  const user = process.env.MONGO_USER;
-  const password = process.env.MONGO_PASSWORD;
-  if (!user || !password) {
-    return `mongodb://${host}:${port}/${database}`;
-  }
-  const authSource = process.env.MONGO_AUTH_SOURCE || 'admin';
-  return `mongodb://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${database}?authSource=${encodeURIComponent(authSource)}`;
 }
 
 void main().catch((error: unknown) => {

@@ -1,18 +1,22 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
 import type { GetMusicScoreResult } from '@maimai-score-hub/shared';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  sdgbJobs,
+  type NewSdgbJobRow,
+  type SdgbJobStage,
+  type SdgbSessionCleanupStatus,
+} from '../../../common/pg/schema';
 import { DauService } from '../../observability/services/dau.service';
 import {
   MetricsService,
   type CleanupStatusLabel,
 } from '../../observability/services/metrics.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
-import {
-  SdgbJobEntity,
-  type SdgbJobDocument,
-} from '../schemas/sdgb-job.schema';
+import type { SdgbJobEntity } from '../sdgb-job.types';
 import { sdgbTimelineEventName } from './sdgb-job.view';
 import {
   SdgbNatsRpcError,
@@ -37,6 +41,8 @@ export class SdgbMusicScorePersistError extends Error {
   }
 }
 
+type SdgbJobPatch = Partial<NewSdgbJobRow>;
+
 @Injectable()
 export class SdgbNatsMusicScoreRunnerService {
   private readonly logger = new Logger(SdgbNatsMusicScoreRunnerService.name);
@@ -48,8 +54,7 @@ export class SdgbNatsMusicScoreRunnerService {
   >();
 
   constructor(
-    @InjectModel(SdgbJobEntity.name)
-    private readonly model: Model<SdgbJobDocument>,
+    private readonly pg: PgService,
     private readonly natsRpc: SdgbNatsRpcService,
     private readonly observability: ObservabilityIngestService,
     @Optional() private readonly metrics?: MetricsService,
@@ -81,8 +86,8 @@ export class SdgbNatsMusicScoreRunnerService {
   ): Promise<CleanupSessionRpcResult> {
     const res = await this.natsRpc.cleanupSession(input);
     const now = new Date();
-    const set: Record<string, unknown> = {
-      cleanupStatus: res.cleanupStatus,
+    const set: SdgbJobPatch = {
+      cleanupStatus: res.cleanupStatus as SdgbSessionCleanupStatus,
       cleanupErrorCode: res.cleanupErrorCode,
       cleanupUpdatedAt: now,
       cleanupBlockedUntil: res.cleanupBlockedUntil,
@@ -91,7 +96,10 @@ export class SdgbNatsMusicScoreRunnerService {
     if (res.workerMeta?.workerId) {
       set.lastWorkerId = res.workerMeta.workerId;
     }
-    await this.model.updateOne({ id: input.jobId }, { $set: set });
+    await this.pg.db
+      .update(sdgbJobs)
+      .set(set)
+      .where(eq(sdgbJobs.id, input.jobId));
     return res;
   }
 
@@ -106,18 +114,16 @@ export class SdgbNatsMusicScoreRunnerService {
       startedAtMs: startedAt.getTime(),
     });
 
-    await this.model.updateOne(
-      { id: jobId, status: 'queued' },
-      {
-        $set: {
-          status: 'processing',
-          stage: 'qr_auth',
-          executing: true,
-          claimedAt: startedAt,
-          updatedAt: startedAt,
-        },
-      },
-    );
+    await this.pg.db
+      .update(sdgbJobs)
+      .set({
+        status: 'processing',
+        stage: 'qr_auth',
+        executing: true,
+        claimedAt: startedAt,
+        updatedAt: startedAt,
+      })
+      .where(and(eq(sdgbJobs.id, jobId), eq(sdgbJobs.status, 'queued')));
 
     try {
       const resp = await this.natsRpc.executeGetMusicScore({
@@ -128,8 +134,8 @@ export class SdgbNatsMusicScoreRunnerService {
       });
 
       const finishedAt = new Date();
-      const baseSet: Record<string, unknown> = {
-        cleanupStatus: resp.cleanupStatus,
+      const baseSet: SdgbJobPatch = {
+        cleanupStatus: resp.cleanupStatus as SdgbSessionCleanupStatus,
         cleanupErrorCode: resp.cleanupErrorCode,
         cleanupUpdatedAt: finishedAt,
         cleanupBlockedUntil: resp.cleanupBlockedUntil,
@@ -214,9 +220,9 @@ export class SdgbNatsMusicScoreRunnerService {
     ev: GetMusicScoreProgressUpdate,
   ): Promise<void> {
     const now = new Date();
-    const set: Record<string, unknown> = { updatedAt: now };
+    const set: SdgbJobPatch = { updatedAt: now };
     if (ev.stage) {
-      set.stage = ev.stage;
+      set.stage = ev.stage as SdgbJobStage;
       const tracked = this.stageTracker.get(jobId);
       if (tracked && tracked.stage !== ev.stage) {
         this.metrics?.recordJobStageDuration(
@@ -231,7 +237,7 @@ export class SdgbNatsMusicScoreRunnerService {
       }
     }
     if (ev.cleanupStatus) {
-      set.cleanupStatus = ev.cleanupStatus;
+      set.cleanupStatus = ev.cleanupStatus as SdgbSessionCleanupStatus;
       set.cleanupUpdatedAt = now;
     }
     if (ev.cleanupErrorCode !== null) {
@@ -247,37 +253,44 @@ export class SdgbNatsMusicScoreRunnerService {
       set.executionWorkerId = ev.workerMeta.workerId;
       set.lastWorkerId = ev.workerMeta.workerId;
     }
-    await this.model.updateOne(
-      { id: jobId, status: { $in: ['queued', 'processing'] } },
-      { $set: set },
-    );
+    await this.pg.db
+      .update(sdgbJobs)
+      .set(set)
+      .where(
+        and(
+          eq(sdgbJobs.id, jobId),
+          inArray(sdgbJobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      );
   }
 
   private async markCompleted(
     jobId: string,
     doc: SdgbJobEntity,
-    extra: Record<string, unknown>,
+    extra: SdgbJobPatch,
   ): Promise<void> {
     const now = new Date();
-    await this.model.updateOne(
-      { id: jobId },
-      {
-        $set: {
-          ...extra,
-          status: 'completed',
-          stage: 'persist',
-          executing: false,
-          error: null,
-          errorCode: null,
-          executionToken: null,
-          executionWorkerId: null,
-          executionMembershipEpoch: null,
-          executionNetworkEpoch: null,
-          updatedAt: now,
-        },
-        $unset: { 'payload.qrCode': 1 },
-      },
-    );
+    await this.pg.db
+      .update(sdgbJobs)
+      .set({
+        ...extra,
+        status: 'completed',
+        stage: 'persist',
+        executing: false,
+        error: null,
+        errorCode: null,
+        executionToken: null,
+        executionWorkerId: null,
+        executionMembershipEpoch: null,
+        executionNetworkEpoch: null,
+        payload: sql`${sdgbJobs.payload} - 'qrCode'` as unknown as Record<
+          string,
+          unknown
+        >,
+        updatedAt: now,
+      })
+      .where(eq(sdgbJobs.id, jobId));
+
     const durationMs = Math.max(0, now.getTime() - doc.createdAt.getTime());
     this.metrics?.recordJobTerminal({
       kind: 'cabinet_qr',
@@ -306,28 +319,30 @@ export class SdgbNatsMusicScoreRunnerService {
   private async markFailed(
     jobId: string,
     doc: SdgbJobEntity,
-    extra: Record<string, unknown>,
+    extra: SdgbJobPatch,
   ): Promise<void> {
     const now = new Date();
     const message = typeof extra.error === 'string' ? extra.error : null;
     const errorCode =
       typeof extra.errorCode === 'string' ? extra.errorCode : '';
-    await this.model.updateOne(
-      { id: jobId },
-      {
-        $set: {
-          ...extra,
-          status: 'failed',
-          executing: false,
-          executionToken: null,
-          executionWorkerId: null,
-          executionMembershipEpoch: null,
-          executionNetworkEpoch: null,
-          updatedAt: now,
-        },
-        $unset: { 'payload.qrCode': 1 },
-      },
-    );
+    await this.pg.db
+      .update(sdgbJobs)
+      .set({
+        ...extra,
+        status: 'failed',
+        executing: false,
+        executionToken: null,
+        executionWorkerId: null,
+        executionMembershipEpoch: null,
+        executionNetworkEpoch: null,
+        payload: sql`${sdgbJobs.payload} - 'qrCode'` as unknown as Record<
+          string,
+          unknown
+        >,
+        updatedAt: now,
+      })
+      .where(eq(sdgbJobs.id, jobId));
+
     const durationMs = Math.max(0, now.getTime() - doc.createdAt.getTime());
     this.metrics?.recordJobTerminal({
       kind: 'cabinet_qr',

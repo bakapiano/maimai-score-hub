@@ -13,7 +13,7 @@ import {
 
 import { RedisService } from '../../common/redis/redis.service';
 import { ProberExportService } from '../prober-export/services/prober-export.service';
-import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
+import type { SdgbJobEntity } from '../sdgb-worker/sdgb-job.types';
 import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import {
   SdgbJobService,

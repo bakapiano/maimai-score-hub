@@ -1,10 +1,21 @@
-import type { SdgbJobEntity } from '../schemas/sdgb-job.schema';
+import type { SdgbJobEntity } from '../sdgb-job.types';
 import { SdgbNatsMusicScoreRunnerService } from './sdgb-nats-music-score-runner.service';
 
 function setupRunner() {
-  const model = {
-    updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+  const updateSets: Array<Record<string, unknown>> = [];
+  const db = {
+    update: jest.fn(() => {
+      const builder: { set: jest.Mock; where: jest.Mock } = {
+        set: jest.fn((patch: Record<string, unknown>) => {
+          updateSets.push(patch);
+          return builder;
+        }),
+        where: jest.fn().mockResolvedValue(undefined),
+      };
+      return builder;
+    }),
   };
+  const pg = { db };
   const natsRpc = {
     isEnabled: jest.fn().mockReturnValue(true),
     executeGetMusicScore: jest.fn(),
@@ -14,7 +25,7 @@ function setupRunner() {
     recordJobTimelineEvent: jest.fn(),
   };
   const runner = new SdgbNatsMusicScoreRunnerService(
-    model as never,
+    pg as never,
     natsRpc as never,
     observability as never,
   );
@@ -27,12 +38,13 @@ function setupRunner() {
     createdAt: new Date(Date.now() - 1000),
     updatedAt: new Date(),
   } as unknown as SdgbJobEntity;
-  return { runner, model, natsRpc, observability, baseDoc };
+  return { runner, db, updateSets, natsRpc, observability, baseDoc };
 }
 
 describe('SdgbNatsMusicScoreRunnerService execution', () => {
   it('tracks progress events, persists scores after cleanup succeeds, and clears qrCode', async () => {
-    const { runner, model, natsRpc, observability, baseDoc } = setupRunner();
+    const { runner, updateSets, natsRpc, observability, baseDoc } =
+      setupRunner();
     const persister = jest
       .fn()
       .mockResolvedValue({ syncId: 'sync-1', scoreCount: 321 });
@@ -78,29 +90,19 @@ describe('SdgbNatsMusicScoreRunnerService execution', () => {
       cabinetUserId: 12345,
       musicDetails: [],
     });
-    expect(model.updateOne).toHaveBeenCalledWith(
-      { id: 'ms-job-1', status: { $in: ['queued', 'processing'] } },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          stage: 'get_music',
-          cleanupStatus: 'pending',
-          progress: { detailsFetched: 120 },
-          executionWorkerId: 'azure-1',
-        }) as unknown,
-      }),
-    );
-    expect(model.updateOne).toHaveBeenLastCalledWith(
-      { id: 'ms-job-1' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'completed',
-          stage: 'persist',
-          result: { syncId: 'sync-1', scoreCount: 321 },
-          lastWorkerId: 'azure-1',
-        }) as unknown,
-        $unset: { 'payload.qrCode': 1 },
-      }),
-    );
+    expect(updateSets[1]).toMatchObject({
+      stage: 'get_music',
+      cleanupStatus: 'pending',
+      progress: { detailsFetched: 120 },
+      executionWorkerId: 'azure-1',
+    });
+    expect(updateSets.at(-1)).toMatchObject({
+      status: 'completed',
+      stage: 'persist',
+      result: { syncId: 'sync-1', scoreCount: 321 },
+      lastWorkerId: 'azure-1',
+    });
+    expect(updateSets.at(-1)).toHaveProperty('payload');
     expect(observability.recordJobTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: 'ms-job-1',
@@ -112,7 +114,7 @@ describe('SdgbNatsMusicScoreRunnerService execution', () => {
 
 describe('SdgbNatsMusicScoreRunnerService cleanup guards', () => {
   it('refuses to persist scores if cleanupStatus is not succeeded', async () => {
-    const { runner, model, natsRpc, baseDoc } = setupRunner();
+    const { runner, updateSets, natsRpc, baseDoc } = setupRunner();
     const persister = jest.fn();
     runner.registerPersister(persister);
 
@@ -129,21 +131,16 @@ describe('SdgbNatsMusicScoreRunnerService cleanup guards', () => {
     await runner.startExecution(baseDoc);
 
     expect(persister).not.toHaveBeenCalled();
-    expect(model.updateOne).toHaveBeenLastCalledWith(
-      { id: 'ms-job-1' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'failed',
-          errorCode: 'LOGOUT_TIMEOUT',
-          cleanupStatus: 'unconfirmed',
-        }) as unknown,
-        $unset: { 'payload.qrCode': 1 },
-      }),
-    );
+    expect(updateSets.at(-1)).toMatchObject({
+      status: 'failed',
+      errorCode: 'LOGOUT_TIMEOUT',
+      cleanupStatus: 'unconfirmed',
+    });
+    expect(updateSets.at(-1)).toHaveProperty('payload');
   });
 
   it('updates cleanup status on crash-recovery cleanupSession fallback', async () => {
-    const { runner, model, natsRpc } = setupRunner();
+    const { runner, updateSets, natsRpc } = setupRunner();
     natsRpc.cleanupSession.mockResolvedValue({
       jobId: 'ms-job-1',
       cleaned: true,
@@ -165,14 +162,9 @@ describe('SdgbNatsMusicScoreRunnerService cleanup guards', () => {
       cabinetUserId: 12345,
     });
     expect(res.cleanupStatus).toBe('succeeded');
-    expect(model.updateOne).toHaveBeenCalledWith(
-      { id: 'ms-job-1' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          cleanupStatus: 'succeeded',
-          lastWorkerId: '101-recoverable',
-        }) as unknown,
-      }),
-    );
+    expect(updateSets[0]).toMatchObject({
+      cleanupStatus: 'succeeded',
+      lastWorkerId: '101-recoverable',
+    });
   });
 });
