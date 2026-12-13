@@ -63,11 +63,6 @@ export const syncStates = pgTable(
     index('sync_states_job_id_idx')
       .on(t.jobId)
       .where(sql`job_id IS NOT NULL`),
-    index('sync_states_export_version_idx').on(
-      t.friendCode,
-      t.scoreVersion,
-      t.id,
-    ),
     index('sync_states_score_updated_at_idx').on(t.scoreUpdatedAt),
   ],
 );

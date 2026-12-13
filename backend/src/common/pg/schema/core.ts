@@ -61,7 +61,9 @@ export const users = pgTable(
     uniqueIndex('users_username_key')
       .on(t.username)
       .where(sql`username IS NOT NULL`),
-    index('users_auto_update_cabinet_idx').on(t.autoUpdate, t.cabinetUserId),
+    index('users_auto_update_cabinet_idx')
+      .on(t.autoUpdate, t.cabinetUserId)
+      .where(sql`auto_update = true`),
     index('users_cabinet_user_id_idx')
       .on(t.cabinetUserId)
       .where(sql`cabinet_user_id IS NOT NULL`),

@@ -99,7 +99,6 @@ export const jobs = pgTable(
   },
   (t) => [
     index('jobs_created_at_idx').on(t.createdAt),
-    index('jobs_bot_status_idx').on(t.botUserFriendCode, t.status),
     index('jobs_latest_by_type_friend_idx').on(
       t.jobType,
       t.friendCode,
@@ -129,9 +128,6 @@ export const jobs = pgTable(
       .where(ACTIVE_QUEUE_STATUS_SQL),
     index('jobs_active_deadline_sweep_idx')
       .on(t.status, t.routingVersion, t.deadlineAt)
-      .where(ACTIVE_QUEUE_STATUS_SQL),
-    index('jobs_active_run_at_idx')
-      .on(t.runAt, t.createdAt)
       .where(ACTIVE_QUEUE_STATUS_SQL),
   ],
 );
@@ -235,15 +231,6 @@ export const sdgbJobs = pgTable(
       t.status,
       t.createdAt.desc(),
     ),
-    index('sdgb_jobs_active_status_type_idx')
-      .on(t.status, t.jobType, t.createdAt)
-      .where(ACTIVE_QUEUE_STATUS_SQL),
-    index('sdgb_jobs_active_lane_retry_idx')
-      .on(t.status, t.lane, t.retryAt, t.createdAt)
-      .where(ACTIVE_QUEUE_STATUS_SQL),
-    index('sdgb_jobs_active_claimed_at_idx')
-      .on(t.status, t.claimedAt)
-      .where(ACTIVE_QUEUE_STATUS_SQL),
   ],
 );
 

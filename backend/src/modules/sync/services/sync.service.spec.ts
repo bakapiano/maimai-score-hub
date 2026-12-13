@@ -168,6 +168,7 @@ function createHarness(input?: {
   scores?: SyncScore[];
   musicRows?: MusicRow[];
   withRedis?: boolean;
+  profileRatingScoreVersion?: number | null;
 }) {
   const friendCode = input?.state?.friendCode ?? '634142510810999';
   let state: StoredState | null =
@@ -189,6 +190,12 @@ function createHarness(input?: {
           updatedAt: new Date('2026-07-18T00:00:00Z'),
           ...(input?.state ?? {}),
         };
+  let userRatingVersion: number | null =
+    input?.profileRatingScoreVersion !== undefined
+      ? input.profileRatingScoreVersion
+      : state
+        ? state.scoreVersion
+        : null;
 
   let scoreMap = new Map<string, UserScoreRow>();
   for (const score of input?.scores ?? []) {
@@ -214,6 +221,7 @@ function createHarness(input?: {
     txStateRef: {
       state: StoredState | null;
       scoreMap: Map<string, UserScoreRow>;
+      userRatingVersion: number | null;
     },
     isTx: boolean,
   ) => {
@@ -229,6 +237,14 @@ function createHarness(input?: {
           }
           if (table === musics) {
             return catalogRows.map((m) => ({ ...m }));
+          }
+          if (table === users) {
+            return [
+              {
+                friendCode,
+                profileRatingScoreVersion: txStateRef.userRatingVersion,
+              },
+            ];
           }
           return [];
         };
@@ -324,9 +340,11 @@ function createHarness(input?: {
               return [cloneState(txStateRef.state)!];
             }
             if (table === users) {
+              const nextVersion = patch.profileRatingScoreVersion as number;
+              txStateRef.userRatingVersion = nextVersion;
               ratingUpdates.push({
                 rating: extractSqlRating(patch.profile),
-                scoreVersion: patch.profileRatingScoreVersion as number,
+                scoreVersion: nextVersion,
               });
               return [];
             }
@@ -359,6 +377,12 @@ function createHarness(input?: {
     set scoreMap(v: Map<string, UserScoreRow>) {
       scoreMap = v;
     },
+    get userRatingVersion() {
+      return userRatingVersion;
+    },
+    set userRatingVersion(v: number | null) {
+      userRatingVersion = v;
+    },
   };
 
   const db = makeExecutor(liveRef, false);
@@ -378,11 +402,13 @@ function createHarness(input?: {
           scoreMap: new Map(
             [...scoreMap.entries()].map(([k, v]) => [k, { ...v }]),
           ),
+          userRatingVersion,
         };
         const tx = makeExecutor(snapshotRef, true);
         const result = await fn(tx);
         state = snapshotRef.state;
         scoreMap = snapshotRef.scoreMap;
+        userRatingVersion = snapshotRef.userRatingVersion;
         return result;
       } finally {
         release();
@@ -403,6 +429,9 @@ function createHarness(input?: {
     getUserScoresSelectCount: () => userScoresSelectCount,
     setCatalogRows: (rows: MusicRow[]) => {
       catalogRows = rows;
+    },
+    setUserRatingVersion: (version: number | null) => {
+      userRatingVersion = version;
     },
     triggerNextCreateDuplicate: () => {
       forceNextCreateDuplicate = true;
@@ -560,48 +589,206 @@ describe('SyncService.getLatestMeta and Redis read cache', () => {
   });
 });
 
+describe('SyncService Redis gzip cache compression & resilience', () => {
+  const createdAt = new Date('2026-12-01T03:00:00.000Z');
+  const updatedAt = new Date('2026-12-02T03:00:00.000Z');
+  const lastMergedAt = new Date('2026-12-02T02:00:00.000Z');
+  const scoreUpdatedAt = new Date('2026-12-02T01:00:00.000Z');
+
+  it('gzip-compresses realistic score payloads by >75% in Redis and round-trips cleanly', async () => {
+    const realisticScores: SyncScore[] = Array.from(
+      { length: 1200 },
+      (_, index) => {
+        const musicId = String(100 + Math.floor(index / 4));
+        const chartIndex = index % 4;
+        return {
+          musicId,
+          cid: `${musicId}_${chartIndex}`,
+          chartIndex,
+          type: index % 2 === 0 ? 'dx' : 'standard',
+          score: `${(98 + (index % 300) / 100).toFixed(4)}%`,
+          dxScore: String(1200 + (index % 900)),
+          fc: index % 5 === 0 ? 'ap' : index % 3 === 0 ? 'fc' : null,
+          fs: index % 7 === 0 ? 'fdx' : null,
+          rating: 250 + (index % 75),
+          isNew: index % 10 === 0,
+          observedAt: new Date('2026-12-01T12:00:00.000Z'),
+        };
+      },
+    );
+    const harness = createHarness({
+      state: {
+        friendCode: '634142510810999',
+        id: 'sync-gzip',
+        scoreVersion: 12,
+        etag: '"sync-gzip-v12"',
+      },
+      scores: realisticScores,
+      withRedis: true,
+    });
+
+    const first = await harness.service.getLatestWithScores('634142510810999');
+    expect(harness.getUserScoresSelectCount()).toBe(1);
+
+    const cacheKey = 'maimai:sync:latest:634142510810999';
+    const storedRaw = harness.redis!.store.get(cacheKey);
+    expect(storedRaw).toBeTruthy();
+    const storedEnvelope = JSON.parse(storedRaw!) as {
+      v: number;
+      enc: string;
+      data: string;
+    };
+    expect(storedEnvelope).toMatchObject({ v: 1, enc: 'gzip+b64' });
+
+    const uncompressedBytes = Buffer.byteLength(
+      JSON.stringify({
+        id: first.id,
+        createdAt: first.createdAt.toISOString(),
+        updatedAt: first.updatedAt.toISOString(),
+        lastMergedAt: first.lastMergedAt.toISOString(),
+        scoreUpdatedAt: first.scoreUpdatedAt.toISOString(),
+        scoreVersion: first.scoreVersion,
+        etag: '"sync-gzip-v12"',
+        scores: realisticScores,
+      }),
+      'utf8',
+    );
+    const compressedBytes = Buffer.byteLength(storedRaw!, 'utf8');
+    const reduction = 1 - compressedBytes / uncompressedBytes;
+    expect(reduction).toBeGreaterThan(0.75);
+
+    const second = await harness.service.getLatestWithScores('634142510810999');
+    expect(harness.getUserScoresSelectCount()).toBe(1);
+    expect(second.scores).toEqual(first.scores);
+  });
+
+  it('reads legacy plain-JSON cache entries and degrades gracefully on corrupt gzip payloads', async () => {
+    const score = storedScore();
+    const harness = createHarness({
+      state: {
+        friendCode: '634142510810999',
+        id: 'sync-compat',
+        scoreVersion: 4,
+        etag: '"sync-compat-v4"',
+      },
+      scores: [score],
+      withRedis: true,
+    });
+    const cacheKey = 'maimai:sync:latest:634142510810999';
+
+    // 1. Legacy plain JSON entry is transparently accepted
+    harness.redis!.store.set(
+      cacheKey,
+      JSON.stringify({
+        id: 'sync-compat',
+        createdAt: createdAt.toISOString(),
+        updatedAt: updatedAt.toISOString(),
+        lastMergedAt: lastMergedAt.toISOString(),
+        scoreUpdatedAt: scoreUpdatedAt.toISOString(),
+        scoreVersion: 4,
+        etag: '"sync-compat-v4"',
+        scores: [{ ...score, observedAt: score.observedAt!.toISOString() }],
+      }),
+    );
+    const fromLegacy =
+      await harness.service.getLatestWithScores('634142510810999');
+    expect(harness.getUserScoresSelectCount()).toBe(0);
+    expect(fromLegacy.scores).toEqual([score]);
+
+    // 2. Corrupt gzip envelope evicts key, falls back to PG, and repopulates valid gzip cache
+    harness.redis!.store.set(
+      cacheKey,
+      JSON.stringify({ v: 1, enc: 'gzip+b64', data: 'not-valid-gzip!!!' }),
+    );
+    const recovered =
+      await harness.service.getLatestWithScores('634142510810999');
+    expect(harness.redis!.del).toHaveBeenCalledWith(cacheKey);
+    expect(harness.getUserScoresSelectCount()).toBe(1);
+    expect(recovered.scores).toEqual([score]);
+
+    // Next read hits the freshly repopulated gzip cache
+    const afterRecovery =
+      await harness.service.getLatestWithScores('634142510810999');
+    expect(harness.getUserScoresSelectCount()).toBe(1);
+    expect(afterRecovery.scores).toEqual([score]);
+  });
+});
+
 describe('SyncService current-catalog rating', () => {
-  it.each([99, 100])(
-    'preserves deleted scores and refreshes user profile rating in tx from current IDs at %s%%',
-    async (achievement) => {
-      const harness = createHarness({ state: null, withRedis: true });
-      await harness.service.createFromUserMusic({
-        friendCode: '634142510810999',
-        sourceId: 'before-catalog-removal',
-        musicDetails: [
-          cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
-          cabinetDetail({ musicId: 18, achievement: 1005000, dxScore: 200 }),
-        ],
-      });
-      const deleted = harness.currentScores().find((s) => s.musicId === '18');
+  it('preserves deleted scores and refreshes user profile rating in tx from current IDs on score change', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'before-catalog-removal',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+        cabinetDetail({ musicId: 18, achievement: 1005000, dxScore: 200 }),
+      ],
+    });
+    const deleted = harness.currentScores().find((s) => s.musicId === '18');
 
-      // Remove song 18 from live catalog while import metadata cache still has it.
-      harness.setCatalogRows([defaultMusicRows()[0]]);
-      const result = await harness.service.createFromUserMusic({
-        friendCode: '634142510810999',
-        sourceId: 'after-catalog-removal',
-        musicDetails: [
-          cabinetDetail({
-            musicId: 17,
-            achievement: achievement * 10000,
-            dxScore: 100,
-          }),
-        ],
-      });
+    // Remove song 18 from live catalog while import metadata cache still has it.
+    harness.setCatalogRows([defaultMusicRows()[0]]);
+    const result = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'after-catalog-removal',
+      musicDetails: [
+        cabinetDetail({
+          musicId: 17,
+          achievement: 1000000,
+          dxScore: 100,
+        }),
+      ],
+    });
 
-      expect(result?.commitOutcome).toBe(
-        achievement === 99 ? 'no_change' : 'updated',
-      );
-      expect(harness.ratingUpdates.at(-1)).toEqual({
-        rating: getRating(13.5, achievement),
-        scoreVersion: 1,
-      });
-      const latest =
-        await harness.service.getLatestWithScores('634142510810999');
-      expect(latest.scores).toHaveLength(2);
-      expect(latest.scores.find((s) => s.musicId === '18')).toEqual(deleted);
-    },
-  );
+    expect(result?.commitOutcome).toBe('updated');
+    expect(harness.ratingUpdates.at(-1)).toEqual({
+      rating: getRating(13.5, 100),
+      scoreVersion: 1,
+    });
+    const latest = await harness.service.getLatestWithScores('634142510810999');
+    expect(latest.scores).toHaveLength(2);
+    expect(latest.scores.find((s) => s.musicId === '18')).toEqual(deleted);
+  });
+
+  it('backfills user profile rating on no_change only when profileRatingScoreVersion is null or lagging', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'initial',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+      ],
+    });
+    expect(harness.ratingUpdates).toHaveLength(1);
+
+    // Up-to-date profileRatingScoreVersion -> 0 users rating writes on no_change
+    const upToDate = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'no-change-up-to-date',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+      ],
+    });
+    expect(upToDate?.commitOutcome).toBe('no_change');
+    expect(harness.ratingUpdates).toHaveLength(1);
+
+    // Missing profileRatingScoreVersion -> backfills rating even on no_change
+    harness.setUserRatingVersion(null);
+    const backfilled = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'no-change-missing-rating',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+      ],
+    });
+    expect(backfilled?.commitOutcome).toBe('no_change');
+    expect(harness.ratingUpdates).toHaveLength(2);
+    expect(harness.ratingUpdates.at(-1)).toEqual({
+      rating: getRating(13.5, 99),
+      scoreVersion: 0,
+    });
+  });
 });
 
 describe('SyncService initial score commit & changed-only UPSERT', () => {
@@ -1088,28 +1275,45 @@ describe('SyncService transactional concurrency handling', () => {
 
 // eslint-disable-next-line max-lines-per-function
 describe('SyncService score change details', () => {
-  it('refreshes repeated observations with a version bump and no score_changes insert', async () => {
-    const harness = createHarness();
-    const payload = {
-      friendCode: '634142510810999',
-      sourceId: 'same-source',
-      musicDetails: [
-        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 800 }),
-      ],
-    };
-    await harness.service.createFromUserMusic(payload);
-    const version = harness.currentState()!.scoreVersion;
-    const observedAt = harness.currentScores()[0].observedAt!;
-    const diffWrites = harness.scoreChangeBatches.length;
+  it('skips user_scores upserts, score_changes, and users rating writes on repeated unchanged observations while advancing sync_states.lastMergedAt', async () => {
+    jest.useFakeTimers();
+    const firstTime = new Date('2026-07-20T06:00:00.000Z');
+    jest.setSystemTime(firstTime);
+    try {
+      const harness = createHarness({ state: null, withRedis: true });
+      const payload = {
+        friendCode: '634142510810999',
+        sourceId: 'same-source',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 800 }),
+        ],
+      };
+      await harness.service.createFromUserMusic(payload);
+      const version = harness.currentState()!.scoreVersion;
+      const observedAt = harness.currentScores()[0].observedAt!;
+      const upsertWrites = harness.userScoreUpsertBatches.length;
+      const diffWrites = harness.scoreChangeBatches.length;
+      const ratingWriteCount = harness.ratingUpdates.length;
+      const redisWriteCount = harness.redis!.setJson.mock.calls.length;
 
-    const repeated = await harness.service.createFromUserMusic(payload);
+      const secondTime = new Date('2026-07-20T07:00:00.000Z');
+      jest.setSystemTime(secondTime);
+      const repeated = await harness.service.createFromUserMusic({
+        ...payload,
+        sourceId: 'same-source-repeat',
+      });
 
-    expect(repeated?.commitOutcome).toBe('no_change');
-    expect(harness.currentState()!.scoreVersion).toBe(version + 1);
-    expect(
-      harness.currentScores()[0].observedAt!.getTime(),
-    ).toBeGreaterThanOrEqual(observedAt.getTime());
-    expect(harness.scoreChangeBatches).toHaveLength(diffWrites);
+      expect(repeated?.commitOutcome).toBe('no_change');
+      expect(harness.currentState()!.scoreVersion).toBe(version);
+      expect(harness.currentState()!.lastMergedAt).toEqual(secondTime);
+      expect(harness.currentScores()[0].observedAt).toEqual(observedAt);
+      expect(harness.userScoreUpsertBatches).toHaveLength(upsertWrites);
+      expect(harness.scoreChangeBatches).toHaveLength(diffWrites);
+      expect(harness.ratingUpdates).toHaveLength(ratingWriteCount);
+      expect(harness.redis!.setJson).toHaveBeenCalledTimes(redisWriteCount);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('records before/after values and numeric/rank deltas for one chart', async () => {
@@ -1203,55 +1407,69 @@ describe('SyncService score change details', () => {
     );
   });
 
-  it('backfills and refreshes observedAt on every observation without score diffs', async () => {
-    jest.useFakeTimers();
-    const firstObservation = new Date('2026-07-20T06:00:00.000Z');
-    jest.setSystemTime(firstObservation);
-    try {
-      const harness = createHarness({
-        scores: [
-          {
-            musicId: '17',
-            cid: '17_3',
-            chartIndex: 3,
-            type: 'standard',
-            dxScore: '800',
-            score: '99.0000%',
-            fc: null,
-            fs: null,
-            rating: getRating(13.5, 99),
-            isNew: false,
-          },
-        ],
-      });
-      const payload = {
-        friendCode: '634142510810999',
-        sourceId: 'legacy-observation-backfill',
-        musicDetails: [
-          cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 800 }),
-        ],
+  it('performs 0 user_scores upserts and 0 users rating writes on a 1,000-chart full re-sync with 0 score changes', async () => {
+    const now = new Date('2026-07-01T00:00:00Z');
+    const musicRows: MusicRow[] = Array.from({ length: 1000 }, (_, index) => {
+      const id = 2000 + index;
+      return {
+        id: String(id),
+        title: `full-resync-${id}`,
+        type: 'standard',
+        artist: null,
+        category: '舞萌',
+        bpm: null,
+        version: null,
+        isNew: false,
+        charts: [{}, {}, {}, { cid: `${id}_3`, detailLevel: 12 }],
+        sync: null,
+        createdAt: now,
+        updatedAt: now,
       };
+    });
+    const details = musicRows.map((row) =>
+      cabinetDetail({
+        musicId: Number(row.id),
+        achievement: 990000,
+        dxScore: 1000,
+      }),
+    );
 
-      const first = await harness.service.createFromUserMusic(payload);
-      expect(first?.commitOutcome).toBe('no_change');
-      expect(first?.changedChartCount).toBe(0);
-      expect(harness.currentState()?.scoreVersion).toBe(1);
-      expect(harness.currentScores()[0].observedAt).toEqual(firstObservation);
-      expect(harness.scoreChangeBatches).toHaveLength(0);
+    const harness = createHarness({
+      state: null,
+      musicRows,
+      withRedis: true,
+    });
+    const initial = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'full-1000-initial',
+      musicDetails: details,
+    });
+    expect(initial?.commitOutcome).toBe('created');
+    expect(harness.userScoreUpsertBatches.map((b) => b.length)).toEqual([
+      500, 500,
+    ]);
+    expect(harness.ratingUpdates).toHaveLength(1);
+    const redisWritesAfterInitial = harness.redis!.setJson.mock.calls.length;
 
-      jest.setSystemTime(new Date('2026-07-20T07:00:00.000Z'));
-      const repeated = await harness.service.createFromUserMusic({
-        ...payload,
-        sourceId: 'legacy-observation-backfill-repeat',
-      });
-      expect(repeated?.commitOutcome).toBe('no_change');
-      expect(harness.currentState()?.scoreVersion).toBe(2);
-      expect(harness.currentScores()[0].observedAt).toEqual(
-        new Date('2026-07-20T07:00:00.000Z'),
-      );
-    } finally {
-      jest.useRealTimers();
-    }
+    // Reset write counters and re-submit all 1,000 charts unchanged
+    harness.userScoreUpsertBatches.length = 0;
+    harness.scoreChangeBatches.length = 0;
+    harness.ratingUpdates.length = 0;
+
+    const resync = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'full-1000-noop-resync',
+      musicDetails: details,
+    });
+
+    expect(resync?.commitOutcome).toBe('no_change');
+    expect(resync?.changedChartCount).toBe(0);
+    expect(harness.userScoreUpsertBatches).toHaveLength(0);
+    expect(harness.scoreChangeBatches).toHaveLength(0);
+    expect(harness.ratingUpdates).toHaveLength(0);
+    expect(harness.redis!.setJson).toHaveBeenCalledTimes(
+      redisWritesAfterInitial,
+    );
   });
 
   it('chunks large initial score diffs and user_scores upserts into batches of 500', async () => {

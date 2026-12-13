@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import type {
   ManualScoreUpdateItem,
   ManualScoreUpdateResponse,
@@ -96,6 +97,7 @@ type ScoreCommitResult<T> = {
   changedChartCount: number;
   beforeScoreVersion: number | null;
   afterScoreVersion: number | null;
+  refreshCache: boolean;
   meta: T;
 };
 type SyncForExport = {
@@ -152,6 +154,12 @@ type CachedLatestSync = {
   etag: string | null;
   scores: SerializedSyncScore[];
 };
+type GzippedLatestSyncEnvelope = {
+  v: 1;
+  enc: 'gzip+b64';
+  data: string;
+};
+type StoredLatestSyncCache = CachedLatestSync | GzippedLatestSyncEnvelope;
 
 // Rank tables are used to validate observed flags and report signed changes.
 const FC_RANK = ['fc', 'fcp', 'ap', 'app'] as const;
@@ -159,6 +167,32 @@ const FS_RANK = ['fs', 'fsp', 'fdx', 'fdxp'] as const;
 const UPSERT_BATCH_SIZE = 500;
 const SCORE_CHANGE_BATCH_SIZE = 500;
 const SYNC_LATEST_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const SYNC_LATEST_CACHE_MAX_INFLATED_BYTES = 16 * 1024 * 1024;
+
+function isGzippedLatestSyncEnvelope(
+  value: unknown,
+): value is GzippedLatestSyncEnvelope {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'enc' in value &&
+    (value as { enc?: unknown }).enc === 'gzip+b64' &&
+    'data' in value &&
+    typeof (value as { data?: unknown }).data === 'string'
+  );
+}
+
+function isCachedLatestSync(value: unknown): value is CachedLatestSync {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.scoreVersion === 'number' &&
+    Array.isArray(candidate.scores)
+  );
+}
 
 const EMPTY_USER_NET_PROFILE: UserNetProfile = {
   avatarUrl: null,
@@ -283,17 +317,13 @@ function syncScoreToUserScoreInsert(
   };
 }
 
-function hasScoreRowChanged(
+function hasScoreDataChanged(
   previous: ScoreSnapshot | undefined,
-  next: ScoreSnapshot,
+  next: Omit<ScoreSnapshot, 'observedAt'>,
 ): boolean {
   if (!previous) {
     return true;
   }
-  const prevObserved = previous.observedAt
-    ? previous.observedAt.getTime()
-    : null;
-  const nextObserved = next.observedAt ? next.observedAt.getTime() : null;
   return (
     previous.score !== next.score ||
     previous.dxScore !== next.dxScore ||
@@ -302,15 +332,13 @@ function hasScoreRowChanged(
     previous.rating !== next.rating ||
     previous.cid !== next.cid ||
     previous.type !== next.type ||
-    previous.isNew !== next.isNew ||
-    prevObserved !== nextObserved
+    previous.isNew !== next.isNew
   );
 }
 
 function computeSyncEtag(input: {
   id: string;
   scoreVersion: number;
-  lastMergedAt: Date | null;
   scoreUpdatedAt: Date | null;
   scoreCount: number;
 }): string {
@@ -319,7 +347,6 @@ function computeSyncEtag(input: {
       JSON.stringify([
         input.id,
         input.scoreVersion,
-        input.lastMergedAt?.toISOString() ?? '',
         input.scoreUpdatedAt?.toISOString() ?? '',
         input.scoreCount,
       ]),
@@ -332,7 +359,9 @@ function computeSyncEtag(input: {
 /**
  * Last successful submission wins for each explicitly observed field.
  * Partial sources preserve omitted fields during transactional merge.
- * A chart timestamp represents the latest accepted observation of that chart.
+ * A chart timestamp represents the latest accepted change of that chart;
+ * unchanged charts keep their existing observedAt to avoid PG write
+ * amplification and preserve LXNS play_time accuracy.
  */
 function mergeScoreObservation(
   old: ScoreSnapshot | undefined,
@@ -340,7 +369,7 @@ function mergeScoreObservation(
 ): ScoreSnapshot {
   const score = fresh.score === undefined ? (old?.score ?? null) : fresh.score;
   const achievement = normalizeAchievement(score);
-  return {
+  const base: Omit<ScoreSnapshot, 'observedAt'> = {
     musicId: fresh.musicId,
     cid: fresh.cid,
     chartIndex: fresh.chartIndex,
@@ -355,6 +384,12 @@ function mergeScoreObservation(
       fresh.detailLevel !== null && achievement !== null
         ? getRating(fresh.detailLevel, achievement)
         : null,
+  };
+  if (old && !hasScoreDataChanged(old, base)) {
+    return old;
+  }
+  return {
+    ...base,
     observedAt: fresh.observedAt,
   };
 }
@@ -512,7 +547,7 @@ export class SyncService {
           (tx) => this.commitScoreDeltaInTx(tx, { ...input, ownerUserId }),
           { maxAttempts: 3 },
         );
-        if (result.sync) {
+        if (result.sync && result.refreshCache) {
           await this.refreshLatestCacheBestEffort(
             input.friendCode,
             result.sync,
@@ -576,95 +611,38 @@ export class SyncService {
     );
 
     if (!lockedState) {
-      if (!merged.length) {
-        return {
-          sync: null,
-          outcome: 'no_change',
-          changedChartCount: 0,
-          beforeScoreVersion: null,
-          afterScoreVersion: null,
-          meta: built.meta,
-        };
-      }
-
-      const syncId = randomUUID();
-      const scoreVersion = 0;
-      const etag = computeSyncEtag({
-        id: syncId,
-        scoreVersion,
-        lastMergedAt: observedAt,
-        scoreUpdatedAt: observedAt,
-        scoreCount: merged.length,
-      });
-
-      const [createdState] = await tx
-        .insert(syncStates)
-        .values({
-          friendCode: input.friendCode,
-          id: syncId,
-          ownerUserId: input.ownerUserId,
-          jobId: input.sourceId,
-          scoreVersion,
-          etag,
-          lastSourceType: input.sourceType,
-          lastSourceId: input.sourceId,
-          lastMergedAt: observedAt,
-          scoreUpdatedAt: observedAt,
-          createdAt: observedAt,
-          updatedAt: observedAt,
-        })
-        .returning();
-
-      await this.upsertUserScoresInTx(
-        tx,
-        input.friendCode,
-        upserts,
-        observedAt,
-      );
-      const changes = this.diffScores([], merged);
-      await this.insertScoreChangesInTx(tx, {
+      return this.createInitialSyncInTx(tx, {
         friendCode: input.friendCode,
-        syncId: createdState.id,
         ownerUserId: input.ownerUserId,
         sourceType: input.sourceType,
         sourceId: input.sourceId,
-        beforeScoreVersion: null,
-        afterScoreVersion: scoreVersion,
         observedAt,
-        changes,
-      });
-      await this.refreshProfileRatingInTx(
-        tx,
-        input.friendCode,
         merged,
-        scoreVersion,
-      );
-
-      return {
-        sync: { ...createdState, scores: merged },
-        outcome: 'created',
-        changedChartCount: changes.length,
-        beforeScoreVersion: null,
-        afterScoreVersion: scoreVersion,
+        upserts,
         meta: built.meta,
-      };
+      });
     }
 
     const changes = this.diffScores(previousScores, merged);
     const changedChartCount = changes.length;
+    const hasScoreChanges = changedChartCount > 0 || upserts.length > 0;
     const beforeScoreVersion = lockedState.scoreVersion ?? 0;
-    const afterScoreVersion = beforeScoreVersion + 1;
+    const afterScoreVersion = hasScoreChanges
+      ? beforeScoreVersion + 1
+      : beforeScoreVersion;
     const nextScoreUpdatedAt =
       changedChartCount > 0 ? observedAt : lockedState.scoreUpdatedAt;
     const nextOwnerUserId =
       input.ownerUserId ?? lockedState.ownerUserId ?? null;
-    const etag = computeSyncEtag({
-      id: lockedState.id,
-      scoreVersion: afterScoreVersion,
-      lastMergedAt: observedAt,
-      scoreUpdatedAt: nextScoreUpdatedAt,
-      scoreCount: merged.length,
-    });
+    const etag =
+      hasScoreChanges || !lockedState.etag
+        ? computeSyncEtag({
+            id: lockedState.id,
+            scoreVersion: afterScoreVersion,
+            scoreUpdatedAt: nextScoreUpdatedAt,
+            scoreCount: merged.length,
+          })
+        : lockedState.etag;
 
     const [updatedState] = await tx
       .update(syncStates)
@@ -682,7 +660,14 @@ export class SyncService {
       .where(eq(syncStates.friendCode, input.friendCode))
       .returning();
 
-    await this.upsertUserScoresInTx(tx, input.friendCode, upserts, observedAt);
+    if (upserts.length > 0) {
+      await this.upsertUserScoresInTx(
+        tx,
+        input.friendCode,
+        upserts,
+        observedAt,
+      );
+    }
 
     if (changedChartCount > 0) {
       await this.insertScoreChangesInTx(tx, {
@@ -698,12 +683,21 @@ export class SyncService {
       });
     }
 
-    await this.refreshProfileRatingInTx(
-      tx,
-      input.friendCode,
-      merged,
-      afterScoreVersion,
-    );
+    const shouldRefreshRating =
+      hasScoreChanges ||
+      (await this.needsProfileRatingRefreshInTx(
+        tx,
+        input.friendCode,
+        afterScoreVersion,
+      ));
+    if (shouldRefreshRating) {
+      await this.refreshProfileRatingInTx(
+        tx,
+        input.friendCode,
+        merged,
+        afterScoreVersion,
+      );
+    }
 
     return {
       sync: { ...updatedState, scores: merged },
@@ -711,7 +705,96 @@ export class SyncService {
       changedChartCount,
       beforeScoreVersion,
       afterScoreVersion,
+      refreshCache: hasScoreChanges || etag !== lockedState.etag,
       meta: built.meta,
+    };
+  }
+
+  private async createInitialSyncInTx<T>(
+    tx: PgTransaction,
+    input: {
+      friendCode: string;
+      ownerUserId: string | null;
+      sourceType: ScoreChangeSourceType;
+      sourceId: string;
+      observedAt: Date;
+      merged: SyncScore[];
+      upserts: SyncScore[];
+      meta: T;
+    },
+  ): Promise<ScoreCommitResult<T>> {
+    if (!input.merged.length) {
+      return {
+        sync: null,
+        outcome: 'no_change',
+        changedChartCount: 0,
+        beforeScoreVersion: null,
+        afterScoreVersion: null,
+        refreshCache: false,
+        meta: input.meta,
+      };
+    }
+
+    const syncId = randomUUID();
+    const scoreVersion = 0;
+    const etag = computeSyncEtag({
+      id: syncId,
+      scoreVersion,
+      scoreUpdatedAt: input.observedAt,
+      scoreCount: input.merged.length,
+    });
+
+    const [createdState] = await tx
+      .insert(syncStates)
+      .values({
+        friendCode: input.friendCode,
+        id: syncId,
+        ownerUserId: input.ownerUserId,
+        jobId: input.sourceId,
+        scoreVersion,
+        etag,
+        lastSourceType: input.sourceType,
+        lastSourceId: input.sourceId,
+        lastMergedAt: input.observedAt,
+        scoreUpdatedAt: input.observedAt,
+        createdAt: input.observedAt,
+        updatedAt: input.observedAt,
+      })
+      .returning();
+
+    await this.upsertUserScoresInTx(
+      tx,
+      input.friendCode,
+      input.upserts,
+      input.observedAt,
+    );
+    const changes = this.diffScores([], input.merged);
+    await this.insertScoreChangesInTx(tx, {
+      friendCode: input.friendCode,
+      syncId: createdState.id,
+      ownerUserId: input.ownerUserId,
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      beforeScoreVersion: null,
+      afterScoreVersion: scoreVersion,
+      observedAt: input.observedAt,
+      changes,
+    });
+    await this.refreshProfileRatingInTx(
+      tx,
+      input.friendCode,
+      input.merged,
+      scoreVersion,
+    );
+
+    return {
+      sync: { ...createdState, scores: input.merged },
+      outcome: 'created',
+      changedChartCount: changes.length,
+      beforeScoreVersion: null,
+      afterScoreVersion: scoreVersion,
+      refreshCache: true,
+      meta: input.meta,
     };
   }
 
@@ -808,6 +891,27 @@ export class SyncService {
         }));
       await tx.insert(scoreChanges).values(batch).onConflictDoNothing();
     }
+  }
+
+  private async needsProfileRatingRefreshInTx(
+    tx: PgTransaction,
+    friendCode: string,
+    scoreVersion: number,
+  ): Promise<boolean> {
+    const [row] = await tx
+      .select({
+        profileRatingScoreVersion: users.profileRatingScoreVersion,
+      })
+      .from(users)
+      .where(eq(users.friendCode, friendCode))
+      .limit(1);
+    if (!row) {
+      return false;
+    }
+    return (
+      row.profileRatingScoreVersion === null ||
+      row.profileRatingScoreVersion < scoreVersion
+    );
   }
 
   private async refreshProfileRatingInTx(
@@ -1010,16 +1114,41 @@ export class SyncService {
     if (!this.redis) {
       return null;
     }
+    const key = this.latestCacheKey(friendCode);
     try {
-      return await this.redis.getJson<CachedLatestSync>(
-        this.latestCacheKey(friendCode),
-      );
+      const stored = await this.redis.getJson<StoredLatestSyncCache>(key);
+      if (!stored) {
+        return null;
+      }
+      const decoded = this.decodeLatestCacheEntry(stored);
+      if (!decoded) {
+        this.logger.warn(
+          `Corrupt sync cache payload for ${friendCode}; evicting key`,
+        );
+        await this.redis.del(key).catch(() => undefined);
+        return null;
+      }
+      return decoded;
     } catch (error) {
       this.logger.warn(
         `Sync cache read failed for ${friendCode}: ${error instanceof Error ? error.message : String(error)}`,
       );
+      await this.redis.del(key).catch(() => undefined);
       return null;
     }
+  }
+
+  private decodeLatestCacheEntry(
+    stored: StoredLatestSyncCache,
+  ): CachedLatestSync | null {
+    if (isGzippedLatestSyncEnvelope(stored)) {
+      const inflated = gunzipSync(Buffer.from(stored.data, 'base64'), {
+        maxOutputLength: SYNC_LATEST_CACHE_MAX_INFLATED_BYTES,
+      }).toString('utf8');
+      const parsed: unknown = JSON.parse(inflated);
+      return isCachedLatestSync(parsed) ? parsed : null;
+    }
+    return isCachedLatestSync(stored) ? stored : null;
   }
 
   private async refreshLatestCacheBestEffort(
@@ -1066,7 +1195,15 @@ export class SyncService {
       scores: payload.scores.map((score) => this.serializeScore(score)),
     };
     try {
-      await this.redis.setJson(key, serialized, {
+      const compressed = gzipSync(
+        Buffer.from(JSON.stringify(serialized), 'utf8'),
+      );
+      const envelope: GzippedLatestSyncEnvelope = {
+        v: 1,
+        enc: 'gzip+b64',
+        data: compressed.toString('base64'),
+      };
+      await this.redis.setJson(key, envelope, {
         ttlSeconds: SYNC_LATEST_CACHE_TTL_SECONDS,
       });
     } catch (error) {
@@ -1103,9 +1240,14 @@ export class SyncService {
 
     const upserts: ScoreSnapshot[] = [];
     for (const key of touchedKeys) {
+      const previous = previousByKey.get(key);
       const next = merged.get(key)!;
-      if (hasScoreRowChanged(previousByKey.get(key), next)) {
+      if (hasScoreDataChanged(previous, next)) {
         upserts.push(next);
+      } else if (previous) {
+        // Restore original row (including observedAt) if intra-batch edits
+        // reverted a chart back to its pre-commit state.
+        merged.set(key, previous);
       }
     }
     return { merged: [...merged.values()], upserts };

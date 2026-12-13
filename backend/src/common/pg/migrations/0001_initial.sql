@@ -481,7 +481,7 @@ CREATE UNIQUE INDEX "stats_card_shares_user_id_key" ON "stats_card_shares" USING
 CREATE UNIQUE INDEX "stats_card_shares_code_key" ON "stats_card_shares" USING btree ("code") WHERE code IS NOT NULL;
 CREATE UNIQUE INDEX "users_friend_code_key" ON "users" USING btree ("friend_code");
 CREATE UNIQUE INDEX "users_username_key" ON "users" USING btree ("username") WHERE username IS NOT NULL;
-CREATE INDEX "users_auto_update_cabinet_idx" ON "users" USING btree ("auto_update","cabinet_user_id");
+CREATE INDEX "users_auto_update_cabinet_idx" ON "users" USING btree ("auto_update","cabinet_user_id") WHERE auto_update = true;
 CREATE INDEX "users_cabinet_user_id_idx" ON "users" USING btree ("cabinet_user_id") WHERE cabinet_user_id IS NOT NULL;
 CREATE INDEX "users_created_at_idx" ON "users" USING btree ("created_at" DESC NULLS LAST);
 CREATE INDEX "score_changes_friend_timeline_idx" ON "score_changes" USING btree ("friend_code","observed_at" DESC NULLS LAST,"id" DESC NULLS LAST);
@@ -490,7 +490,6 @@ CREATE INDEX "score_changes_daily_changed_users_idx" ON "score_changes" USING bt
 CREATE UNIQUE INDEX "sync_states_id_key" ON "sync_states" USING btree ("id");
 CREATE INDEX "sync_states_owner_user_id_idx" ON "sync_states" USING btree ("owner_user_id") WHERE owner_user_id IS NOT NULL;
 CREATE INDEX "sync_states_job_id_idx" ON "sync_states" USING btree ("job_id") WHERE job_id IS NOT NULL;
-CREATE INDEX "sync_states_export_version_idx" ON "sync_states" USING btree ("friend_code","score_version","id");
 CREATE INDEX "sync_states_score_updated_at_idx" ON "sync_states" USING btree ("score_updated_at");
 CREATE INDEX "user_scores_chart_achievement_idx" ON "user_scores" USING btree ("music_id","chart_index","achievement" DESC NULLS LAST);
 CREATE INDEX "auto_update_probe_states_due_rival_idx" ON "auto_update_probe_states" USING btree ("next_rival_probe_at","tier") WHERE enabled;
@@ -504,7 +503,6 @@ CREATE INDEX "auto_update_tasks_active_type_status_due_idx" ON "auto_update_task
 CREATE INDEX "auto_update_tasks_enrichment_status_updated_idx" ON "auto_update_tasks" USING btree ("type","status","updated_at" DESC NULLS LAST) WHERE type IN ('fcfs_enrichment', 'settled_full_update', 'daily_full_update');
 CREATE INDEX "auto_update_tasks_friend_type_created_idx" ON "auto_update_tasks" USING btree ("friend_code","type","created_at" DESC NULLS LAST);
 CREATE INDEX "jobs_created_at_idx" ON "jobs" USING btree ("created_at");
-CREATE INDEX "jobs_bot_status_idx" ON "jobs" USING btree ("bot_user_friend_code","status");
 CREATE INDEX "jobs_latest_by_type_friend_idx" ON "jobs" USING btree ("job_type","friend_code","created_at" DESC NULLS LAST);
 CREATE INDEX "jobs_status_created_at_idx" ON "jobs" USING btree ("status","created_at" DESC NULLS LAST);
 CREATE INDEX "jobs_status_updated_at_idx" ON "jobs" USING btree ("status","updated_at" DESC NULLS LAST);
@@ -514,7 +512,6 @@ CREATE INDEX "jobs_settled_full_update_lookup_idx" ON "jobs" USING btree ("conte
 CREATE INDEX "jobs_active_status_type_created_idx" ON "jobs" USING btree ("status","job_type","created_at") WHERE status IN ('queued', 'processing');
 CREATE INDEX "jobs_active_bot_routing_status_idx" ON "jobs" USING btree ("bot_user_friend_code","status","routing_version") WHERE status IN ('queued', 'processing');
 CREATE INDEX "jobs_active_deadline_sweep_idx" ON "jobs" USING btree ("status","routing_version","deadline_at") WHERE status IN ('queued', 'processing');
-CREATE INDEX "jobs_active_run_at_idx" ON "jobs" USING btree ("run_at","created_at") WHERE status IN ('queued', 'processing');
 CREATE INDEX "prober_export_jobs_friend_recent_idx" ON "prober_export_jobs" USING btree ("friend_code","created_at" DESC NULLS LAST);
 CREATE INDEX "prober_export_jobs_created_at_idx" ON "prober_export_jobs" USING btree ("created_at");
 CREATE INDEX "prober_export_jobs_status_updated_at_idx" ON "prober_export_jobs" USING btree ("status","updated_at" DESC NULLS LAST);
@@ -528,9 +525,6 @@ CREATE UNIQUE INDEX "sdgb_jobs_idempotency_key_key" ON "sdgb_jobs" USING btree (
 CREATE INDEX "sdgb_jobs_created_at_idx" ON "sdgb_jobs" USING btree ("created_at");
 CREATE INDEX "sdgb_jobs_updated_at_idx" ON "sdgb_jobs" USING btree ("updated_at" DESC NULLS LAST);
 CREATE INDEX "sdgb_jobs_owner_type_status_idx" ON "sdgb_jobs" USING btree ("owner_user_id","job_type","status","created_at" DESC NULLS LAST);
-CREATE INDEX "sdgb_jobs_active_status_type_idx" ON "sdgb_jobs" USING btree ("status","job_type","created_at") WHERE status IN ('queued', 'processing');
-CREATE INDEX "sdgb_jobs_active_lane_retry_idx" ON "sdgb_jobs" USING btree ("status","lane","retry_at","created_at") WHERE status IN ('queued', 'processing');
-CREATE INDEX "sdgb_jobs_active_claimed_at_idx" ON "sdgb_jobs" USING btree ("status","claimed_at") WHERE status IN ('queued', 'processing');
 
 -- Catch-all partition so out-of-range observed_at values never fail inserts.
 -- ensureScoreChangePartitions() keeps it empty by pre-creating months ahead.
