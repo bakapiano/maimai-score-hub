@@ -1,221 +1,3974 @@
 {
   "uid": "msh-product-growth",
-  "title": "01 - 产品与核心转化 (Product & Growth)",
-  "tags": ["msh", "product", "growth", "dau"],
+  "title": "01 - 首页总览 (Home & Product)",
+  "description": "首页总览：第 1 行 DXNet/SDGB Worker 状态表；第 2 行 DAU 与总用户增长曲线；第 3 行按渠道区分的登录与手动更新量+成功率走势；下方可折叠展开明细与报错聚合。",
+  "tags": [
+    "maimai-score-hub",
+    "product",
+    "home"
+  ],
   "timezone": "Asia/Shanghai",
-  "schemaVersion": 40,
-  "version": 1,
+  "schemaVersion": 39,
+  "version": 9,
   "refresh": "1m",
   "editable": true,
-  "time": { "from": "now-7d", "to": "now" },
   "graphTooltip": 1,
+  "time": {
+    "from": "now-30d/d",
+    "to": "now/d"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "30s",
+      "1m",
+      "5m",
+      "15m",
+      "1h"
+    ],
+    "time_options": [
+      "7d",
+      "14d",
+      "30d",
+      "90d",
+      "180d",
+      "1y"
+    ]
+  },
+  "links": [
+    {
+      "title": "看板切换",
+      "type": "dashboards",
+      "tags": [
+        "maimai-score-hub"
+      ],
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": false,
+      "targetBlank": false
+    }
+  ],
   "panels": [
     {
-      "id": 1,
+      "id": 100,
       "type": "row",
-      "title": "核心活跃指标 (DAU / WAU / MAU & 用户规模)",
-      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
-      "collapsed": false
+      "title": "首屏总览 · Worker 状态 / 增长曲线 / 登录与更新总览",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
     },
     {
-      "id": 2,
-      "type": "stat",
-      "title": "全站 DAU (Site)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
-      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"site\"})", "legendFormat": "Site DAU" }]
-    },
-    {
-      "id": 3,
-      "type": "stat",
-      "title": "同步 DAU (Sync)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
-      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"sync\"})", "legendFormat": "Sync DAU" }]
-    },
-    {
-      "id": 4,
-      "type": "stat",
-      "title": "登录 DAU (Login)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "purple", "value": null }] } } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
-      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"login\"})", "legendFormat": "Login DAU" }]
-    },
-    {
-      "id": 5,
-      "type": "stat",
-      "title": "自动更新 DAU",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }] } } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" },
-      "targets": [{ "refId": "A", "expr": "max(msh_dau_users{type=\"auto_update\"})", "legendFormat": "AutoUpdate DAU" }]
-    },
-    {
-      "id": 6,
-      "type": "stat",
-      "title": "WAU / MAU (Site)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "none", "textMode": "value_and_name" },
+      "id": 22,
+      "type": "table",
+      "title": "DXNet Bot 实例（在线 / Cookie 状态）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "在线",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "bot": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "worker": 5
+            },
+            "renameByName": {
+              "bot": "Bot 好友码",
+              "Value #A": "在线",
+              "Value #B": "Cookie",
+              "Value #C": "好友数",
+              "Value #D": "最近上报",
+              "worker": "Worker"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bot 好友码"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "在线"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 74
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "离线",
+                        "color": "semi-dark-red",
+                        "index": 1
+                      },
+                      "1": {
+                        "text": "在线",
+                        "color": "semi-dark-green",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cookie"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 78
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "过期",
+                        "color": "semi-dark-red",
+                        "index": 1
+                      },
+                      "1": {
+                        "text": "可用",
+                        "color": "semi-dark-green",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "好友数"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 64
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "最近上报"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          }
+        ]
+      },
       "targets": [
-        { "refId": "A", "expr": "max(msh_wau_users{type=\"site\"})", "legendFormat": "WAU" },
-        { "refId": "B", "expr": "max(msh_mau_users{type=\"site\"})", "legendFormat": "MAU" }
+        {
+          "refId": "A",
+          "expr": "max by (bot, worker) (msh_dxnet_bot_online)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (bot, worker) (msh_dxnet_bot_cookie_valid)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (bot, worker) (msh_dxnet_bot_friends)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "D",
+          "expr": "max by (bot, worker) (msh_dxnet_bot_last_report_timestamp_seconds) * 1000",
+          "instant": true,
+          "format": "table"
+        }
       ]
     },
     {
-      "id": 7,
-      "type": "stat",
-      "title": "用户粘性 (DAU / MAU)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
-      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "yellow", "value": 15 }, { "color": "green", "value": 25 }] } } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area" },
-      "targets": [{ "refId": "A", "expr": "100 * max(msh_dau_users{type=\"site\"}) / clamp_min(max(msh_mau_users{type=\"site\"}), 1)", "legendFormat": "Stickiness" }]
+      "id": 23,
+      "type": "table",
+      "title": "SDGB Go Worker 实例（在线 / 熔断）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "worker": 0,
+              "worker_class": 1,
+              "Value #A": 2,
+              "Value #B": 3
+            },
+            "renameByName": {
+              "worker": "节点",
+              "worker_class": "类型",
+              "Value #A": "在线",
+              "Value #B": "熔断"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "在线"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 74
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "离线",
+                        "color": "semi-dark-red",
+                        "index": 1
+                      },
+                      "1": {
+                        "text": "在线",
+                        "color": "semi-dark-green",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "熔断"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 74
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "正常",
+                        "color": "semi-dark-green",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "熔断中",
+                        "color": "semi-dark-red",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (worker, worker_class) (msh_sdgb_worker_up)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (worker, worker_class) (msh_sdgb_worker_circuit_open)",
+          "instant": true,
+          "format": "table"
+        }
+      ]
     },
     {
-      "id": 8,
+      "id": 5,
       "type": "timeseries",
-      "title": "DAU / WAU / MAU 趋势",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 5, "w": 16, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12 } } },
-      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max", "mean"] } },
+      "title": "DAU 每日增长曲线（全站 / 成绩 / 更新）",
+      "description": "固定按天聚合（每天取当日峰值），展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "gradientMode": "opacity",
+            "showPoints": "always",
+            "pointSize": 4,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "全站 (Site)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2.5
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成绩 (Score)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "更新 (Sync)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
       "targets": [
-        { "refId": "A", "expr": "max by (type) (msh_dau_users)", "legendFormat": "DAU {{type}}" },
-        { "refId": "B", "expr": "max(msh_wau_users{type=\"site\"})", "legendFormat": "WAU site" },
-        { "refId": "C", "expr": "max(msh_mau_users{type=\"site\"})", "legendFormat": "MAU site" }
+        {
+          "refId": "A",
+          "expr": "max(max_over_time(msh_dau_users{type=\"site\"}[1d]))",
+          "legendFormat": "全站 (Site)",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "max(max_over_time(msh_dau_users{type=\"score\"}[1d]))",
+          "legendFormat": "成绩 (Score)",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "max(max_over_time(msh_dau_users{type=\"sync\"}[1d]))",
+          "legendFormat": "更新 (Sync)",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "总用户增长曲线（累计 + 每日新增）",
+      "description": "左轴为每日总注册用户累计曲线，右轴为每日净增用户柱状图（固定按天聚合）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2.5,
+            "fillOpacity": 10,
+            "gradientMode": "opacity",
+            "showPoints": "auto",
+            "pointSize": 4,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "总注册用户"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "总用户数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "每日新增"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 32
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.6
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "每日新增"
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(max_over_time(msh_users_total[1d]))",
+          "legendFormat": "总注册用户",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "clamp_min(max(max_over_time(msh_users_total[1d])) - max(max_over_time(msh_users_total[1d] offset 1d)), 0)",
+          "legendFormat": "每日新增",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "登录量 & 成功率走势（按渠道）",
+      "description": "左轴堆叠柱 = 各渠道每日登录次数；右轴折线 = 各渠道每日成功率 %（同色对应）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "微信二维码 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "login_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "登录次数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "好友验证 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "login_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "密码 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "login_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Passkey 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "login_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "微信二维码 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2.5
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "成功率 %"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "好友验证 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "密码 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Passkey %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])))",
+          "legendFormat": "微信二维码 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])))",
+          "legendFormat": "好友验证 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\"}[1d])))",
+          "legendFormat": "密码 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "D",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])))",
+          "legendFormat": "Passkey 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "E",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])), 1)",
+          "legendFormat": "微信二维码 %",
+          "interval": "1d"
+        },
+        {
+          "refId": "F",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])), 1)",
+          "legendFormat": "好友验证 %",
+          "interval": "1d"
+        },
+        {
+          "refId": "G",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[1d])), 1)",
+          "legendFormat": "密码 %",
+          "interval": "1d"
+        },
+        {
+          "refId": "H",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])), 1)",
+          "legendFormat": "Passkey %",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "手动更新任务量 & 成功率走势（按渠道 · 排除自动更新）",
+      "description": "左轴堆叠柱 = 各渠道每日手动更新次数（二维码 / 图片识图 / 手动 DXNet）；右轴折线 = 各渠道每日成功率 %（同色对应）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "二维码 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "job_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "任务次数"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "图片识图 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "job_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "手动 DXNet 量"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 30
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "job_vol"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "二维码 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2.5
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "成功率 %"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "图片识图 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "手动 DXNet %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 45
+              },
+              {
+                "id": "max",
+                "value": 102
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])))",
+          "legendFormat": "二维码 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\"}[1d])))",
+          "legendFormat": "图片识图 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])))",
+          "legendFormat": "手动 DXNet 量",
+          "interval": "1d"
+        },
+        {
+          "refId": "D",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])), 1)",
+          "legendFormat": "二维码 %",
+          "interval": "1d"
+        },
+        {
+          "refId": "E",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[1d])), 1)",
+          "legendFormat": "图片识图 %",
+          "interval": "1d"
+        },
+        {
+          "refId": "F",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])), 1)",
+          "legendFormat": "手动 DXNet %",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "中长期活跃曲线 · WAU / MAU（点击展开）",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": [
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "WAU 按天增长曲线（7 日滚动活跃）",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vm"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 0,
+            "y": 27
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "mean",
+                "max"
+              ]
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "gradientMode": "opacity",
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "全站 (Site)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2.5
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "成绩 (Score)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "更新 (Sync)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "orange"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max(max_over_time(msh_wau_users{type=\"site\"}[1d]))",
+              "legendFormat": "全站 (Site)",
+              "interval": "1d"
+            },
+            {
+              "refId": "B",
+              "expr": "max(max_over_time(msh_wau_users{type=\"score\"}[1d]))",
+              "legendFormat": "成绩 (Score)",
+              "interval": "1d"
+            },
+            {
+              "refId": "C",
+              "expr": "max(max_over_time(msh_wau_users{type=\"sync\"}[1d]))",
+              "legendFormat": "更新 (Sync)",
+              "interval": "1d"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "MAU 按天增长曲线（30 日滚动活跃）",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vm"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 12,
+            "x": 12,
+            "y": 27
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "mean",
+                "max"
+              ]
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "gradientMode": "opacity",
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "全站 (Site)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2.5
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "成绩 (Score)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "green"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "更新 (Sync)"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "orange"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max(max_over_time(msh_mau_users{type=\"site\"}[1d]))",
+              "legendFormat": "全站 (Site)",
+              "interval": "1d"
+            },
+            {
+              "refId": "B",
+              "expr": "max(max_over_time(msh_mau_users{type=\"score\"}[1d]))",
+              "legendFormat": "成绩 (Score)",
+              "interval": "1d"
+            },
+            {
+              "refId": "C",
+              "expr": "max(max_over_time(msh_mau_users{type=\"sync\"}[1d]))",
+              "legendFormat": "更新 (Sync)",
+              "interval": "1d"
+            }
+          ]
+        }
       ]
     },
     {
       "id": 9,
-      "type": "stat",
-      "title": "全站用户存量盘点",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 16, "y": 5, "w": 8, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } },
-      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "orientation": "horizontal", "textMode": "value_and_name", "graphMode": "area" },
-      "targets": [
-        { "refId": "A", "expr": "max(msh_users_total)", "legendFormat": "总注册用户" },
-        { "refId": "B", "expr": "max(msh_users_cabinet_bound_total)", "legendFormat": "已绑定机台 UID" },
-        { "refId": "C", "expr": "max(msh_users_auto_update_enabled_total)", "legendFormat": "已开启自动更新" },
-        { "refId": "D", "expr": "max(msh_users_prober_configured_total)", "legendFormat": "已配置水鱼/落雪查分器" }
-      ]
+      "type": "row",
+      "title": "登录明细 · 分渠道成功/失败 & 报错原因",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      }
     },
     {
       "id": 10,
-      "type": "row",
-      "title": "页面访问与功能使用分布 (PV / UV & PWA)",
-      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 1 },
-      "collapsed": false
+      "type": "timeseries",
+      "title": "微信二维码登录 (cabinet_qr)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
     },
     {
       "id": 11,
-      "type": "bargauge",
-      "title": "热门页面 PV Top 15 ($__range)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 14, "w": 8, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "continuous-BlPu" } } },
-      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "topk(15, sum by (route) (increase(msh_page_views_total[$__range])))", "legendFormat": "{{route}}", "instant": true }]
+      "type": "timeseries",
+      "title": "好友验证登录 (dxnet_qr)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "密码登录 (password)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 36
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Passkey 登录 (passkey)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 36
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
     },
     {
       "id": 12,
       "type": "bargauge",
-      "title": "热门页面今日 UV (Page DAU Top 15)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 8, "y": 14, "w": 8, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "continuous-GrYlRd" } } },
-      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "topk(15, max by (route) (msh_page_dau_users))", "legendFormat": "{{route}}", "instant": true }]
+      "title": "登录报错原因聚合 Top 8（当前时间窗）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 36
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "minVizWidth": 0,
+        "minVizHeight": 14,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "semi-dark-red"
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(8, round(sum by (method, error_code) (increase(msh_auth_login_total{outcome=\"failed\",error_code!=\"none\"}[$__range]))))",
+          "legendFormat": "{{method}} · {{error_code}}",
+          "instant": true
+        }
+      ]
     },
     {
       "id": 13,
-      "type": "piechart",
-      "title": "PWA vs Browser 访问占比 ($__range)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 16, "y": 14, "w": 8, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short" } },
-      "options": { "pieType": "donut", "legend": { "displayMode": "table", "placement": "right", "values": ["value", "percent"] }, "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "sum by (display_mode) (increase(msh_page_views_total[$__range]))", "legendFormat": "{{display_mode}}", "instant": true }]
+      "type": "row",
+      "title": "手动更新明细 · 分渠道成功/失败 & 耗时 & 报错原因",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      }
     },
     {
       "id": 14,
-      "type": "bargauge",
-      "title": "热门功能今日 UV (Feature DAU Top 15)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 22, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "palette-classic" } } },
-      "options": { "orientation": "horizontal", "displayMode": "lcd", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "topk(15, max by (feature) (msh_feature_dau_users))", "legendFormat": "{{feature}}", "instant": true }]
+      "type": "timeseries",
+      "title": "二维码更新 (cabinet_qr)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 45
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "图片识图更新 (ocr)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 45
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
+      ]
     },
     {
       "id": 15,
       "type": "timeseries",
-      "title": "核心功能事件触发次数趋势 (按小时)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 12, "y": 22, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
-      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
-      "targets": [{ "refId": "A", "expr": "topk(10, sum by (event) (increase(msh_product_events_total[1h])))", "legendFormat": "{{event}}" }]
-    },
-    {
-      "id": 16,
-      "type": "row",
-      "title": "核心转化漏斗 (登录 / 绑定 / 同步 / 查分器导出)",
-      "gridPos": { "x": 0, "y": 30, "w": 24, "h": 1 },
-      "collapsed": false
-    },
-    {
-      "id": 17,
-      "type": "timeseries",
-      "title": "登录成功率 (按方式 password / passkey / dxnet_qr / cabinet_qr)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 31, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2 } } },
-      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "min", "lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "100 * sum by (method) (increase(msh_auth_login_total{outcome=\"success\"}[1h])) / clamp_min(sum by (method) (increase(msh_auth_login_total[1h])), 1)", "legendFormat": "{{method}}" }]
-    },
-    {
-      "id": 18,
-      "type": "bargauge",
-      "title": "登录失败错误码 Top 10 ($__range)",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 12, "y": 31, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0, "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }, { "color": "red", "value": 20 }] } } },
-      "options": { "orientation": "horizontal", "displayMode": "gradient", "reduceOptions": { "calcs": ["lastNotNull"] } },
-      "targets": [{ "refId": "A", "expr": "topk(10, sum by (method, error_code) (increase(msh_auth_login_total{outcome=\"failed\"}[$__range])))", "legendFormat": "{{method}} / {{error_code}}", "instant": true }]
-    },
-    {
-      "id": 19,
-      "type": "timeseries",
-      "title": "机台绑定 (cabinet_bind) 与成绩同步 (dxnet / cabinet_qr / auto_update) 成功率",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 0, "y": 39, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "custom": { "lineWidth": 2 } } },
-      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "min", "lastNotNull"] } },
+      "title": "手动 DXNet 更新 (dxnet)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 45
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-green"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 65
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "semi-dark-red"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 85
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.62
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功率 %"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "super-light-blue"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 50
+              },
+              {
+                "id": "max",
+                "value": 100
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "line"
+              },
+              {
+                "id": "custom.lineInterpolation",
+                "value": "smooth"
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.showPoints",
+                "value": "always"
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 4
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
       "targets": [
-        { "refId": "A", "expr": "100 * sum(increase(msh_cabinet_bind_total{outcome=\"success\"}[1h])) / clamp_min(sum(increase(msh_cabinet_bind_total[1h])), 1)", "legendFormat": "cabinet_bind" },
-        { "refId": "B", "expr": "100 * sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr|auto_update\",status=\"completed\"}[1h])) / clamp_min(sum by (kind) (increase(msh_job_total{kind=~\"dxnet|cabinet_qr|auto_update\"}[1h])), 1)", "legendFormat": "sync {{kind}}" }
+        {
+          "refId": "A",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "legendFormat": "成功",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"failed\"}[1d])))",
+          "legendFormat": "失败",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])), 1)",
+          "legendFormat": "成功率 %",
+          "interval": "1d"
+        }
       ]
     },
     {
-      "id": 20,
+      "id": 16,
       "type": "timeseries",
-      "title": "查分器导出 (水鱼 / 落雪) 成功率与失败分布",
-      "datasource": { "type": "prometheus", "uid": "vm" },
-      "gridPos": { "x": 12, "y": 39, "w": 12, "h": 8 },
-      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" } } } },
-      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] } },
+      "title": "手动更新耗时 P50 / P95（二维码 / 图片 / 手动 DXNet）",
+      "description": "成功任务的端到端耗时（实线 P50，虚线 P95）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 53
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "pointSize": 3,
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "二维码 P50"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "二维码 P95"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1.5
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "图片识图 P50"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "图片识图 P95"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1.5
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DXNet P50"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DXNet P95"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    6,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1.5
+              }
+            ]
+          }
+        ]
+      },
       "targets": [
-        { "refId": "A", "expr": "sum by (provider, kind, status, error_class) (increase(msh_prober_export_total[1h]))", "legendFormat": "{{provider}} ({{kind}}) {{status}} {{error_class}}" }
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "legendFormat": "二维码 P50",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "legendFormat": "二维码 P95",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "legendFormat": "图片识图 P50",
+          "interval": "1d"
+        },
+        {
+          "refId": "D",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "legendFormat": "图片识图 P95",
+          "interval": "1d"
+        },
+        {
+          "refId": "E",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "legendFormat": "DXNet P50",
+          "interval": "1d"
+        },
+        {
+          "refId": "F",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "legendFormat": "DXNet P95",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "bargauge",
+      "title": "手动更新报错原因聚合 Top 8（当前时间窗）",
+      "description": "按「渠道 · 错误类型」聚合当前时间窗内二维码 / 图片识图 / 手动 DXNet 的失败次数。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 53
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "valueMode": "color",
+        "showUnfilled": true,
+        "minVizWidth": 0,
+        "minVizHeight": 14,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(8, round(sum by (kind, error_class) (increase(msh_job_total{kind=~\"cabinet_qr|ocr|dxnet\",status=\"failed\",error_class!=\"none\"}[$__range]))))",
+          "legendFormat": "{{kind}} · {{error_class}}",
+          "instant": true
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "自动更新 (Auto Update · 点击展开)",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 61
+      },
+      "panels": [
+        {
+          "id": 19,
+          "type": "timeseries",
+          "title": "自动更新（成功 / 失败量 + 成功率 %）",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vm"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 0,
+            "y": 62
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "none"
+            },
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "mean"
+              ]
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "成功"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "semi-dark-green"
+                    }
+                  },
+                  {
+                    "id": "custom.drawStyle",
+                    "value": "bars"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 65
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.barWidthFactor",
+                    "value": 0.62
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "mode": "normal",
+                      "group": "cnt"
+                    }
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "left"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "失败"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "semi-dark-red"
+                    }
+                  },
+                  {
+                    "id": "custom.drawStyle",
+                    "value": "bars"
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 85
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.barWidthFactor",
+                    "value": 0.62
+                  },
+                  {
+                    "id": "custom.stacking",
+                    "value": {
+                      "mode": "normal",
+                      "group": "cnt"
+                    }
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "left"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "成功率 %"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "super-light-blue"
+                    }
+                  },
+                  {
+                    "id": "unit",
+                    "value": "percent"
+                  },
+                  {
+                    "id": "decimals",
+                    "value": 1
+                  },
+                  {
+                    "id": "min",
+                    "value": 80
+                  },
+                  {
+                    "id": "max",
+                    "value": 100
+                  },
+                  {
+                    "id": "custom.drawStyle",
+                    "value": "line"
+                  },
+                  {
+                    "id": "custom.lineInterpolation",
+                    "value": "smooth"
+                  },
+                  {
+                    "id": "custom.lineWidth",
+                    "value": 2
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  },
+                  {
+                    "id": "custom.showPoints",
+                    "value": "always"
+                  },
+                  {
+                    "id": "custom.pointSize",
+                    "value": 4
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  }
+                ]
+              }
+            ]
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "round(sum(increase(msh_job_total{kind=\"auto_update\",status=\"completed\"}[1d])))",
+              "legendFormat": "成功",
+              "interval": "1d"
+            },
+            {
+              "refId": "B",
+              "expr": "round(sum(increase(msh_job_total{kind=\"auto_update\",status=\"failed\"}[1d])))",
+              "legendFormat": "失败",
+              "interval": "1d"
+            },
+            {
+              "refId": "C",
+              "expr": "100 * sum(increase(msh_job_total{kind=\"auto_update\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"auto_update\"}[1d])), 1)",
+              "legendFormat": "成功率 %",
+              "interval": "1d"
+            }
+          ]
+        },
+        {
+          "id": 20,
+          "type": "timeseries",
+          "title": "自动更新耗时 P50 / P95（按天）",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vm"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 8,
+            "y": 62
+          },
+          "options": {
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            },
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": [
+                "lastNotNull",
+                "mean"
+              ]
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 1,
+              "min": 0,
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "fillOpacity": 8,
+                "gradientMode": "opacity",
+                "showPoints": "always",
+                "pointSize": 4,
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "自动更新 P50"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "blue"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "自动更新 P95"
+                },
+                "properties": [
+                  {
+                    "id": "color",
+                    "value": {
+                      "mode": "fixed",
+                      "fixedColor": "purple"
+                    }
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "fill": "dash",
+                      "dash": [
+                        6,
+                        4
+                      ]
+                    }
+                  },
+                  {
+                    "id": "custom.fillOpacity",
+                    "value": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"auto_update\",status=\"completed\"}[1d])))",
+              "legendFormat": "自动更新 P50",
+              "interval": "1d"
+            },
+            {
+              "refId": "B",
+              "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"auto_update\",status=\"completed\"}[1d])))",
+              "legendFormat": "自动更新 P95",
+              "interval": "1d"
+            }
+          ]
+        },
+        {
+          "id": 21,
+          "type": "bargauge",
+          "title": "自动更新报错原因聚合 Top 8（当前时间窗）",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vm"
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 16,
+            "y": 62
+          },
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "gradient",
+            "valueMode": "color",
+            "showUnfilled": true,
+            "minVizWidth": 0,
+            "minVizHeight": 14,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "min": 0,
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "semi-dark-purple"
+              }
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "topk(8, round(sum by (error_class) (increase(msh_job_total{kind=\"auto_update\",status=\"failed\",error_class!=\"none\"}[$__range]))))",
+              "legendFormat": "{{error_class}}",
+              "instant": true
+            }
+          ]
+        }
       ]
     }
   ]

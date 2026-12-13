@@ -120,6 +120,9 @@ export class BotStatusService implements OnModuleDestroy {
         bot: bot.friendCode,
         worker,
         available: bot.available,
+        online: true,
+        cookieValid: bot.available,
+        lastReportTimestampSeconds: Math.floor(Date.now() / 1000),
         friends: bot.friendCount ?? prev?.friendCount ?? null,
       });
       if (prev?.available && !bot.available) {

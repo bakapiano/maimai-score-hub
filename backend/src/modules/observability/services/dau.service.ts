@@ -26,6 +26,7 @@ import {
 const DAU_TYPES: readonly DauMetricType[] = [
   'site',
   'sync',
+  'score',
   'login',
   'auto_update',
 ];
@@ -271,14 +272,17 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
         date,
         dauSite: activity.dau.site,
         dauSync: activity.dau.sync,
+        dauScore: activity.dau.score,
         dauLogin: activity.dau.login,
         dauAutoUpdate: activity.dau.auto_update,
         wauSite: activity.wau.site,
         wauSync: activity.wau.sync,
+        wauScore: activity.wau.score,
         wauLogin: activity.wau.login,
         wauAutoUpdate: activity.wau.auto_update,
         mauSite: activity.mau.site,
         mauSync: activity.mau.sync,
+        mauScore: activity.mau.score,
         mauLogin: activity.mau.login,
         mauAutoUpdate: activity.mau.auto_update,
         pageDau,
@@ -387,6 +391,10 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
         bot: bot.friendCode,
         worker: bot.workerId ?? 'unknown',
         available: stale ? false : Boolean(bot.available),
+        online: !stale,
+        cookieValid: Boolean(bot.available),
+        lastReportTimestampSeconds:
+          lastMs > 0 ? Math.floor(lastMs / 1000) : null,
         friends: bot.friendCount ?? null,
       });
     }

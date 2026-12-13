@@ -326,17 +326,14 @@ export class ObservabilityIngestService {
     const actorKey =
       friendCode || (event.sessionId ? `anon:${event.sessionId}` : null);
     if (event.eventName === 'page_view') {
+      const routeTemplate = event.routeTemplate ?? '/';
       if (this.dau) {
-        this.dau.recordPageView(
-          event.routeTemplate ?? '/',
-          actorKey,
-          event.displayMode,
-        );
+        this.dau.recordPageView(routeTemplate, actorKey, event.displayMode);
       } else {
-        this.metrics?.incPageView(
-          event.routeTemplate ?? '/',
-          event.displayMode,
-        );
+        this.metrics?.incPageView(routeTemplate, event.displayMode);
+      }
+      if (friendCode && isScorePageRoute(routeTemplate)) {
+        this.dau?.recordActiveUser('score', friendCode);
       }
     } else if (this.dau) {
       this.dau.recordFeatureEvent(
@@ -389,4 +386,14 @@ function sanitizeDimension(value: string, maxLength: number): string {
 
 function truncate(value: string, maxLength: number): string {
   return value.length > maxLength ? value.slice(0, maxLength) : value;
+}
+
+function isScorePageRoute(route: string): boolean {
+  const base = route.split('?')[0].split('#')[0].trim().toLowerCase();
+  return (
+    base === '/app/scores' ||
+    base === '/scores' ||
+    base.startsWith('/app/scores/') ||
+    base.startsWith('/scores/')
+  );
 }

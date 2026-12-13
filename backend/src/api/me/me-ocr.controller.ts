@@ -3,6 +3,7 @@ import {
   Controller,
   HttpCode,
   Logger,
+  Optional,
   Post,
   Req,
   UploadedFiles,
@@ -15,6 +16,7 @@ import type { Request } from 'express';
 import sharp from 'sharp';
 
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { MetricsService } from '../../modules/observability/services/metrics.service';
 import { OcrService } from '../../modules/ocr/services/ocr.service';
 
 const MAX_IMAGES = 20;
@@ -30,7 +32,10 @@ type AuthedRequest = Request & {
 export class MeOcrController {
   private readonly logger = new Logger(MeOcrController.name);
 
-  constructor(private readonly ocr: OcrService) {}
+  constructor(
+    private readonly ocr: OcrService,
+    @Optional() private readonly metrics?: MetricsService,
+  ) {}
 
   @Post('recognize')
   @HttpCode(200)
@@ -76,6 +81,13 @@ export class MeOcrController {
     const startedAt = Date.now();
     try {
       const result = await this.ocr.recognize(files);
+      const durationMs = Date.now() - startedAt;
+      this.metrics?.recordJobTerminal({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'completed',
+        durationSeconds: durationMs / 1000,
+      });
       this.logger.log({
         event: 'ocr_recognition_usage',
         requestCount: 1,
@@ -84,10 +96,19 @@ export class MeOcrController {
           .length,
         outcome: 'success',
         userId: req.user?.sub ?? 'unknown',
-        durationMs: Date.now() - startedAt,
+        durationMs,
       });
       return result;
     } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const errorClass = error instanceof Error ? error.name : 'UnknownError';
+      this.metrics?.recordJobTerminal({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'failed',
+        errorClass,
+        durationSeconds: durationMs / 1000,
+      });
       this.logger.log({
         event: 'ocr_recognition_usage',
         requestCount: 1,
@@ -95,8 +116,8 @@ export class MeOcrController {
         recognizedCount: 0,
         outcome: 'failed',
         userId: req.user?.sub ?? 'unknown',
-        durationMs: Date.now() - startedAt,
-        errorClass: error instanceof Error ? error.name : 'UnknownError',
+        durationMs,
+        errorClass,
       });
       throw error;
     }

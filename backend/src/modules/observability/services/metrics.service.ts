@@ -7,7 +7,7 @@ import {
   collectDefaultMetrics,
 } from 'prom-client';
 
-export type DauMetricType = 'site' | 'sync' | 'login' | 'auto_update';
+export type DauMetricType = 'site' | 'sync' | 'score' | 'login' | 'auto_update';
 export type HttpCallerType = 'user' | 'public' | 'worker' | 'admin';
 export type AuthLoginMethod =
   | 'password'
@@ -15,7 +15,7 @@ export type AuthLoginMethod =
   | 'dxnet_qr'
   | 'cabinet_qr';
 export type ProberProviderLabel = 'diving_fish' | 'lxns';
-export type JobMetricKind = 'dxnet' | 'cabinet_qr' | 'auto_update';
+export type JobMetricKind = 'dxnet' | 'cabinet_qr' | 'auto_update' | 'ocr';
 export type DisplayModeLabel = 'pwa' | 'browser' | 'unknown';
 export type CleanupStatusLabel =
   | 'succeeded'
@@ -99,6 +99,9 @@ export class MetricsService {
   private readonly sdgbWorkerUp: Gauge<'worker' | 'worker_class'>;
   private readonly sdgbWorkerCircuitOpen: Gauge<'worker' | 'worker_class'>;
   private readonly dxnetBotAvailable: Gauge<'bot' | 'worker'>;
+  private readonly dxnetBotOnline: Gauge<'bot' | 'worker'>;
+  private readonly dxnetBotCookieValid: Gauge<'bot' | 'worker'>;
+  private readonly dxnetBotLastReportTimestampSeconds: Gauge<'bot' | 'worker'>;
   private readonly dxnetBotFriends: Gauge<'bot' | 'worker'>;
   private readonly dxnetBotCookieExpiredTotal: Counter<
     'bot' | 'worker' | 'reason'
@@ -331,6 +334,24 @@ export class MetricsService {
     this.dxnetBotAvailable = new Gauge({
       name: 'msh_dxnet_bot_available',
       help: 'DXNet bot availability (1=available, 0=unavailable)',
+      labelNames: ['bot', 'worker'],
+      registers: [this.registry],
+    });
+    this.dxnetBotOnline = new Gauge({
+      name: 'msh_dxnet_bot_online',
+      help: 'DXNet bot heartbeat liveness (1=online, 0=offline)',
+      labelNames: ['bot', 'worker'],
+      registers: [this.registry],
+    });
+    this.dxnetBotCookieValid = new Gauge({
+      name: 'msh_dxnet_bot_cookie_valid',
+      help: 'DXNet bot cookie validity (1=valid, 0=expired)',
+      labelNames: ['bot', 'worker'],
+      registers: [this.registry],
+    });
+    this.dxnetBotLastReportTimestampSeconds = new Gauge({
+      name: 'msh_dxnet_bot_last_report_timestamp_seconds',
+      help: 'Unix epoch timestamp in seconds of last DXNet bot heartbeat',
       labelNames: ['bot', 'worker'],
       registers: [this.registry],
     });
@@ -678,13 +699,30 @@ export class MetricsService {
     bot: string;
     worker: string;
     available: boolean;
+    online?: boolean;
+    cookieValid?: boolean;
+    lastReportTimestampSeconds?: number | null;
     friends?: number | null;
   }): void {
     const labels = {
       bot: sanitizeLabel(input.bot, 32, 'unknown'),
       worker: sanitizeLabel(input.worker || 'unknown', 64, 'unknown'),
     };
+    const online = input.online ?? true;
+    const cookieValid = input.cookieValid ?? input.available;
     this.dxnetBotAvailable.set(labels, input.available ? 1 : 0);
+    this.dxnetBotOnline.set(labels, online ? 1 : 0);
+    this.dxnetBotCookieValid.set(labels, cookieValid ? 1 : 0);
+    if (
+      typeof input.lastReportTimestampSeconds === 'number' &&
+      Number.isFinite(input.lastReportTimestampSeconds) &&
+      input.lastReportTimestampSeconds > 0
+    ) {
+      this.dxnetBotLastReportTimestampSeconds.set(
+        labels,
+        Math.floor(input.lastReportTimestampSeconds),
+      );
+    }
     if (typeof input.friends === 'number' && Number.isFinite(input.friends)) {
       this.dxnetBotFriends.set(labels, Math.max(0, input.friends));
     }

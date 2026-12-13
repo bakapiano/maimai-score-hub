@@ -42,7 +42,8 @@ describe('MeOcrController usage logging', () => {
       results: [{ status: 'ok' }, { status: 'unrecognized' }],
     };
     const ocr = { recognize: jest.fn().mockResolvedValue(response) };
-    const controller = new MeOcrController(ocr as never);
+    const metrics = { recordJobTerminal: jest.fn() };
+    const controller = new MeOcrController(ocr as never, metrics as never);
     const log = jest.spyOn(loggerOf(controller), 'log').mockImplementation();
 
     const files = [await imageFile(), await imageFile()];
@@ -52,6 +53,14 @@ describe('MeOcrController usage logging', () => {
         files,
       ),
     ).resolves.toBe(response);
+
+    expect(metrics.recordJobTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'completed',
+      }),
+    );
 
     expect(log).toHaveBeenCalledTimes(1);
     const entry = log.mock.calls[0]?.[0];
