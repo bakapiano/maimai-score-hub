@@ -119,6 +119,10 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
     return this.connection !== null && !this.connection.isClosed();
   }
 
+  getConnection(): Promise<NatsConnection> {
+    return this.ensureConnected();
+  }
+
   async onModuleInit(): Promise<void> {
     try {
       await this.ensureConnected();

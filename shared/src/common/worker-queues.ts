@@ -1,6 +1,9 @@
 export const DXNET_PINNED_QUEUE_PREFIX = "dxnet-worker";
 export const DXNET_SHARED_QUEUE_PREFIX = "dxnet-shared";
 
+export const DXNET_JETSTREAM_STREAM = "DXNET_JOBS";
+export const DXNET_JETSTREAM_SUBJECT_PREFIX = "dxnet.v2";
+
 export const DXNET_EXECUTION_LANES = [
   "interactive",
   "user_sync",
@@ -18,6 +21,28 @@ export function getDxnetPinnedQueueName(
   lane: DxnetQueueLane,
 ): string {
   return `${DXNET_PINNED_QUEUE_PREFIX}-${botFriendCode}-${lane.replace("_", "-")}-jobs`;
+}
+
+export function getDxnetSharedSubject(lane: DxnetQueueLane): string {
+  return `${DXNET_JETSTREAM_SUBJECT_PREFIX}.shared.${lane}`;
+}
+
+export function getDxnetPinnedSubject(
+  botFriendCode: string,
+  lane: DxnetQueueLane,
+): string {
+  return `${DXNET_JETSTREAM_SUBJECT_PREFIX}.pinned.${botFriendCode}.${lane}`;
+}
+
+export function getDxnetSharedConsumerName(lane: DxnetQueueLane): string {
+  return `dxnet_shared_${lane}`;
+}
+
+export function getDxnetPinnedConsumerName(
+  botFriendCode: string,
+  lane: DxnetQueueLane,
+): string {
+  return `dxnet_pinned_${botFriendCode}_${lane}`;
 }
 
 export function getDxnetWorkerQueueNames(botFriendCode: string): string[] {

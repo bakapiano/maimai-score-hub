@@ -1,13 +1,107 @@
 import { JobQueueService } from './job-queue.service';
 
 function redisMock(cursor: unknown = null) {
+  const store = new Map<string, unknown>();
   return {
     key: jest.fn((key: string) => key),
-    getJson: jest.fn().mockResolvedValue(cursor),
-    setJson: jest.fn().mockResolvedValue(undefined),
-    del: jest.fn().mockResolvedValue(0),
+    getJson: jest.fn((key: string) => {
+      if (key === 'dxnet:queue-repair-cursor') {
+        return Promise.resolve(cursor);
+      }
+      return Promise.resolve(store.get(key) ?? null);
+    }),
+    setJson: jest.fn((key: string, value: unknown) => {
+      store.set(key, value);
+      return Promise.resolve(undefined);
+    }),
+    del: jest.fn((key: string) => {
+      store.delete(key);
+      return Promise.resolve(1);
+    }),
+    store,
   };
 }
+
+function natsMock() {
+  const publish = jest.fn().mockResolvedValue({ seq: 42, duplicate: false });
+  const streams = {
+    info: jest.fn().mockResolvedValue({ config: { name: 'DXNET_JOBS' } }),
+    add: jest.fn().mockResolvedValue({}),
+    getMessage: jest.fn().mockRejectedValue(new Error('404 no message found')),
+    deleteMessage: jest.fn().mockResolvedValue(true),
+  };
+  const nc = {
+    jetstream: jest.fn(() => ({ publish })),
+    jetstreamManager: jest.fn().mockResolvedValue({ streams }),
+  };
+  return {
+    getConnection: jest.fn().mockResolvedValue(nc),
+    publish,
+    streams,
+  };
+}
+
+describe('JobQueueService JetStream enqueue & wake', () => {
+  it('publishes shared and pinned deliveries with msgID and tracks stream seq', async () => {
+    const redis = redisMock();
+    const nats = natsMock();
+    const service = new JobQueueService(
+      {} as never,
+      {} as never,
+      redis as never,
+      nats as never,
+      {
+        get: jest
+          .fn()
+          .mockImplementation((_key: string, fallback?: unknown) => fallback),
+      } as never,
+    );
+
+    await service.enqueueWorkerJob({
+      id: 'job-shared',
+      status: 'queued',
+      botUserFriendCode: null,
+      routing: {
+        version: 2,
+        deliveryEpoch: 1,
+        lane: 'user_sync',
+        assignmentMode: 'claim',
+        deliveryMode: 'shared',
+      },
+    } as never);
+
+    expect(nats.publish).toHaveBeenCalledWith(
+      'dxnet.v2.shared.user_sync',
+      expect.any(Uint8Array),
+      { msgID: 'job-shared-e1' },
+    );
+    expect(redis.setJson).toHaveBeenCalledWith(
+      'dxnet:js-delivery:job-shared-e1',
+      { seq: 42, subject: 'dxnet.v2.shared.user_sync' },
+      { ttlSeconds: 86_400 },
+    );
+
+    await service.promoteOrEnqueueWorkerJob({
+      id: 'job-shared',
+      status: 'queued',
+      botUserFriendCode: null,
+      routing: {
+        version: 2,
+        deliveryEpoch: 1,
+        lane: 'user_sync',
+        assignmentMode: 'claim',
+        deliveryMode: 'shared',
+      },
+    } as never);
+
+    expect(nats.streams.deleteMessage).toHaveBeenCalledWith('DXNET_JOBS', 42);
+    expect(nats.publish).toHaveBeenLastCalledWith(
+      'dxnet.v2.shared.user_sync',
+      expect.any(Uint8Array),
+      { msgID: expect.stringMatching(/^job-shared-e1-w\d+$/) as unknown },
+    );
+  });
+});
 
 describe('JobQueueService claim repair', () => {
   it('clears the complete claim assignment before rebuilding a shared delivery', async () => {
@@ -64,8 +158,8 @@ describe('JobQueueService claim repair', () => {
     const service = new JobQueueService(
       jobModel as never,
       {} as never,
-      {} as never,
       redisMock() as never,
+      natsMock() as never,
       {
         get: jest
           .fn()
@@ -73,10 +167,7 @@ describe('JobQueueService claim repair', () => {
       } as never,
     );
     const enqueueWorkerJob = jest.fn().mockResolvedValue(undefined);
-    Object.assign(service, {
-      getQueue: () => ({ getJob: jest.fn().mockResolvedValue(null) }),
-      enqueueWorkerJob,
-    });
+    Object.assign(service, { enqueueWorkerJob });
     const subject = service as unknown as {
       repairMissingQueuedJobs(): Promise<void>;
     };
@@ -144,11 +235,23 @@ describe('JobQueueService repair scan fairness', () => {
         }),
       }),
     };
+    const redis = redisMock();
+    redis.store.set('dxnet:js-delivery:healthy-e1', {
+      seq: 101,
+      subject: 'dxnet.v2.shared.background',
+    });
+    const nats = natsMock();
+    nats.streams.getMessage.mockImplementation(
+      (_stream: string, opts: { seq: number }) =>
+        opts.seq === 101
+          ? Promise.resolve({ seq: 101 })
+          : Promise.reject(new Error('404 no message found')),
+    );
     const service = new JobQueueService(
       jobModel as never,
       {} as never,
-      {} as never,
-      redisMock() as never,
+      redis as never,
+      nats as never,
       {
         get: jest
           .fn()
@@ -158,18 +261,7 @@ describe('JobQueueService repair scan fairness', () => {
       } as never,
     );
     const enqueueWorkerJob = jest.fn().mockResolvedValue(undefined);
-    Object.assign(service, {
-      getQueue: () => ({
-        getJob: jest
-          .fn()
-          .mockImplementation((deliveryId: string) =>
-            deliveryId.startsWith('healthy-')
-              ? Promise.resolve({ getState: () => Promise.resolve('waiting') })
-              : Promise.resolve(null),
-          ),
-      }),
-      enqueueWorkerJob,
-    });
+    Object.assign(service, { enqueueWorkerJob });
 
     await (
       service as unknown as { repairMissingQueuedJobs(): Promise<void> }
@@ -182,38 +274,6 @@ describe('JobQueueService repair scan fairness', () => {
       { new: true },
     );
     expect(enqueueWorkerJob).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('JobQueueService terminal mirrors', () => {
-  it('does not let a BullMQ failure overwrite completion intent', async () => {
-    const jobModel = { updateOne: jest.fn().mockResolvedValue({}) };
-    const service = new JobQueueService(
-      jobModel as never,
-      {} as never,
-      {} as never,
-      redisMock() as never,
-      {
-        get: jest
-          .fn()
-          .mockImplementation((_key: string, fallback?: unknown) => fallback),
-      } as never,
-    );
-
-    await (
-      service as unknown as {
-        markBullmqJobFailed(id: string, reason: string): Promise<void>;
-      }
-    ).markBullmqJobFailed('job-1-e2', 'boom');
-
-    expect(jobModel.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'job-1',
-        'routing.deliveryEpoch': 2,
-        completionPending: { $ne: true },
-      }),
-      expect.anything(),
-    );
   });
 });
 
@@ -244,8 +304,8 @@ describe('JobQueueService deadline fencing', () => {
     const service = new JobQueueService(
       jobModel as never,
       {} as never,
-      {} as never,
       redisMock() as never,
+      natsMock() as never,
       {
         get: jest
           .fn()

@@ -7,7 +7,92 @@
  * - Custom ts-rest `api` fetcher that wires both into every backend call.
  */
 
+import { gzipSync } from "node:zlib";
 import { Agent, fetch as undiciFetch } from "undici";
+
+const DEFAULT_GZIP_THRESHOLD_BYTES = 4_096;
+
+export interface PreparedBackendRequestPayload {
+  body: unknown;
+  headers: Record<string, string>;
+  compressed: boolean;
+  rawBytes: number;
+  wireBytes: number;
+}
+
+function hasHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower);
+}
+
+function getGzipThresholdBytes(): number {
+  const raw = process.env.BACKEND_HTTP_GZIP_THRESHOLD_BYTES;
+  if (raw === undefined || raw === "") return DEFAULT_GZIP_THRESHOLD_BYTES;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? Math.floor(parsed)
+    : DEFAULT_GZIP_THRESHOLD_BYTES;
+}
+
+export function prepareBackendRequestPayload(
+  body: unknown,
+  headers: Record<string, string>,
+  options?: { enabled?: boolean; thresholdBytes?: number },
+): PreparedBackendRequestPayload {
+  const nextHeaders: Record<string, string> = { ...headers };
+  if (typeof body !== "string" || body.length === 0) {
+    return {
+      body,
+      headers: nextHeaders,
+      compressed: false,
+      rawBytes: 0,
+      wireBytes: 0,
+    };
+  }
+
+  const rawBuffer = Buffer.from(body, "utf8");
+  const enabled =
+    options?.enabled ??
+    (process.env.BACKEND_HTTP_GZIP_ENABLED ?? "true").toLowerCase() !== "false";
+  const thresholdBytes = options?.thresholdBytes ?? getGzipThresholdBytes();
+
+  if (
+    !enabled ||
+    rawBuffer.length < thresholdBytes ||
+    hasHeaderCaseInsensitive(nextHeaders, "content-encoding")
+  ) {
+    return {
+      body,
+      headers: nextHeaders,
+      compressed: false,
+      rawBytes: rawBuffer.length,
+      wireBytes: rawBuffer.length,
+    };
+  }
+
+  const compressedBuffer = gzipSync(rawBuffer);
+  if (compressedBuffer.length >= rawBuffer.length) {
+    return {
+      body,
+      headers: nextHeaders,
+      compressed: false,
+      rawBytes: rawBuffer.length,
+      wireBytes: rawBuffer.length,
+    };
+  }
+
+  nextHeaders["Content-Encoding"] = "gzip";
+  return {
+    body: compressedBuffer,
+    headers: nextHeaders,
+    compressed: true,
+    rawBytes: rawBuffer.length,
+    wireBytes: compressedBuffer.length,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Bounded dispatcher
@@ -73,11 +158,16 @@ export const backendTsRestApi: NonNullable<
     ? { "X-API-Secret": apiSecret }
     : {};
 
+  const prepared = prepareBackendRequestPayload(body, {
+    ...authHeaders,
+    ...(headers as Record<string, string>),
+  });
+
   const result = await backendFetchWithRetry(path, {
     ...(fetchOptions as BackendFetchInit | undefined),
     method,
-    headers: { ...authHeaders, ...(headers as Record<string, string>) },
-    body: body as any,
+    headers: prepared.headers,
+    body: prepared.body as any,
   });
 
   const contentType = result.headers.get("content-type") ?? "";

@@ -1,5 +1,3 @@
-import { DelayedError, WaitingError } from "bullmq";
-
 import { botManager } from "../../common/bots/bot-manager.ts";
 import {
   DxnetWorkerApiError,
@@ -24,6 +22,13 @@ import {
 const WORKER_ID =
   process.env.WORKER_ID || `dxnet-worker-${process.env.HOSTNAME || "unknown"}`;
 
+class DeliverySettledSignal extends Error {
+  constructor(action: string) {
+    super(`delivery settled: ${action}`);
+    this.name = "DeliverySettledSignal";
+  }
+}
+
 export class DxnetJobProcessor {
   private readonly active: ActiveExecutionRegistry;
   private readonly sharedEligibility: SharedEligibility;
@@ -37,51 +42,58 @@ export class DxnetJobProcessor {
   }
 
   async process(delivery: DxnetQueueDelivery): Promise<void> {
-    const { queueName, lane, consumerBotFriendCode, queueJob, token } =
-      delivery;
-    if (!token) throw new Error("BullMQ worker token is missing");
-    const deliveryId = String(queueJob.id ?? queueJob.data.jobId);
+    const { queueName, lane, consumerBotFriendCode, deliveryId } = delivery;
     const context = this.active.begin(deliveryId, lane);
     try {
       await this.processOnce(
         queueName,
         consumerBotFriendCode,
-        queueJob,
-        token,
+        delivery,
         context,
       );
+      if (!delivery.isSettled()) {
+        delivery.ack();
+      }
     } catch (error) {
-      if (isBullmqControlFlow(error)) throw error;
+      if (error instanceof DeliverySettledSignal) return;
       if (error instanceof ShutdownRequeueError) {
-        await requeue(queueJob, token);
+        delivery.requeue();
+        return;
       }
       if (context.controller.signal.aborted) {
-        throw abortError(context.controller.signal);
+        delivery.requeue();
+        return;
       }
       if (error instanceof LocalEligibilityError) {
-        await delayQueueJob(queueJob, token, Date.now() + retryJitter());
+        delivery.delay(Date.now() + retryJitter());
+        return;
       }
       if (error instanceof DxnetWorkerApiError) {
         if (error.code === "stale_execution" || error.code === "job_terminal") {
+          delivery.ack();
           return;
         }
         if (
           error.code === "bot_ineligible" ||
           error.code === "bot_assignment_busy"
         ) {
-          await delayQueueJob(queueJob, token, Date.now() + retryJitter());
+          delivery.delay(Date.now() + retryJitter());
+          return;
         }
-        if (error.code === "invalid_route") throw error;
+        if (error.code === "invalid_route") {
+          console.error(
+            `[Worker] Terminating invalid_route DXNet job ${deliveryId}:`,
+            error,
+          );
+          delivery.term("invalid_route");
+          return;
+        }
       }
       console.error(
-        `[Worker] BullMQ job ${deliveryId} infrastructure error; retrying:`,
+        `[Worker] NATS JetStream job ${deliveryId} infrastructure error; retrying:`,
         error,
       );
-      await delayQueueJob(
-        queueJob,
-        token,
-        Date.now() + WORKER_DEFAULTS.queueRetryDelayMs,
-      );
+      delivery.delay(Date.now() + WORKER_DEFAULTS.queueRetryDelayMs);
     } finally {
       this.active.end(context);
     }
@@ -90,30 +102,34 @@ export class DxnetJobProcessor {
   private async processOnce(
     queueName: string,
     consumerBotFriendCode: string,
-    queueJob: DxnetQueueDelivery["queueJob"],
-    token: string,
+    delivery: DxnetQueueDelivery,
     active: ActiveExecution,
   ): Promise<void> {
-    let job = await getJob(queueJob.data.jobId);
-    if (isTerminal(job)) return;
+    let job = await getJob(delivery.data.jobId);
+    if (isTerminal(job)) {
+      delivery.ack();
+      return;
+    }
     if (job.runAt && job.runAt.getTime() > Date.now()) {
-      await delayQueueJob(queueJob, token, job.runAt.getTime());
+      delayDelivery(delivery, job.runAt.getTime());
     }
     const bot = botManager.getBot();
     if (!bot || bot.expired) {
-      await delayQueueJob(queueJob, token, Date.now() + retryJitter());
+      delayDelivery(delivery, Date.now() + retryJitter());
     }
     if (bot.friendCode !== consumerBotFriendCode) {
-      await delayQueueJob(queueJob, token, Date.now() + retryJitter());
+      delayDelivery(delivery, Date.now() + retryJitter());
     }
 
     if (!job.routing || job.routing.version !== 2) {
-      throw new Error(`DXNet job ${job.id} is missing routing v2 metadata`);
+      delivery.term("missing_routing_v2");
+      return;
     }
     if (
-      queueJob.data.deliveryEpoch !== job.routing.deliveryEpoch ||
-      queueJob.data.deliveryEpoch === undefined
+      delivery.data.deliveryEpoch !== job.routing.deliveryEpoch ||
+      delivery.data.deliveryEpoch === undefined
     ) {
+      delivery.ack();
       return;
     }
     active.lane = job.routing.lane;
@@ -126,7 +142,7 @@ export class DxnetJobProcessor {
       }
       const execution: JobExecutionIdentity = {
         deliveryEpoch: job.routing.deliveryEpoch,
-        attemptsStarted: Math.max(1, queueJob.attemptsStarted ?? 1),
+        attemptsStarted: Math.max(1, delivery.attemptsStarted),
         queueName,
         workerId: WORKER_ID,
       };
@@ -153,7 +169,10 @@ export class DxnetJobProcessor {
         );
         job.cabinetFriendshipStatus = prepared.status;
       }
-      if (job.cabinetFriendshipStatus === "failed") return;
+      if (job.cabinetFriendshipStatus === "failed") {
+        delivery.ack();
+        return;
+      }
 
       const handler = new JobHandler(
         job,
@@ -162,7 +181,7 @@ export class DxnetJobProcessor {
         active.controller,
       );
       const finalJob = await handler.execute();
-      await rescheduleIfNeeded(queueJob, token, finalJob);
+      rescheduleIfNeeded(delivery, finalJob);
     } finally {
       active.executionRegistered = false;
     }
@@ -184,56 +203,34 @@ function requiresSharedEligibility(job: Job, botFriendCode: string): boolean {
   );
 }
 
-async function rescheduleIfNeeded(
-  queueJob: DxnetQueueDelivery["queueJob"],
-  token: string,
-  job: Job,
-): Promise<void> {
-  if (isTerminal(job)) return;
+function rescheduleIfNeeded(delivery: DxnetQueueDelivery, job: Job): void {
+  if (isTerminal(job)) {
+    delivery.ack();
+    return;
+  }
   if (
     job.routing?.version === 2 &&
-    queueJob.data.deliveryEpoch !== job.routing.deliveryEpoch
+    delivery.data.deliveryEpoch !== job.routing.deliveryEpoch
   ) {
+    delivery.ack();
     return;
   }
   if (job.runAt && job.runAt.getTime() > Date.now()) {
-    await delayQueueJob(queueJob, token, job.runAt.getTime());
+    delayDelivery(delivery, job.runAt.getTime());
   }
-  await requeue(queueJob, token);
+  requeueDelivery(delivery);
 }
 
-async function requeue(
-  queueJob: DxnetQueueDelivery["queueJob"],
-  token: string,
-): Promise<never> {
-  await queueJob.moveToWait(token);
-  throw new WaitingError();
+function requeueDelivery(delivery: DxnetQueueDelivery): never {
+  delivery.requeue();
+  throw new DeliverySettledSignal("requeue");
 }
 
-async function delayQueueJob(
-  queueJob: DxnetQueueDelivery["queueJob"],
-  token: string,
-  runAtMs: number,
-): Promise<never> {
-  await queueJob.moveToDelayed(Math.max(Date.now() + 1, runAtMs), token);
-  throw new DelayedError();
+function delayDelivery(delivery: DxnetQueueDelivery, runAtMs: number): never {
+  delivery.delay(Math.max(Date.now() + 1, runAtMs));
+  throw new DeliverySettledSignal("delay");
 }
 
 function retryJitter(): number {
   return 5_000 + Math.floor(Math.random() * 5_001);
-}
-
-function abortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new Error("job aborted");
-}
-
-function isBullmqControlFlow(error: unknown): boolean {
-  return (
-    error instanceof DelayedError ||
-    error instanceof WaitingError ||
-    (error instanceof Error &&
-      (error.name === "DelayedError" || error.name === "WaitingError"))
-  );
 }

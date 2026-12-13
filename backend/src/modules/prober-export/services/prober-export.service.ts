@@ -4,30 +4,32 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  OnModuleDestroy,
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Interval } from '@nestjs/schedule';
-import { Queue, QueueEvents } from 'bullmq';
+import { StringCodec } from 'nats';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { Types, type Model } from 'mongoose';
 
 import {
-  DEFAULT_WORKER_JOB_OPTIONS,
-  PROBER_EXPORT_QUEUE_NAME,
+  PROBER_EXPORT_AUTO_SUBJECT,
+  PROBER_EXPORT_JETSTREAM_STREAM,
+  PROBER_EXPORT_MANUAL_SUBJECT,
+  buildProberExportStreamConfig,
+  isProberExportStreamNotFoundError,
   type ProberExportJobData,
-  createBullmqQueueOptions,
-} from '../../../common/bullmq/bullmq.config';
+} from '../prober-export.queue';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import {
   RedisLeaseService,
   type RedisLeaseContext,
 } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
+import { SdgbNatsClientService } from '../../sdgb-worker/services/sdgb-nats-client.service';
 import {
   type CurrentExportSnapshot,
   SyncService,
@@ -209,15 +211,17 @@ export function classifyProberExportError(
   return 'other';
 }
 
+const sc = StringCodec();
+
 @Injectable()
-export class ProberExportService implements OnModuleInit, OnModuleDestroy {
+export class ProberExportService implements OnModuleInit {
   private readonly logger = new Logger(ProberExportService.name);
-  private readonly queue: Queue<ProberExportJobData>;
-  private readonly queueEvents: QueueEvents;
   private readonly instanceId = `${hostname()}:${process.pid}`;
   private readonly autoExportEnabled: boolean;
   private bootstrapAfterId: Types.ObjectId | null = null;
   private bootstrapComplete = false;
+  private streamReady = false;
+  private ensureStreamPromise: Promise<void> | null = null;
 
   constructor(
     @InjectModel(ProberExportJobEntity.name)
@@ -229,38 +233,22 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     private readonly leases: RedisLeaseService,
     private readonly redis: RedisService,
     private readonly observability: ObservabilityIngestService,
+    private readonly natsClient: SdgbNatsClientService,
     config: ConfigService,
     @Optional() private readonly metrics?: MetricsService,
   ) {
-    const queueOptions = createBullmqQueueOptions(config);
-    this.queue = new Queue<ProberExportJobData>(PROBER_EXPORT_QUEUE_NAME, {
-      ...queueOptions,
-      defaultJobOptions: DEFAULT_WORKER_JOB_OPTIONS,
-    });
-    this.queueEvents = new QueueEvents(PROBER_EXPORT_QUEUE_NAME, queueOptions);
     this.autoExportEnabled =
       config.get<string>('PROBER_AUTO_EXPORT_ENABLED', 'true') === 'true';
   }
 
-  onModuleInit(): void {
-    this.queueEvents.on('failed', ({ jobId, failedReason }) => {
-      if (!jobId) {
-        return;
-      }
-      void this.markManualDeliveryFailed(jobId, failedReason).catch((error) =>
-        this.logger.warn(
-          `failed to mirror manual export delivery failure id=${jobId}: ${errorMessage(error)}`,
-        ),
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.ensureStream();
+    } catch (error) {
+      this.logger.warn(
+        `failed to initialize prober export JetStream stream on startup (will retry on publish): ${errorMessage(error)}`,
       );
-    });
-    this.queueEvents.on('error', (error) =>
-      this.logger.warn(`prober export QueueEvents error: ${error.message}`),
-    );
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    await this.queue.close();
-    await this.queueEvents.close();
+    }
   }
 
   /** Compatibility facade for existing score finalizers during rollout. */
@@ -1440,30 +1428,56 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async ensureStream(): Promise<void> {
+    if (this.streamReady) {
+      return;
+    }
+    if (!this.ensureStreamPromise) {
+      this.ensureStreamPromise = this.ensureStreamInternal().finally(() => {
+        this.ensureStreamPromise = null;
+      });
+    }
+    return this.ensureStreamPromise;
+  }
+
+  private async ensureStreamInternal(): Promise<void> {
+    const nc = await this.natsClient.getConnection();
+    const jsm = await nc.jetstreamManager();
+    try {
+      await jsm.streams.info(PROBER_EXPORT_JETSTREAM_STREAM);
+      this.streamReady = true;
+      return;
+    } catch (error) {
+      if (!isProberExportStreamNotFoundError(error)) {
+        throw error;
+      }
+    }
+    await jsm.streams.add(buildProberExportStreamConfig());
+    this.streamReady = true;
+    this.logger.log(
+      `Created NATS JetStream stream ${PROBER_EXPORT_JETSTREAM_STREAM}`,
+    );
+  }
+
   private async ensureQueueDelivery(
     jobId: string,
     data: ProberExportJobData,
     priority: number,
   ): Promise<void> {
-    const existing = await this.queue.getJob(jobId);
-    if (existing) {
-      const state = await existing.getState();
-      if (!['failed', 'completed'].includes(state)) {
-        return;
-      }
-      await existing.remove();
-    }
-    await this.queue.add(
-      'kind' in data && data.kind === 'auto' ? 'auto-export' : 'manual-export',
-      data,
-      {
-        jobId,
-        priority,
-      },
-    );
+    await this.ensureStream();
+    const nc = await this.natsClient.getConnection();
+    const js = nc.jetstream();
+    const isManual =
+      priority <= 1 || !('kind' in data) || data.kind === 'manual';
+    const subject = isManual
+      ? PROBER_EXPORT_MANUAL_SUBJECT
+      : PROBER_EXPORT_AUTO_SUBJECT;
+    await js.publish(subject, sc.encode(JSON.stringify(data)), {
+      msgID: jobId,
+    });
   }
 
-  private async markManualDeliveryFailed(
+  async markManualDeliveryFailed(
     jobId: string,
     failedReason?: string,
   ): Promise<void> {
@@ -1480,7 +1494,7 @@ export class ProberExportService implements OnModuleInit, OnModuleDestroy {
       {
         $set: {
           status: 'failed',
-          error: failedReason || 'BullMQ delivery failed',
+          error: failedReason || 'JetStream delivery failed',
           completedAt: failedAt,
           updatedAt: failedAt,
         },
