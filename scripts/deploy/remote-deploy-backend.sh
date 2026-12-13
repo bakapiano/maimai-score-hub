@@ -64,7 +64,7 @@ cd backend
 sudo docker builder prune --force --keep-storage=2GB || true
 sudo $COMPOSE_CMD build backend || { echo "❌ Build failed"; exit 1; }
 
-sudo $COMPOSE_CMD up -d mongo redis
+sudo $COMPOSE_CMD up -d mongo redis nats
 
 wait_service_healthy() {
   local service="$1"
@@ -94,6 +94,12 @@ fi
 if ! wait_service_healthy redis; then
   echo "❌ Redis did not become healthy within 150s"
   sudo $COMPOSE_CMD logs --tail=100 redis
+  exit 1
+fi
+
+if ! wait_service_healthy nats; then
+  echo "❌ NATS did not become healthy within 150s"
+  sudo $COMPOSE_CMD logs --tail=100 nats
   exit 1
 fi
 
