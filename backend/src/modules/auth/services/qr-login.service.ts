@@ -296,31 +296,26 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       awakeningCount: null;
     },
   ) {
-    let user = await this.users.findByFriendCode(friendCode);
-    if (!user) {
-      user = await this.users.create({
-        friendCode,
-        cabinetUserId,
-        profile: placeholderProfile,
-      });
+    const { user, created } = await this.users.findOrCreateByFriendCode({
+      friendCode,
+      cabinetUserId,
+      profile: placeholderProfile,
+    });
+    if (created) {
       this.logger.log(
         `QR-login attemptId=${attemptId} created user fc=${friendCode} cabinetUid=${cabinetUserId}`,
       );
       return user;
     }
     const updates: Record<string, unknown> = {};
-    if (
-      (user as { cabinetUserId?: number | null }).cabinetUserId !==
-      cabinetUserId
-    ) {
+    if (user.cabinetUserId !== cabinetUserId) {
       updates.cabinetUserId = cabinetUserId;
     }
-    if (!(user as { profile?: unknown }).profile) {
+    if (!user.profile) {
       updates.profile = placeholderProfile;
     }
     if (Object.keys(updates).length > 0) {
-      await this.users.update(String(user._id), updates);
-      return (await this.users.findByFriendCode(friendCode))!;
+      return this.users.update(String(user._id), updates);
     }
     return user;
   }

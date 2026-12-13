@@ -42,8 +42,10 @@ export function loadPgMigrations(dir = PG_MIGRATIONS_DIR): PgMigrationFile[] {
  *
  * - Tracks applied files in `pg_schema_migrations(name, checksum, applied_at)`.
  * - Serialized across replicas with a session advisory lock.
- * - Each file runs inside its own transaction.
+ * - Each file runs inside its own transaction with `SET LOCAL statement_timeout = 0`
+ *   so large DDL / index builds are never aborted by the pool's 15s query timeout.
  * - Refuses to start if an applied file's checksum changed (edit = new file).
+ * - Destroys the client instead of returning it to the pool if rollback/unlock fails.
  */
 export async function runPgMigrations(
   pool: Pool,
@@ -53,10 +55,15 @@ export async function runPgMigrations(
   const client = await pool.connect();
   const applied: string[] = [];
   const skipped: string[] = [];
+  let lockHeld = false;
+  let destroyClient = false;
+
   try {
     await client.query(
       `SELECT pg_advisory_lock(hashtext('pg_schema_migrations'))`,
     );
+    lockHeld = true;
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS pg_schema_migrations (
         name        text PRIMARY KEY,
@@ -83,6 +90,7 @@ export async function runPgMigrations(
       }
       await client.query('BEGIN');
       try {
+        await client.query('SET LOCAL statement_timeout = 0');
         await client.query(file.sql);
         await client.query(
           `INSERT INTO pg_schema_migrations (name, checksum) VALUES ($1, $2)`,
@@ -91,7 +99,11 @@ export async function runPgMigrations(
         await client.query('COMMIT');
         applied.push(file.name);
       } catch (error) {
-        await client.query('ROLLBACK');
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          destroyClient = true;
+        }
         throw new Error(
           `PG migration ${file.name} failed: ${
             error instanceof Error ? error.message : String(error)
@@ -101,13 +113,16 @@ export async function runPgMigrations(
       }
     }
   } finally {
-    try {
-      await client.query(
-        `SELECT pg_advisory_unlock(hashtext('pg_schema_migrations'))`,
-      );
-    } finally {
-      client.release();
+    if (lockHeld && !destroyClient) {
+      try {
+        await client.query(
+          `SELECT pg_advisory_unlock(hashtext('pg_schema_migrations'))`,
+        );
+      } catch {
+        destroyClient = true;
+      }
     }
+    client.release(destroyClient);
   }
   return { applied, skipped };
 }

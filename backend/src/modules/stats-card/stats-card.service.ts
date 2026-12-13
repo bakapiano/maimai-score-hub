@@ -181,6 +181,13 @@ export class StatsCardService {
     return stateOf(existing ?? null);
   }
 
+  evictCachedArtifacts(userId: string, shareId?: string | null): void {
+    if (shareId) {
+      this.cache.deletePrefix(shareId + ':');
+    }
+    this.cache.deletePrefix('preview:' + userId + ':');
+  }
+
   /** The caller first deletes the user. Subsequent public reads then fail closed. */
   async deleteForUser(userId: string): Promise<void> {
     const [share] = await this.pg.db
@@ -188,10 +195,7 @@ export class StatsCardService {
       .from(statsCardShares)
       .where(eq(statsCardShares.userId, userId))
       .limit(1);
-    if (share) {
-      this.cache.deletePrefix(share.id + ':');
-    }
-    this.cache.deletePrefix('preview:' + userId + ':');
+    this.evictCachedArtifacts(userId, share?.id);
     await Promise.all([
       this.pg.db
         .delete(statsCardShares)

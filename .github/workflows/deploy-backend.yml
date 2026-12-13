@@ -227,6 +227,12 @@ jobs:
               exit 1
             fi
 
+            if ! wait_service_healthy nats; then
+              echo "❌ NATS did not become healthy within 150s"
+              sudo $COMPOSE_CMD logs --tail=100 nats
+              exit 1
+            fi
+
             # Build v2 routing/idempotency indexes before any new backend
             # replica can produce routing-v2 jobs. The migration is idempotent.
             sudo $COMPOSE_CMD run --rm --no-deps \

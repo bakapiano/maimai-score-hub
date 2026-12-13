@@ -65,11 +65,14 @@ describe('QrLoginService claim reconciliation', () => {
     };
     const { pg, updateSetMock } = makePgMock([[attempt], [attempt]]);
     const users = {
-      findByFriendCode: jest.fn().mockResolvedValue({
-        _id: '507f1f77bcf86cd799439011',
-        friendCode: '123456789012345',
-        cabinetUserId: 42,
-        profile: { username: 'TARGET' },
+      findOrCreateByFriendCode: jest.fn().mockResolvedValue({
+        user: {
+          _id: '507f1f77bcf86cd799439011',
+          friendCode: '123456789012345',
+          cabinetUserId: 42,
+          profile: { username: 'TARGET' },
+        },
+        created: false,
       }),
       updateLastActiveAt: jest.fn().mockResolvedValue(undefined),
     };

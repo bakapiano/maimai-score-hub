@@ -1,4 +1,5 @@
 import type { JobPatchBody } from '@maimai-score-hub/shared';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { JobRow } from '../../../common/pg/schema';
 import { JobService } from './job.service';
@@ -808,6 +809,53 @@ describe('JobService sync DAU accounting', () => {
           status: 'completed',
         }),
       );
+    },
+  );
+});
+
+describe('JobService auto-update task lookup partial-index predicates', () => {
+  it.each([
+    ['findLatestDailyFullUpdate', 'dailyTaskId', 'daily-1'],
+    ['findLatestFcfsUpdate', 'fcfsTaskId', 'fcfs-1'],
+    ['findLatestSettledFullUpdate', 'settledTaskId', 'settled-1'],
+  ] as const)(
+    '%s includes `context ? %s` so PG matches the partial task lookup index',
+    async (methodName, keyName, taskId) => {
+      let capturedWhere: unknown = null;
+      const selectBuilder: {
+        from: jest.Mock;
+        where: jest.Mock;
+        orderBy: jest.Mock;
+        limit: jest.Mock;
+      } = {
+        from: jest.fn(() => selectBuilder),
+        where: jest.fn((predicate: unknown) => {
+          capturedWhere = predicate;
+          return selectBuilder;
+        }),
+        orderBy: jest.fn(() => selectBuilder),
+        limit: jest.fn().mockResolvedValue([]),
+      };
+      const service = new JobService(
+        { db: { select: jest.fn(() => selectBuilder) } } as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+        null as never,
+      );
+
+      await expect(service[methodName](taskId)).resolves.toBeNull();
+
+      const query = new PgDialect().sqlToQuery(capturedWhere as never);
+      expect(query.sql).toContain(`"jobs"."context" ? '${keyName}'`);
+      expect(query.sql).toContain(`"jobs"."context" ->> '${keyName}' =`);
+      expect(query.params).toContain(taskId);
     },
   );
 });

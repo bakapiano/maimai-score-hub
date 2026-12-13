@@ -293,6 +293,44 @@ export class UsersService {
     return toPublicUser(created);
   }
 
+  /**
+   * Race-safe first-time user creation keyed on `users.friend_code`.
+   * Uses `ON CONFLICT (friend_code) DO NOTHING` + re-select so concurrent
+   * login requests never fail with `23505` (`users_friend_code_key`).
+   */
+  async findOrCreateByFriendCode(input: {
+    friendCode: string;
+    username?: string | null;
+    divingFishImportToken?: string | null;
+    lxnsImportToken?: string | null;
+    profile?: UserNetProfile | null;
+    cabinetUserId?: number | null;
+  }): Promise<{ user: UserRecord; created: boolean }> {
+    const [inserted] = await this.pg.db
+      .insert(users)
+      .values({
+        id: newEntityId(),
+        friendCode: input.friendCode,
+        username: input.username
+          ? this.normalizeUsername(input.username)
+          : null,
+        divingFishImportToken: input.divingFishImportToken ?? null,
+        lxnsImportToken: input.lxnsImportToken ?? null,
+        profile: input.profile ?? null,
+        cabinetUserId: input.cabinetUserId ?? null,
+      })
+      .onConflictDoNothing({ target: users.friendCode })
+      .returning();
+    if (inserted) {
+      return { user: toPublicUser(inserted), created: true };
+    }
+    const existing = await this.findByFriendCode(input.friendCode);
+    if (!existing) {
+      throw new NotFoundException('User not found');
+    }
+    return { user: existing, created: false };
+  }
+
   async update(
     id: string,
     input: {

@@ -791,6 +791,7 @@ export class JobService {
         and(
           eq(jobs.jobType, 'update_score'),
           eq(jobs.contextSource, 'auto_update_daily_full_update'),
+          sql`${jobs.context} ? 'dailyTaskId'`,
           sql`${jobs.context} ->> 'dailyTaskId' = ${dailyTaskId}`,
         ),
       )
@@ -810,6 +811,7 @@ export class JobService {
         and(
           eq(jobs.jobType, 'update_score'),
           eq(jobs.contextSource, 'auto_update_fcfs_score_window'),
+          sql`${jobs.context} ? 'fcfsTaskId'`,
           sql`${jobs.context} ->> 'fcfsTaskId' = ${fcfsTaskId}`,
         ),
       )
@@ -831,6 +833,7 @@ export class JobService {
         and(
           eq(jobs.jobType, 'update_score'),
           eq(jobs.contextSource, 'auto_update_settled_full_update'),
+          sql`${jobs.context} ? 'settledTaskId'`,
           sql`${jobs.context} ->> 'settledTaskId' = ${settledTaskId}`,
         ),
       )

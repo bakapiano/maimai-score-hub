@@ -54,3 +54,49 @@ describe('UsersService score-derived profile rating', () => {
     ).resolves.toBe(false);
   });
 });
+
+describe('UsersService.findOrCreateByFriendCode', () => {
+  it('returns the existing user cleanly when ON CONFLICT DO NOTHING resolves a concurrent create race', async () => {
+    const existingRow = {
+      id: '507f1f77bcf86cd799439011',
+      friendCode: '634142510810999',
+      username: null,
+      passwordHash: null,
+      passwordUpdatedAt: null,
+      divingFishImportToken: null,
+      lxnsImportToken: null,
+      profile: null,
+      profileRatingScoreVersion: null,
+      lastActiveAt: null,
+      cabinetUserId: null,
+      autoUpdate: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const returning = jest.fn().mockResolvedValue([]);
+    const onConflictDoNothing = jest.fn().mockReturnValue({ returning });
+    const values = jest.fn().mockReturnValue({ onConflictDoNothing });
+    const pg = {
+      db: {
+        insert: jest.fn().mockReturnValue({ values }),
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockReturnValue({
+              limit: jest.fn().mockResolvedValue([existingRow]),
+            }),
+          }),
+        }),
+      },
+    };
+    const service = new UsersService(pg as never);
+
+    const result = await service.findOrCreateByFriendCode({
+      friendCode: '634142510810999',
+    });
+
+    expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
+    expect(result.created).toBe(false);
+    expect(result.user._id).toBe(existingRow.id);
+    expect(result.user.friendCode).toBe('634142510810999');
+  });
+});

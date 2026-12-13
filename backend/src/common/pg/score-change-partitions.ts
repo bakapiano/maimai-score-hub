@@ -32,6 +32,7 @@ export interface EnsurePartitionsOptions {
 export interface EnsurePartitionsResult {
   created: string[];
   existing: string[];
+  drainedFromDefault: number;
 }
 
 type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
@@ -46,6 +47,12 @@ function isPool(db: Pool | PoolClient): db is Pool {
  * `(source_type, source_id, music_id, chart_index)` that backs
  * `INSERT ... ON CONFLICT DO NOTHING` idempotency per source event.
  *
+ * Self-heals if any rows for the target month previously landed in
+ * `score_changes_default` (e.g. clock skew / future timestamp): drains those
+ * rows into a transaction-scoped temp table, creates the partition + local
+ * unique index, and re-inserts them into the new partition atomically so
+ * `CREATE TABLE ... PARTITION OF` never fails with PG `23514`.
+ *
  * Safe to call concurrently from several replicas: serialized through a
  * transaction-scoped advisory lock.
  */
@@ -55,18 +62,101 @@ export async function ensureScoreChangePartitions(
 ): Promise<EnsurePartitionsResult> {
   // BEGIN/COMMIT must run on one dedicated connection.
   const db = isPool(target) ? await target.connect() : target;
+  let destroyClient = false;
   try {
-    return await ensurePartitionsOnClient(db, options);
+    return await ensurePartitionsOnClient(db, options, () => {
+      destroyClient = true;
+    });
   } finally {
     if (isPool(target)) {
-      db.release();
+      db.release(destroyClient);
     }
+  }
+}
+
+async function createPartitionWithDrain(
+  db: PoolClient,
+  name: string,
+  lower: string,
+  upper: string,
+  markDestroy: () => void,
+): Promise<{ created: boolean; drained: number }> {
+  await db.query('BEGIN');
+  try {
+    await db.query('SET LOCAL statement_timeout = 0');
+    await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+      `${PARENT}:partitions`,
+    ]);
+
+    const { rows: already } = await db.query<{ oid: string | null }>(
+      `SELECT to_regclass($1)::text AS oid`,
+      [name],
+    );
+    if (already[0]?.oid) {
+      await db.query('COMMIT');
+      return { created: false, drained: 0 };
+    }
+
+    // Acquire ACCESS EXCLUSIVE on default partition BEFORE checking/draining so
+    // no concurrent INSERT into [lower, upper) can land between DELETE and
+    // CREATE TABLE ... PARTITION OF (which needs the same lock milliseconds later).
+    await db.query(`LOCK TABLE ${PARENT}_default IN ACCESS EXCLUSIVE MODE`);
+
+    const { rows: stray } = await db.query<{ found: number }>(
+      `SELECT 1 AS found FROM ${PARENT}_default
+        WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
+        LIMIT 1`,
+      [lower, upper],
+    );
+    let drained = 0;
+    if (stray.length > 0) {
+      await db.query(
+        `CREATE TEMP TABLE _sc_default_drain (LIKE ${PARENT}) ON COMMIT DROP`,
+      );
+      const moved = await db.query(
+        `WITH moved AS (
+           DELETE FROM ${PARENT}_default
+            WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
+            RETURNING *
+         )
+         INSERT INTO _sc_default_drain SELECT * FROM moved`,
+        [lower, upper],
+      );
+      drained = moved.rowCount ?? 0;
+    }
+
+    await db.query(
+      `CREATE TABLE IF NOT EXISTS ${name} PARTITION OF ${PARENT}
+         FOR VALUES FROM ('${lower}') TO ('${upper}')`,
+    );
+    await db.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS ${name}_source_chart_key
+         ON ${name} (source_type, source_id, music_id, chart_index)`,
+    );
+
+    if (drained > 0) {
+      await db.query(
+        `INSERT INTO ${PARENT} SELECT * FROM _sc_default_drain ON CONFLICT DO NOTHING`,
+      );
+      await db.query(`DROP TABLE _sc_default_drain`);
+    }
+
+    await db.query('COMMIT');
+    return { created: true, drained };
+  } catch (error) {
+    try {
+      await db.query('ROLLBACK');
+    } catch {
+      markDestroy();
+    }
+    throw error;
   }
 }
 
 async function ensurePartitionsOnClient(
   db: PoolClient,
   options: EnsurePartitionsOptions,
+  markDestroy: () => void,
 ): Promise<EnsurePartitionsResult> {
   const now = options.now ?? new Date();
   const monthsAhead = options.monthsAhead ?? 3;
@@ -90,6 +180,7 @@ async function ensurePartitionsOnClient(
 
   const created: string[] = [];
   const existing: string[] = [];
+  let drainedFromDefault = 0;
   for (const month of months) {
     const name = scoreChangePartitionName(month);
     if (existingSet.has(name)) {
@@ -98,28 +189,22 @@ async function ensurePartitionsOnClient(
     }
     const lower = month.toISOString();
     const upper = addMonthsUtc(month, 1).toISOString();
-    await db.query('BEGIN');
-    try {
-      await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
-        `${PARENT}:partitions`,
-      ]);
-      await db.query(
-        `CREATE TABLE IF NOT EXISTS ${name} PARTITION OF ${PARENT}
-           FOR VALUES FROM ('${lower}') TO ('${upper}')`,
-      );
-      await db.query(
-        `CREATE UNIQUE INDEX IF NOT EXISTS ${name}_source_chart_key
-           ON ${name} (source_type, source_id, music_id, chart_index)`,
-      );
-      await db.query('COMMIT');
+    const res = await createPartitionWithDrain(
+      db,
+      name,
+      lower,
+      upper,
+      markDestroy,
+    );
+    if (res.created) {
       created.push(name);
-    } catch (error) {
-      await db.query('ROLLBACK');
-      throw error;
+      drainedFromDefault += res.drained;
+    } else {
+      existing.push(name);
     }
   }
 
-  return { created, existing };
+  return { created, existing, drainedFromDefault };
 }
 
 /** Lists attached monthly partitions with their row estimates (admin/debug helper). */

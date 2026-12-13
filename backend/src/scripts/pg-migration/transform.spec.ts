@@ -1,8 +1,15 @@
+import { Binary } from 'bson';
+
 import {
+  extractBinary,
   parseAchievement,
   splitSync,
+  StreamingUserScoresDigest,
   toJob,
+  toPasskey,
   toScoreChange,
+  toStatsCardArtifact,
+  toStatsCardShare,
   toUser,
   userScoresDigest,
 } from './transform';
@@ -16,7 +23,66 @@ describe('pg-migration/transform', () => {
     expect(parseAchievement('invalid')).toBeNull();
   });
 
-  it('splits embedded syncs.scores[] into sync_states + deduplicated user_scores', () => {
+  it('extracts BSON Binary (over-allocated), Uint8Array slices, Buffer, and rejects bad shapes', () => {
+    // Over-allocated BSON Binary: internal buffer is 256 bytes, position is 3
+    const bin = new Binary();
+    bin.write(Buffer.from([9, 8, 7]), 0);
+    expect(bin.buffer.byteLength).toBeGreaterThan(3);
+    expect(extractBinary(bin)).toEqual(Buffer.from([9, 8, 7]));
+
+    // Plain Uint8Array with non-zero byteOffset slice
+    const backing = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const slice = backing.subarray(2, 5);
+    expect(extractBinary(slice)).toEqual(Buffer.from([3, 4, 5]));
+
+    // Passkey public_key & Stats-Card svg_gzip preserve exact bytes
+    const pk = toPasskey({
+      _id: '675000000000000000000010',
+      userId: '675000000000000000000001',
+      credentialId: 'cred-1',
+      publicKey: bin,
+    });
+    expect(pk.publicKey).toEqual(Buffer.from([9, 8, 7]));
+
+    const art = toStatsCardArtifact({
+      _id: '675000000000000000000011',
+      shareId: 'sh-1',
+      userId: 'u-1',
+      theme: 'dark',
+      svgGzip: slice,
+    });
+    expect(art.svgGzip).toEqual(Buffer.from([3, 4, 5]));
+
+    expect(extractBinary(null)).toEqual(Buffer.alloc(0));
+    expect(() => extractBinary({ unexpected: true })).toThrow(
+      /Unsupported binary value shape/,
+    );
+  });
+
+  it('normalizes empty username and stats-card share code to null', () => {
+    expect(
+      toUser({ _id: '675000000000000000000002', friendCode: '1', username: '' })
+        .username,
+    ).toBeNull();
+    expect(
+      toUser({
+        _id: '675000000000000000000002',
+        friendCode: '1',
+        username: '   ',
+      }).username,
+    ).toBeNull();
+    expect(
+      toStatsCardShare({
+        _id: '675000000000000000000003',
+        userId: 'u1',
+        code: '',
+      }).code,
+    ).toBeNull();
+  });
+});
+
+describe('pg-migration/transform sync & domain mapping', () => {
+  it('splits embedded syncs.scores[] and computes order-independent O(1) streaming digest', () => {
     const res = splitSync({
       id: 'sync-1',
       friendCode: '900000000000001',
@@ -51,15 +117,36 @@ describe('pg-migration/transform', () => {
           isNew: false,
           observedAt: '2026-12-02T01:00:00.000Z',
         },
+        {
+          musicId: '200',
+          cid: '200_2',
+          chartIndex: 2,
+          type: 'SD',
+          score: '99.5000%',
+          dxScore: '1800/1900',
+          fc: null,
+          fs: null,
+          rating: 280,
+          isNew: false,
+          observedAt: '2026-12-02T01:00:00.000Z',
+        },
       ],
     });
     expect(res.state.scoreVersion).toBe(12);
     expect(res.state.ownerUserId).toBe('675000000000000000000001');
     expect(res.duplicateCharts).toBe(1);
-    expect(res.scores).toHaveLength(1);
+    expect(res.scores).toHaveLength(2);
     expect(res.scores[0].score).toBe('100.5000%');
     expect(res.scores[0].achievement).toBe(1005000);
-    expect(userScoresDigest(res.scores)).toMatch(/^[0-9a-f]{32}$/);
+
+    const forward = userScoresDigest(res.scores);
+    const reversed = userScoresDigest([...res.scores].reverse());
+    expect(forward).toMatch(/^2:[0-9a-f]{32}$/);
+    expect(forward).toBe(reversed);
+
+    const acc = new StreamingUserScoresDigest();
+    res.scores.forEach((r) => acc.add(r));
+    expect(acc.digest()).toBe(forward);
   });
 
   it('transforms user, job, and score_change documents cleanly', () => {

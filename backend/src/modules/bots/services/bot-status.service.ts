@@ -92,15 +92,14 @@ export class BotStatusService implements OnModuleDestroy {
     const previousMap = new Map(previousDocs.map((d) => [d.friendCode, d]));
 
     const rows = bots.map((bot) => {
-      const prev = previousMap.get(bot.friendCode);
       const friendsUpdatedAt = parseDateOrNull(bot.friendsUpdatedAt);
 
       return {
         friendCode: bot.friendCode,
         available: bot.available,
         lastReportedAt: now,
-        friendCount: bot.friendCount ?? prev?.friendCount ?? null,
-        friendsUpdatedAt: friendsUpdatedAt ?? prev?.friendsUpdatedAt ?? null,
+        friendCount: bot.friendCount ?? null,
+        friendsUpdatedAt,
         workerId: bot.workerId ?? null,
         revision: bot.revision ?? null,
         consumersReady: bot.consumersReady ?? [],
@@ -115,8 +114,15 @@ export class BotStatusService implements OnModuleDestroy {
         set: {
           available: sql`excluded.available`,
           lastReportedAt: sql`excluded.last_reported_at`,
-          friendCount: sql`excluded.friend_count`,
-          friendsUpdatedAt: sql`excluded.friends_updated_at`,
+          friendCount: sql`CASE
+            WHEN excluded.friend_count IS NULL THEN ${botStatuses.friendCount}
+            WHEN ${botStatuses.friendsUpdatedAt} IS NOT NULL
+              AND excluded.friends_updated_at IS NOT NULL
+              AND excluded.friends_updated_at < ${botStatuses.friendsUpdatedAt}
+              THEN ${botStatuses.friendCount}
+            ELSE excluded.friend_count
+          END`,
+          friendsUpdatedAt: sql`GREATEST(excluded.friends_updated_at, ${botStatuses.friendsUpdatedAt})`,
           workerId: sql`excluded.worker_id`,
           revision: sql`excluded.revision`,
           consumersReady: sql`excluded.consumers_ready`,

@@ -117,21 +117,55 @@ export function jsonClean<T = unknown>(value: unknown): T {
   ) as T;
 }
 
-function buffer(value: unknown): Buffer {
+function nonEmptyStr(value: unknown): string | null {
+  const s = str(value);
+  if (s === null) {
+    return null;
+  }
+  return s.trim().length > 0 ? s : null;
+}
+
+export function extractBinary(value: unknown): Buffer {
+  if (value === null || value === undefined) {
+    return Buffer.alloc(0);
+  }
   if (Buffer.isBuffer(value)) {
     return value;
   }
-  const v = value as {
-    buffer?: Uint8Array;
-    value?: (asRaw?: boolean) => Buffer;
-  };
-  if (v && v.buffer instanceof Uint8Array) {
-    return Buffer.from(v.buffer);
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   }
-  if (v && typeof v.value === 'function') {
-    return Buffer.from(v.value(true));
+  if (typeof value === 'object') {
+    const v = value as {
+      buffer?: unknown;
+      position?: unknown;
+      value?: (asRaw?: boolean) => Uint8Array | Buffer;
+      $binary?: { base64?: unknown };
+    };
+    if (v.buffer instanceof Uint8Array) {
+      const end =
+        typeof v.position === 'number' &&
+        v.position >= 0 &&
+        v.position <= v.buffer.byteLength
+          ? v.position
+          : v.buffer.byteLength;
+      return Buffer.from(v.buffer.subarray(0, end));
+    }
+    if (typeof v.value === 'function') {
+      const raw = v.value(true);
+      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+    }
+    if (v.$binary && typeof v.$binary.base64 === 'string') {
+      return Buffer.from(v.$binary.base64, 'base64');
+    }
   }
-  return Buffer.alloc(0);
+  throw new Error(
+    `Unsupported binary value shape in Mongo migration: ${typeof value}`,
+  );
+}
+
+function buffer(value: unknown): Buffer {
+  return extractBinary(value);
 }
 
 /** "100.5000%" -> 1005000 ; null when unparseable. */
@@ -152,7 +186,7 @@ export function toUser(d: MongoDoc): NewUserRow {
   return {
     id: oid(d._id)!,
     friendCode: strOr(d.friendCode),
-    username: str(d.username),
+    username: nonEmptyStr(d.username),
     passwordHash: str(d.passwordHash),
     passwordUpdatedAt: date(d.passwordUpdatedAt),
     divingFishImportToken: str(d.divingFishImportToken),
@@ -356,7 +390,7 @@ export function toStatsCardShare(d: MongoDoc): NewStatsCardShareRow {
   return {
     id: oid(d._id)!,
     userId: strOr(d.userId),
-    code: str(d.code),
+    code: nonEmptyStr(d.code),
     enabled: bool(d.enabled),
     generation: int(d.generation) ?? 0,
     display: jsonClean(d.display ?? {}),
@@ -717,13 +751,73 @@ export function toAutoUpdateRun(d: MongoDoc): NewAutoUpdateRunRow {
   };
 }
 
-/** Order-independent digest of user_scores identity + payload (mirrors the SQL check). */
-export function userScoresDigest(rows: NewUserScoreRow[]): string {
-  const lines = rows
-    .map(
-      (r) =>
-        `${r.friendCode}|${r.musicId}|${r.chartIndex}|${r.score ?? ''}|${r.dxScore ?? ''}|${r.fc ?? ''}|${r.fs ?? ''}`,
-    )
-    .sort();
-  return createHash('md5').update(lines.join('\n')).digest('hex');
+/**
+ * O(1)-memory, order-independent streaming digest of `user_scores` rows.
+ *
+ * Each row hashes its canonical pipe-delimited string with MD5 (128 bits),
+ * splits into two 64-bit signed big-endian integers, and XORs them into
+ * running accumulators alongside an exact row counter.
+ *
+ * Mirrors the exact native single-pass PostgreSQL aggregate:
+ *   `count(*) || ':' || lpad(to_hex(COALESCE(bit_xor(('x'||substr(h,1,16))::bit(64)::bigint), 0)), 16, '0')
+ *                    || lpad(to_hex(COALESCE(bit_xor(('x'||substr(h,17,16))::bit(64)::bigint), 0)), 16, '0')`
+ */
+export class StreamingUserScoresDigest {
+  private xorHi = 0n;
+  private xorLo = 0n;
+  count = 0;
+
+  add(
+    r: Pick<
+      NewUserScoreRow,
+      | 'friendCode'
+      | 'musicId'
+      | 'chartIndex'
+      | 'score'
+      | 'dxScore'
+      | 'fc'
+      | 'fs'
+    >,
+  ): void {
+    const line = `${r.friendCode}|${r.musicId}|${r.chartIndex}|${r.score ?? ''}|${r.dxScore ?? ''}|${r.fc ?? ''}|${r.fs ?? ''}`;
+    const h = createHash('md5').update(line).digest();
+    this.xorHi ^= h.readBigInt64BE(0);
+    this.xorLo ^= h.readBigInt64BE(8);
+    this.count += 1;
+  }
+
+  /** Cancels a previously added row (XOR is self-inverse). */
+  remove(
+    r: Pick<
+      NewUserScoreRow,
+      | 'friendCode'
+      | 'musicId'
+      | 'chartIndex'
+      | 'score'
+      | 'dxScore'
+      | 'fc'
+      | 'fs'
+    >,
+  ): void {
+    const line = `${r.friendCode}|${r.musicId}|${r.chartIndex}|${r.score ?? ''}|${r.dxScore ?? ''}|${r.fc ?? ''}|${r.fs ?? ''}`;
+    const h = createHash('md5').update(line).digest();
+    this.xorHi ^= h.readBigInt64BE(0);
+    this.xorLo ^= h.readBigInt64BE(8);
+    this.count -= 1;
+  }
+
+  digest(): string {
+    const hi = BigInt.asUintN(64, this.xorHi).toString(16).padStart(16, '0');
+    const lo = BigInt.asUintN(64, this.xorLo).toString(16).padStart(16, '0');
+    return `${this.count}:${hi}${lo}`;
+  }
+}
+
+/** Order-independent O(1)-memory digest of user_scores identity + payload. */
+export function userScoresDigest(rows: Iterable<NewUserScoreRow>): string {
+  const acc = new StreamingUserScoresDigest();
+  for (const r of rows) {
+    acc.add(r);
+  }
+  return acc.digest();
 }

@@ -49,10 +49,9 @@ export class AuthService {
       throw new BadRequestException('friendCode is required');
     }
 
-    let user = await this.users.findByFriendCode(normalized);
-    if (!user) {
-      user = await this.users.create({ friendCode: normalized });
-    }
+    const { user } = await this.users.findOrCreateByFriendCode({
+      friendCode: normalized,
+    });
 
     console.log(this.skipAuth);
 

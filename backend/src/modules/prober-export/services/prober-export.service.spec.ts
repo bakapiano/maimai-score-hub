@@ -1,4 +1,6 @@
 /* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import { providerDefault } from '../prober-export.types';
 import {
   classifyProberExportError,
@@ -431,6 +433,78 @@ describe('ProberExportService', () => {
 
       expect(db.insert).not.toHaveBeenCalled();
       expect(db.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('processUnderLease failure recovery', () => {
+    it('resets in-flight provider status from processing to failed before releasing claim on abort', async () => {
+      const { service, users, syncs, updateQueue, updateBuilders } =
+        createHarness();
+      const state = makeState({
+        friendCode: 'fc-manual',
+        divingFishEnabled: true,
+        divingFishLastSuccessVersion: 5,
+      });
+      users.findByFriendCode.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'df-token',
+        lxnsImportToken: null,
+      });
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-manual',
+        scoreVersion: 5,
+        scores: [],
+      });
+      // 1. claim state, 2. claimManualJob, 3. markProvidersProcessing,
+      // 4. markProvidersFailed, 5. completeAttempt, 6. releaseClaim
+      updateQueue.push(
+        [state],
+        [
+          {
+            id: 'manual-job-1',
+            targets: ['divingFish'],
+            createdAt: new Date(),
+          },
+        ],
+        [{ friendCode: 'fc-manual' }],
+        [],
+        [],
+        [],
+      );
+
+      const leaseAbort = new AbortController();
+      leaseAbort.abort(new Error('lease lost mid-export'));
+      const lease = {
+        signal: leaseAbort.signal,
+        assertActive: jest
+          .fn()
+          .mockImplementationOnce(() => undefined)
+          .mockImplementationOnce(() => {
+            throw new Error('lease lost mid-export');
+          }),
+      };
+
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'manual', jobId: 'manual-job-1', friendCode: 'fc-manual' },
+          lease,
+        ),
+      ).rejects.toThrow('lease lost mid-export');
+
+      // Update #3 is markProvidersProcessing, #4 is markProvidersFailed,
+      // #5 is completeAttempt, #6 is releaseClaim.
+      expect(updateBuilders).toHaveLength(6);
+      const failPatch = updateBuilders[3].set.mock.calls[0][0];
+      const failSql = new PgDialect().sqlToQuery(failPatch.providers).sql;
+      expect(failSql).toContain(`= 'processing'`);
+      expect(failSql).toContain(`jsonb_set`);
+      expect(updateBuilders[5].set).toHaveBeenCalledWith({
+        claimToken: null,
+        claimUntil: null,
+        claimedBy: null,
+        heartbeatAt: null,
+      });
     });
   });
 

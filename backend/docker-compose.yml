@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    shm_size: 512m
     # Server 5 has 8GB RAM total: 1GB shared_buffers leaves comfortable
     # headroom for OS page cache, connections, and maintenance_work_mem=256MB
     # under the 2.5GB container cap while keeping hot indexes (~350MB) resident.

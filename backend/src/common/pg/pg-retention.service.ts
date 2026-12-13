@@ -1,15 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import type { PoolClient } from 'pg';
 
 import { PgService } from './pg.service';
 
 /**
  * Retention rules replacing the former MongoDB TTL indexes.
- * Each rule deletes in bounded batches to keep lock time and WAL small.
+ * Each rule deletes in bounded batches using `ctid` + `FOR UPDATE SKIP LOCKED`
+ * under a cross-replica PG session advisory lock so replicas never collide or
+ * deadlock, and failures in one table never starve later tables.
  */
 export interface PgRetentionRule {
   table: string;
-  /** Primary-key column(s) used for batched deletes. */
+  /** Primary-key column(s) retained for documentation/compatibility. */
   key: string;
   /** SQL predicate selecting expired rows. */
   where: string;
@@ -47,6 +50,7 @@ export const PG_RETENTION_RULES: readonly PgRetentionRule[] = [
 
 const BATCH_SIZE = 5000;
 const MAX_BATCHES_PER_RULE = 40;
+const RETENTION_LOCK_KEY = 'pg_retention_purge';
 
 @Injectable()
 export class PgRetentionService {
@@ -83,40 +87,102 @@ export class PgRetentionService {
     }
     this.running = true;
     const deleted: Record<string, number> = {};
+    let client: PoolClient | null = null;
+    let lockHeld = false;
+    let destroyClient = false;
+
     try {
+      client = await this.pg.pool.connect();
+      const { rows } = await client.query<{ locked: boolean }>(
+        `SELECT pg_try_advisory_lock(hashtext($1)) AS locked`,
+        [RETENTION_LOCK_KEY],
+      );
+      if (!rows[0]?.locked) {
+        return {};
+      }
+      lockHeld = true;
+
       for (const rule of PG_RETENTION_RULES) {
-        let total = 0;
-        for (let batch = 0; batch < MAX_BATCHES_PER_RULE; batch += 1) {
-          const result = await this.pg.pool.query(
-            `DELETE FROM ${rule.table}
-              WHERE ${rule.key} IN (
-                SELECT ${rule.key} FROM ${rule.table}
-                 WHERE ${rule.where}
-                 LIMIT ${BATCH_SIZE}
-              )`,
-          );
-          const count = result.rowCount ?? 0;
-          total += count;
-          if (count < BATCH_SIZE) {
-            break;
-          }
+        const count = await this.purgeRule(client, rule, () => {
+          destroyClient = true;
+        });
+        if (count > 0) {
+          deleted[rule.table] = count;
         }
-        if (total > 0) {
-          deleted[rule.table] = total;
+        if (destroyClient) {
+          break;
         }
       }
       if (Object.keys(deleted).length > 0) {
         this.logger.log(`PG retention purged ${JSON.stringify(deleted)}`);
       }
     } catch (error) {
+      destroyClient = true;
       this.logger.error(
         `PG retention purge failed: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
     } finally {
+      if (client) {
+        if (lockHeld && !destroyClient) {
+          try {
+            await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [
+              RETENTION_LOCK_KEY,
+            ]);
+          } catch {
+            destroyClient = true;
+          }
+        }
+        client.release(destroyClient);
+      }
       this.running = false;
     }
     return deleted;
+  }
+
+  private async purgeRule(
+    client: PoolClient,
+    rule: PgRetentionRule,
+    markDestroy: () => void,
+  ): Promise<number> {
+    let total = 0;
+    try {
+      for (let batch = 0; batch < MAX_BATCHES_PER_RULE; batch += 1) {
+        await client.query('BEGIN');
+        try {
+          await client.query('SET LOCAL statement_timeout = 0');
+          const result = await client.query(
+            `DELETE FROM ${rule.table}
+              WHERE ctid IN (
+                SELECT ctid FROM ${rule.table}
+                 WHERE ${rule.where}
+                 LIMIT ${BATCH_SIZE}
+                 FOR UPDATE SKIP LOCKED
+              )`,
+          );
+          await client.query('COMMIT');
+          const count = result.rowCount ?? 0;
+          total += count;
+          if (count < BATCH_SIZE) {
+            break;
+          }
+        } catch (batchErr) {
+          try {
+            await client.query('ROLLBACK');
+          } catch {
+            markDestroy();
+          }
+          throw batchErr;
+        }
+      }
+    } catch (error) {
+      this.logger.error(
+        `PG retention rule failed for ${rule.table}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    return total;
   }
 }

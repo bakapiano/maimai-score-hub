@@ -786,6 +786,8 @@ export class ProberExportService implements OnModuleInit {
     heartbeat.unref?.();
 
     let attemptId: string | null = null;
+    let processingTargets: ProberExportProvider[] = [];
+    let publishedStateResult = false;
     try {
       const [user, snapshot] = await Promise.all([
         this.users.findByFriendCode(
@@ -826,6 +828,7 @@ export class ProberExportService implements OnModuleInit {
         targets,
         snapshot.scoreVersion,
       );
+      processingTargets = targets;
       const executions = new Map<ProberExportProvider, ProviderExecution>();
       for (const target of targets) {
         lease.assertActive();
@@ -858,6 +861,7 @@ export class ProberExportService implements OnModuleInit {
         executions,
         providersBefore: state.providers,
       });
+      publishedStateResult = true;
       await this.completeAttempt(
         attemptId,
         claimToken,
@@ -868,6 +872,15 @@ export class ProberExportService implements OnModuleInit {
       );
       return 'done';
     } catch (error) {
+      const reason = errorMessage(error);
+      if (processingTargets.length > 0 && !publishedStateResult) {
+        await this.markProvidersFailed(
+          data.friendCode,
+          claimToken,
+          processingTargets,
+          reason,
+        ).catch(() => undefined);
+      }
       if (attemptId) {
         await this.completeAttempt(
           attemptId,
@@ -875,7 +888,7 @@ export class ProberExportService implements OnModuleInit {
           null,
           'failed',
           {},
-          errorMessage(error),
+          reason,
         ).catch(() => undefined);
       }
       throw error;
@@ -1409,6 +1422,50 @@ export class ProberExportService implements OnModuleInit {
     if (updated.length !== 1) {
       throw new Error('export claim lost');
     }
+  }
+
+  private async markProvidersFailed(
+    friendCode: string,
+    claimToken: string,
+    targets: ProberExportProvider[],
+    message: string,
+  ): Promise<void> {
+    if (!targets.length) {
+      return;
+    }
+    const now = new Date();
+    let providersExpr: SQL = sql`${proberExportStates.providers}`;
+    const patchJson = JSON.stringify({
+      status: 'failed',
+      error: message,
+      updatedAt: now.toISOString(),
+    });
+    for (const target of targets) {
+      const targetLiteral = target === 'divingFish' ? 'divingFish' : 'lxns';
+      const pathLiteral = `{${targetLiteral}}`;
+      providersExpr = sql`CASE
+        WHEN ${providersExpr}->${targetLiteral}->>'status' = 'processing'
+        THEN jsonb_set(
+          ${providersExpr},
+          ${pathLiteral}::text[],
+          COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb,
+          true
+        )
+        ELSE ${providersExpr}
+      END`;
+    }
+
+    await this.pg.db
+      .update(proberExportStates)
+      .set({
+        providers: providersExpr as unknown as ProberExportProviders,
+      })
+      .where(
+        and(
+          eq(proberExportStates.friendCode, friendCode),
+          eq(proberExportStates.claimToken, claimToken),
+        ),
+      );
   }
 
   private async renewClaim(

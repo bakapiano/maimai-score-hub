@@ -34,12 +34,20 @@ describe('BotStatusService routing registration', () => {
       expect(insertedRows[0]).toMatchObject({
         friendCode: '123',
         available: true,
-        friendCount: 1,
+        friendCount: null,
+        friendsUpdatedAt: null,
         workerId: null,
         revision: null,
         consumersReady: [],
       });
       expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+      const conflictConfig = (
+        onConflictDoUpdate.mock.calls as unknown as Array<
+          [{ set: Record<string, unknown> }]
+        >
+      )[0][0];
+      expect(conflictConfig.set.friendCount).toBeDefined();
+      expect(conflictConfig.set.friendsUpdatedAt).toBeDefined();
     } finally {
       service.onModuleDestroy();
     }

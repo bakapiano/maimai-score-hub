@@ -477,8 +477,15 @@ export class AuthSessionService {
     const activeIds = deleted
       .filter((row) => row.revokedAt === null)
       .map((row) => row.id);
-    await Promise.all(activeIds.map((id) => this.markSessionRevoked(id)));
+    await this.markSessionsRevoked(activeIds);
     return deleted.length;
+  }
+
+  async markSessionsRevoked(sessionIds: ReadonlyArray<string>): Promise<void> {
+    if (sessionIds.length === 0) {
+      return;
+    }
+    await Promise.all(sessionIds.map((id) => this.markSessionRevoked(id)));
   }
 
   async isSessionRevoked(sid: string): Promise<boolean> {

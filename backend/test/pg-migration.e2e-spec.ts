@@ -31,6 +31,9 @@ import type { App } from 'supertest/types';
 
 import { AppModule } from '../src/app.module';
 import { PgService } from '../src/common/pg/pg.service';
+import { ensureScoreChangePartitions } from '../src/common/pg/score-change-partitions';
+import { computePgUserScoresDigest } from '../src/scripts/migrate-mongo-to-pg';
+import { StreamingUserScoresDigest } from '../src/scripts/pg-migration/transform';
 import {
   botStatuses,
   jobs,
@@ -769,5 +772,65 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
         2,
       ),
     );
+  });
+
+  it('7. Self-heals stray score_changes_default rows on partition creation & matches O(1) PG bit_xor digest', async () => {
+    const strayId = `stray-default-${Date.now()}`;
+    const targetMonth = new Date('2030-05-01T00:00:00Z');
+    const strayObservedAt = new Date('2030-05-15T12:00:00Z');
+
+    // Clean any leftover test partition first
+    await pg.pool.query(`DROP TABLE IF EXISTS score_changes_p2030_05`);
+    try {
+      // Insert a future row that lands inside score_changes_default
+      await pg.db.insert(scoreChanges).values({
+        id: strayId,
+        changeSetId: 'cs-stray',
+        friendCode: syntheticFriendCode,
+        observedAt: strayObservedAt,
+        sourceType: 'manual_score_update',
+        sourceId: strayId,
+        syncId: 'sync-stray',
+        afterScoreVersion: 1,
+        musicId: '100',
+        chartIndex: 3,
+        type: 'DX',
+        changedFields: ['score'],
+      });
+
+      const inDefaultBefore = await pg.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM score_changes_default WHERE id = $1`,
+        [strayId],
+      );
+      expect(Number(inDefaultBefore[0].c)).toBe(1);
+
+      // Creating score_changes_p2030_05 must drain score_changes_default cleanly (no 23514!)
+      const partRes = await ensureScoreChangePartitions(pg.pool, {
+        from: targetMonth,
+        to: targetMonth,
+      });
+      expect(partRes.created).toContain('score_changes_p2030_05');
+      expect(partRes.drainedFromDefault).toBeGreaterThanOrEqual(1);
+
+      const inNewPart = await pg.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM score_changes_p2030_05 WHERE id = $1`,
+        [strayId],
+      );
+      expect(Number(inNewPart[0].c)).toBe(1);
+    } finally {
+      await pg.pool.query(`DROP TABLE IF EXISTS score_changes_p2030_05`);
+      await pg.pool.query(`DELETE FROM score_changes_default WHERE id = $1`, [
+        strayId,
+      ]);
+    }
+
+    // Verify StreamingUserScoresDigest matches native PG bit_xor SQL digest bit-for-bit
+    const pgDigest = await computePgUserScoresDigest(pg.pool);
+    const allRows = await pg.db.select().from(userScores);
+    const jsAcc = new StreamingUserScoresDigest();
+    for (const r of allRows) {
+      jsAcc.add(r);
+    }
+    expect(pgDigest).toBe(jsAcc.digest());
   });
 });
