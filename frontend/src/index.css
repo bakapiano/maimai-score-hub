@@ -12,6 +12,13 @@
   --msh-enter-offset: 4px;
 }
 
+body {
+  font-variant-numeric: tabular-nums;
+  font-synthesis-weight: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
 .msh-safe-header {
   background-color: var(--mantine-color-body);
 }
