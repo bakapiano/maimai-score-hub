@@ -15,6 +15,9 @@ export class DailyProductMetricsEntity {
   dauSync!: number;
 
   @Prop({ type: Number, default: 0 })
+  dauScore!: number;
+
+  @Prop({ type: Number, default: 0 })
   dauLogin!: number;
 
   @Prop({ type: Number, default: 0 })
@@ -27,6 +30,9 @@ export class DailyProductMetricsEntity {
   wauSync!: number;
 
   @Prop({ type: Number, default: 0 })
+  wauScore!: number;
+
+  @Prop({ type: Number, default: 0 })
   wauLogin!: number;
 
   @Prop({ type: Number, default: 0 })
@@ -37,6 +43,9 @@ export class DailyProductMetricsEntity {
 
   @Prop({ type: Number, default: 0 })
   mauSync!: number;
+
+  @Prop({ type: Number, default: 0 })
+  mauScore!: number;
 
   @Prop({ type: Number, default: 0 })
   mauLogin!: number;
