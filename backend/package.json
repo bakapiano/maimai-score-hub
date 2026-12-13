@@ -46,7 +46,6 @@
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/schedule": "^5.0.0",
     "@simplewebauthn/server": "^13.3.2",
-    "bullmq": "^5.79.1",
     "cache-manager": "^7.2.7",
     "cron": "^3.1.7",
     "jsqr": "^1.4.0",

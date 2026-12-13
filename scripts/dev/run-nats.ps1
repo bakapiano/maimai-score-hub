@@ -14,7 +14,9 @@ if (-not (Test-Path -LiteralPath $nats)) {
 }
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$natsArgs = @("-c", $conf, "-l", $logFile)
+$jsStoreDir = Join-Path $logDir "nats-jetstream"
+New-Item -ItemType Directory -Force -Path $jsStoreDir | Out-Null
+$natsArgs = @("-c", $conf, "-sd", $jsStoreDir, "-l", $logFile)
 if (-not [string]::IsNullOrWhiteSpace($env:NATS_TOKEN)) {
   $natsArgs += @("--auth", $env:NATS_TOKEN)
 }

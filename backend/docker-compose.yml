@@ -52,10 +52,10 @@ services:
       - '${REDIS_PASSWORD:?REDIS_PASSWORD must be set for production Redis}'
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set for production Redis}
-    # Workers run on separate hosts and need this BullMQ Redis endpoint.
-    # Keep the published port restricted to worker IPs in the cloud firewall.
+    # Redis is now backend-local only (cache, leases, local prober-export queue);
+    # remote DXNet and SDGB workers connect exclusively over NATS TLS (:4222).
     ports:
-      - '${REDIS_BIND:-0.0.0.0}:${REDIS_PORT:-6379}:6379'
+      - '${REDIS_BIND:-127.0.0.1}:${REDIS_PORT:-6379}:6379'
     volumes:
       - redis_data:/data
     healthcheck:
@@ -78,10 +78,10 @@ services:
     deploy:
       resources:
         limits:
-          memory: 128M
+          memory: 192M
         reservations:
           memory: 32M
-    mem_limit: 128m
+    mem_limit: 192m
     mem_reservation: 32m
     environment:
       NATS_TOKEN: ${NATS_TOKEN:?NATS_TOKEN must be set for production NATS}
@@ -91,6 +91,7 @@ services:
     volumes:
       - ./nats/nats-prod.conf:/etc/nats/nats-prod.conf:ro
       - ${NATS_TLS_DIR:-/etc/maimai-score-hub/tls/api.maiscorehub.bakapiano.com}:/etc/nats/tls:ro
+      - nats_data:/data/jetstream
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8222/healthz | grep -q ok']
       interval: 10s
@@ -144,7 +145,6 @@ services:
       NATS_TOKEN: ${NATS_TOKEN:-}
       NATS_TLS_ENABLED: ${NATS_TLS_ENABLED:-true}
       NATS_TLS_SERVERNAME: ${NATS_TLS_SERVERNAME:-api.maiscorehub.bakapiano.com}
-      BULLMQ_PREFIX: ${BULLMQ_PREFIX:-}
       DXNET_DISPATCH_SWEEP_INTERVAL_MS: ${DXNET_DISPATCH_SWEEP_INTERVAL_MS:-30000}
       DXNET_BOT_FRIEND_LIMIT: ${DXNET_BOT_FRIEND_LIMIT:-80}
       PROBER_EXPORT_CONCURRENCY: ${PROBER_EXPORT_CONCURRENCY:-32}
@@ -231,3 +231,4 @@ services:
 volumes:
   mongo_data:
   redis_data:
+  nats_data:

@@ -42,7 +42,10 @@ export class Worker {
     this.queues = new DxnetQueueFleet(
       (delivery) => this.processDelivery(delivery),
       (deliveryId) =>
-        this.active.abort(deliveryId, new Error("BullMQ lock renewal failed")),
+        this.active.abort(
+          deliveryId,
+          new Error("NATS JetStream ack heartbeat failed"),
+        ),
     );
     const sharedEligibility = new SharedEligibility(this.queues);
     this.processor = new DxnetJobProcessor(this.active, sharedEligibility);

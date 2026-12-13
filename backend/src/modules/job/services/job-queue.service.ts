@@ -6,28 +6,52 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
-import { Queue, QueueEvents } from 'bullmq';
 import type { Model } from 'mongoose';
+import {
+  DiscardPolicy,
+  RetentionPolicy,
+  StorageType,
+  StringCodec,
+  type JetStreamClient,
+  type JetStreamManager,
+  type StreamConfig,
+} from 'nats';
 
 import {
-  DXNET_EXECUTION_LANES,
+  DXNET_JETSTREAM_STREAM,
+  DXNET_JETSTREAM_SUBJECT_PREFIX,
   getDxnetDeliveryJobId,
-  getDxnetPinnedQueueName,
-  getDxnetSharedQueueName,
-  parseDxnetDeliveryJobId,
-  toDxnetBullmqPriority,
+  getDxnetPinnedSubject,
+  getDxnetSharedSubject,
   type DxnetWorkerJobData,
 } from '@maimai-score-hub/shared';
-import {
-  DEFAULT_WORKER_JOB_OPTIONS,
-  createBullmqQueueOptions,
-} from '../../../common/bullmq/bullmq.config';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
-import { BotStatusService } from '../../bots/services/bot-status.service';
+import { SdgbNatsClientService } from '../../sdgb-worker/services/sdgb-nats-client.service';
 import { JobEntity } from '../schemas/job.schema';
 import { TERMINAL_STATUSES } from './job.constants';
+
+const sc = StringCodec();
+
+const NANOS_PER_MS = 1_000_000;
+const DXNET_STREAM_MAX_AGE_NS = 24 * 60 * 60 * 1_000 * NANOS_PER_MS;
+const DXNET_STREAM_DUPLICATE_WINDOW_NS = 2 * 60 * 1_000 * NANOS_PER_MS;
+const DXNET_DELIVERY_TRACKER_TTL_SECONDS = 24 * 60 * 60;
+
+export function buildDxnetStreamConfig(): Partial<StreamConfig> {
+  return {
+    name: DXNET_JETSTREAM_STREAM,
+    subjects: [`${DXNET_JETSTREAM_SUBJECT_PREFIX}.>`],
+    retention: RetentionPolicy.Workqueue,
+    storage: StorageType.File,
+    discard: DiscardPolicy.Old,
+    max_age: DXNET_STREAM_MAX_AGE_NS,
+    duplicate_window: DXNET_STREAM_DUPLICATE_WINDOW_NS,
+    max_msgs: 100_000,
+    max_bytes: 256 * 1024 * 1024,
+  };
+}
 
 function getPositiveInt(
   config: ConfigService,
@@ -46,14 +70,33 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function isStreamNotFoundError(err: unknown): boolean {
+  const msg = errorMessage(err).toLowerCase();
+  const code = (err as { code?: unknown; api_error?: { err_code?: number } })
+    ?.api_error?.err_code;
+  return (
+    code === 10059 || msg.includes('stream not found') || msg.includes('404')
+  );
+}
+
+function isMessageNotFoundError(err: unknown): boolean {
+  const msg = errorMessage(err).toLowerCase();
+  const code = (err as { api_error?: { err_code?: number } })?.api_error
+    ?.err_code;
+  return (
+    code === 10037 ||
+    msg.includes('no message found') ||
+    msg.includes('message not found') ||
+    msg.includes('404')
+  );
+}
+
 type QueueRepairCursor = { createdAt: Date; id: string };
+type TrackedDeliveryRecord = { seq: number; subject: string };
 
 @Injectable()
 export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(JobQueueService.name);
-  private readonly queueOptions: ReturnType<typeof createBullmqQueueOptions>;
-  private readonly queues = new Map<string, Queue<DxnetWorkerJobData>>();
-  private readonly queueEvents = new Map<string, QueueEvents>();
   private readonly queueRepairIntervalMs: number;
   private readonly queueRepairStartupDelayMs: number;
   private readonly queueRepairMinAgeMs: number;
@@ -63,16 +106,17 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private queueRepairInterval: NodeJS.Timeout | null = null;
   private queueRepairStartupTimer: NodeJS.Timeout | null = null;
   private deadlineSweepInterval: NodeJS.Timeout | null = null;
+  private streamReady = false;
+  private ensureStreamPromise: Promise<void> | null = null;
 
   constructor(
     @InjectModel(JobEntity.name)
     private readonly jobModel: Model<JobEntity>,
-    private readonly botStatus: BotStatusService,
     private readonly leases: RedisLeaseService,
     private readonly redis: RedisService,
+    private readonly natsClient: SdgbNatsClientService,
     config: ConfigService,
   ) {
-    this.queueOptions = createBullmqQueueOptions(config);
     this.queueRepairIntervalMs = getPositiveInt(
       config,
       'DXNET_QUEUE_REPAIR_INTERVAL_MS',
@@ -107,19 +151,11 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     await this.retireRemovedJobTypes();
-    for (const lane of DXNET_EXECUTION_LANES) {
-      this.ensureQueueEvents(getDxnetSharedQueueName(lane));
-    }
     try {
-      const bots = await this.botStatus.getAll();
-      for (const bot of bots) {
-        for (const lane of DXNET_EXECUTION_LANES) {
-          this.ensureQueueEvents(getDxnetPinnedQueueName(bot.friendCode, lane));
-        }
-      }
+      await this.ensureStream();
     } catch (err) {
       this.logger.warn(
-        `failed to initialize dxnet queue events: ${errorMessage(err)}`,
+        `failed to initialize DXNet JetStream stream on startup (will retry on publish): ${errorMessage(err)}`,
       );
     }
 
@@ -160,7 +196,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  onModuleDestroy(): void {
     if (this.queueRepairStartupTimer) {
       clearTimeout(this.queueRepairStartupTimer);
     }
@@ -170,161 +206,166 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     if (this.deadlineSweepInterval) {
       clearInterval(this.deadlineSweepInterval);
     }
-    await Promise.all([
-      ...[...this.queues.values()].map((queue) => queue.close()),
-      ...[...this.queueEvents.values()].map((events) => events.close()),
-    ]);
   }
 
   async enqueueWorkerJob(job: JobEntity): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
     }
-    await this.enqueueV2(job);
+    const { subject, deliveryId } = this.deliveryTarget(job);
+    await this.publishDelivery(job, subject, deliveryId, deliveryId);
   }
 
   async promoteOrEnqueueWorkerJob(job: JobEntity): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
     }
-    const { queueName, deliveryId } = this.deliveryTarget(job);
-    const queue = this.getQueue(queueName);
-    const queued = await queue.getJob(deliveryId);
-    if (queued) {
-      const state = await queued.getState();
-      if (state === 'delayed') {
-        await queued.promote();
-        return;
-      }
-      if (state !== 'failed' && state !== 'completed') {
-        return;
-      }
-      await queued.remove();
-    }
-    await this.enqueueWorkerJob(job);
+    const { subject, deliveryId } = this.deliveryTarget(job);
+    await this.removeCurrentDelivery(job).catch((err) => {
+      this.logger.warn(
+        `failed to delete prior DXNet delivery ${deliveryId} before wake: ${errorMessage(err)}`,
+      );
+    });
+    // Use a distinct msgID so JetStream's dedup window never swallows a user wake.
+    const wakeMsgId = `${deliveryId}-w${Date.now()}`;
+    await this.publishDelivery(job, subject, deliveryId, wakeMsgId);
   }
 
   async removeCurrentDelivery(job: JobEntity): Promise<void> {
-    const { queueName, deliveryId } = this.deliveryTarget(job);
-    const queued = await this.getQueue(queueName).getJob(deliveryId);
-    if (!queued) {
+    const { deliveryId } = this.deliveryTarget(job);
+    const trackerKey = this.deliveryTrackerKey(deliveryId);
+    const tracked = await this.redis.getJson<TrackedDeliveryRecord>(trackerKey);
+    if (!tracked || typeof tracked.seq !== 'number') {
       return;
     }
-    const state = await queued.getState();
-    if (state !== 'active') {
-      await queued.remove();
+    try {
+      const jsm = await this.getJetStreamManager();
+      await jsm.streams.deleteMessage(DXNET_JETSTREAM_STREAM, tracked.seq);
+    } catch (err) {
+      if (!isMessageNotFoundError(err) && !isStreamNotFoundError(err)) {
+        throw err;
+      }
+    } finally {
+      await this.redis.del(trackerKey).catch(() => undefined);
     }
   }
 
-  private async enqueueV2(job: JobEntity): Promise<void> {
+  private async publishDelivery(
+    job: JobEntity,
+    subject: string,
+    deliveryId: string,
+    msgID: string,
+  ): Promise<void> {
     const routing = job.routing;
     if (!routing || routing.version !== 2) {
       throw new Error(`DXNet job ${job.id} has invalid v2 routing`);
     }
-    const { queueName, deliveryId } = this.deliveryTarget(job);
-    const delay = job.runAt ? Math.max(0, job.runAt.getTime() - Date.now()) : 0;
-    await this.getQueue(queueName).add(
-      'dxnet-v2-job',
-      { jobId: job.id, deliveryEpoch: routing.deliveryEpoch },
-      {
-        jobId: deliveryId,
-        delay,
-        priority: toDxnetBullmqPriority(job.priority),
-      },
-    );
+    await this.ensureStream();
+    const js = await this.getJetStream();
+    const payload: DxnetWorkerJobData = {
+      jobId: job.id,
+      deliveryEpoch: routing.deliveryEpoch,
+    };
+    const ack = await js.publish(subject, sc.encode(JSON.stringify(payload)), {
+      msgID,
+    });
+    if (typeof ack?.seq === 'number' && ack.seq > 0) {
+      await this.redis
+        .setJson(
+          this.deliveryTrackerKey(deliveryId),
+          { seq: ack.seq, subject } satisfies TrackedDeliveryRecord,
+          { ttlSeconds: DXNET_DELIVERY_TRACKER_TTL_SECONDS },
+        )
+        .catch(() => undefined);
+    }
   }
 
   private deliveryTarget(job: JobEntity): {
-    queueName: string;
+    subject: string;
     deliveryId: string;
   } {
     const routing = job.routing;
     if (routing?.version !== 2) {
       throw new Error(`DXNet job ${job.id} has no routing v2 metadata`);
     }
-    const queueName =
+    const subject =
       routing.deliveryMode === 'shared'
-        ? getDxnetSharedQueueName(routing.lane)
+        ? getDxnetSharedSubject(routing.lane)
         : job.botUserFriendCode
-          ? getDxnetPinnedQueueName(job.botUserFriendCode, routing.lane)
+          ? getDxnetPinnedSubject(job.botUserFriendCode, routing.lane)
           : null;
-    if (!queueName) {
+    if (!subject) {
       throw new Error(`DXNet pinned job ${job.id} has no botUserFriendCode`);
     }
     return {
-      queueName,
+      subject,
       deliveryId: getDxnetDeliveryJobId(job.id, routing.deliveryEpoch),
     };
   }
 
-  private getQueue(queueName: string): Queue<DxnetWorkerJobData> {
-    const existing = this.queues.get(queueName);
-    if (existing) {
-      return existing;
-    }
-    const queue = new Queue<DxnetWorkerJobData>(queueName, {
-      ...this.queueOptions,
-      defaultJobOptions: DEFAULT_WORKER_JOB_OPTIONS,
-    });
-    this.queues.set(queueName, queue);
-    this.ensureQueueEvents(queueName);
-    return queue;
+  private deliveryTrackerKey(deliveryId: string): string {
+    return this.redis.key(`dxnet:js-delivery:${deliveryId}`);
   }
 
-  private ensureQueueEvents(queueName: string): void {
-    if (this.queueEvents.has(queueName)) {
+  private async getJetStream(): Promise<JetStreamClient> {
+    const nc = await this.natsClient.getConnection();
+    return nc.jetstream();
+  }
+
+  private async getJetStreamManager(): Promise<JetStreamManager> {
+    const nc = await this.natsClient.getConnection();
+    return nc.jetstreamManager();
+  }
+
+  private async ensureStream(): Promise<void> {
+    if (this.streamReady) {
       return;
     }
-    const events = new QueueEvents(queueName, this.queueOptions);
-    events.on('failed', ({ jobId, failedReason }) => {
-      if (!jobId) {
-        return;
-      }
-      void this.markBullmqJobFailed(jobId, failedReason).catch((err) => {
-        this.logger.warn(
-          `failed to mirror BullMQ failure for ${queueName}/${jobId}: ${errorMessage(err)}`,
-        );
+    if (!this.ensureStreamPromise) {
+      this.ensureStreamPromise = this.ensureStreamInternal().finally(() => {
+        this.ensureStreamPromise = null;
       });
-    });
-    events.on('stalled', ({ jobId }) => {
-      this.logger.warn(
-        `DXNet BullMQ job stalled queue=${queueName} job=${jobId}`,
-      );
-    });
-    events.on('error', (err) => {
-      this.logger.warn(
-        `DXNet BullMQ queue events error queue=${queueName}: ${err.message}`,
-      );
-    });
-    this.queueEvents.set(queueName, events);
+    }
+    return this.ensureStreamPromise;
   }
 
-  private async markBullmqJobFailed(
-    deliveryJobId: string,
-    failedReason?: string,
-  ): Promise<void> {
-    const parsed = parseDxnetDeliveryJobId(deliveryJobId);
-    if (!parsed) {
-      this.logger.warn(`Ignoring malformed DXNet delivery id ${deliveryJobId}`);
+  private async ensureStreamInternal(): Promise<void> {
+    const jsm = await this.getJetStreamManager();
+    try {
+      await jsm.streams.info(DXNET_JETSTREAM_STREAM);
+      this.streamReady = true;
       return;
+    } catch (err) {
+      if (!isStreamNotFoundError(err)) {
+        throw err;
+      }
     }
-    await this.jobModel.updateOne(
-      {
-        id: parsed.jobId,
-        'routing.version': 2,
-        'routing.deliveryEpoch': parsed.deliveryEpoch,
-        completionPending: { $ne: true },
-        status: { $nin: TERMINAL_STATUSES },
-      },
-      {
-        $set: {
-          status: 'failed',
-          runAt: null,
-          error: failedReason || 'BullMQ job failed',
-          updatedAt: new Date(),
-        },
-      },
+    await jsm.streams.add(buildDxnetStreamConfig());
+    this.streamReady = true;
+    this.logger.log(
+      `Created NATS JetStream stream ${DXNET_JETSTREAM_STREAM} (${DXNET_JETSTREAM_SUBJECT_PREFIX}.>)`,
     );
+  }
+
+  private async isDeliveryPresent(deliveryId: string): Promise<boolean> {
+    const tracked = await this.redis.getJson<TrackedDeliveryRecord>(
+      this.deliveryTrackerKey(deliveryId),
+    );
+    if (!tracked || typeof tracked.seq !== 'number') {
+      return false;
+    }
+    try {
+      const jsm = await this.getJetStreamManager();
+      await jsm.streams.getMessage(DXNET_JETSTREAM_STREAM, {
+        seq: tracked.seq,
+      });
+      return true;
+    } catch (err) {
+      if (isMessageNotFoundError(err) || isStreamNotFoundError(err)) {
+        return false;
+      }
+      throw err;
+    }
   }
 
   private async runQueueRepair(): Promise<void> {
@@ -356,7 +397,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (repaired > 0) {
-      this.logger.warn(`repaired ${repaired} missing dxnet BullMQ jobs`);
+      this.logger.warn(`repaired ${repaired} missing dxnet JetStream jobs`);
     }
     await this.persistQueueRepairCursor(
       cursorKey,
@@ -412,14 +453,9 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
 
   private async repairQueuedJob(snapshot: JobEntity): Promise<boolean> {
     try {
-      const { queueName, deliveryId } = this.deliveryTarget(snapshot);
-      const existing = await this.getQueue(queueName).getJob(deliveryId);
-      if (existing) {
-        const state = await existing.getState();
-        if (state !== 'failed' && state !== 'completed') {
-          return false;
-        }
-        await existing.remove();
+      const { deliveryId } = this.deliveryTarget(snapshot);
+      if (await this.isDeliveryPresent(deliveryId)) {
+        return false;
       }
       if (snapshot.routing?.version !== 2) {
         return false;
@@ -463,7 +499,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
       return true;
     } catch (err) {
       this.logger.warn(
-        `failed to repair missing dxnet BullMQ job ${snapshot.id}: ${errorMessage(err)}`,
+        `failed to repair missing dxnet JetStream job ${snapshot.id}: ${errorMessage(err)}`,
       );
       return false;
     }

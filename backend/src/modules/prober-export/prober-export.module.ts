@@ -11,11 +11,13 @@ import {
   ProberExportStateEntity,
   ProberExportStateSchema,
 } from './schemas/prober-export-state.schema';
+import { SdgbWorkerModule } from '../sdgb-worker/sdgb-worker.module';
 import { SyncModule } from '../sync/sync.module';
 import { UsersModule } from '../users/users.module';
 
 @Module({
   imports: [
+    forwardRef(() => SdgbWorkerModule),
     forwardRef(() => SyncModule),
     forwardRef(() => UsersModule),
     MongooseModule.forFeature([

@@ -70,8 +70,11 @@ export const WORKER_DEFAULTS = {
     "BOT_FRIEND_LIST_REFRESH_INTERVAL_MS",
     5 * 60_000,
   ),
-  /** BullMQ job 因 bot 暂不可用而延后重试的时间 (ms) */
-  queueRetryDelayMs: getEnvInt("BULLMQ_JOB_RETRY_DELAY_MS", 5_000),
+  /** Job 因 bot 暂不可用而延后重试的时间 (ms) */
+  queueRetryDelayMs: getEnvInt(
+    "DXNET_QUEUE_RETRY_DELAY_MS",
+    getEnvInt("BULLMQ_JOB_RETRY_DELAY_MS", 5_000),
+  ),
 } as const;
 
 const env = process.env.NODE_ENV || "dev";

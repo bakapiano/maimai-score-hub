@@ -1,18 +1,6 @@
 /* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
 import { Types } from 'mongoose';
 
-jest.mock('bullmq', () => ({
-  Queue: jest.fn().mockImplementation(() => ({
-    getJob: jest.fn().mockResolvedValue(null),
-    add: jest.fn().mockResolvedValue(undefined),
-    close: jest.fn().mockResolvedValue(undefined),
-  })),
-  QueueEvents: jest.fn().mockImplementation(() => ({
-    on: jest.fn(),
-    close: jest.fn().mockResolvedValue(undefined),
-  })),
-}));
-
 import { providerDefault } from '../schemas/prober-export-state.schema';
 import {
   classifyProberExportError,
@@ -80,6 +68,19 @@ function createHarness() {
   const observability = {
     recordJobTimelineEvent: jest.fn(),
   };
+  const publish = jest.fn().mockResolvedValue({ seq: 1, duplicate: false });
+  const streams = {
+    info: jest
+      .fn()
+      .mockResolvedValue({ config: { name: 'PROBER_EXPORT_JOBS' } }),
+    add: jest.fn().mockResolvedValue({}),
+  };
+  const natsClient = {
+    getConnection: jest.fn().mockResolvedValue({
+      jetstream: jest.fn(() => ({ publish })),
+      jetstreamManager: jest.fn().mockResolvedValue({ streams }),
+    }),
+  };
   const config = {
     get: jest.fn((_key: string, fallback?: unknown) => fallback),
   };
@@ -92,12 +93,9 @@ function createHarness() {
     leases as never,
     redis as never,
     observability as never,
+    natsClient as never,
     config as never,
   );
-  const queue = (service as any).queue as {
-    getJob: jest.Mock;
-    add: jest.Mock;
-  };
 
   return {
     service,
@@ -107,7 +105,7 @@ function createHarness() {
     syncs,
     leases,
     redis,
-    queue,
+    publish,
   };
 }
 
@@ -171,7 +169,7 @@ describe('ProberExportService', () => {
     });
 
     it('performs zero stateModel writes during reconcileOnce and wakes only stale users', async () => {
-      const { service, stateModel, syncs, queue, redis } = createHarness();
+      const { service, stateModel, syncs, publish, redis } = createHarness();
       (service as any).bootstrapComplete = true;
       const upToDate = makeState({
         friendCode: 'fc-ok',
@@ -194,12 +192,19 @@ describe('ProberExportService', () => {
       expect(stateModel.updateOne).not.toHaveBeenCalled();
       expect(stateModel.findOneAndUpdate).not.toHaveBeenCalled();
       expect(stateModel.bulkWrite).not.toHaveBeenCalled();
-      expect(queue.add).toHaveBeenCalledTimes(1);
-      expect(queue.add).toHaveBeenCalledWith(
-        'auto-export',
-        { kind: 'auto', friendCode: 'fc-behind' },
-        expect.objectContaining({ priority: 10 }),
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledWith(
+        'prober.export.v1.auto',
+        expect.any(Uint8Array),
+        expect.objectContaining({
+          msgID: expect.stringMatching(/^auto-export-[0-9a-f]+$/),
+        }),
       );
+      expect(
+        JSON.parse(
+          Buffer.from(publish.mock.calls[0][1] as Uint8Array).toString('utf8'),
+        ),
+      ).toEqual({ kind: 'auto', friendCode: 'fc-behind' });
       expect(redis.setJson).not.toHaveBeenCalled();
     });
 
