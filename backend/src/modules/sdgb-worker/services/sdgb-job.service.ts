@@ -1,5 +1,5 @@
 import { DXNET_PRIORITY } from '@maimai-score-hub/shared';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, gt, inArray, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
@@ -25,8 +25,12 @@ export type { SdgbJobView } from './sdgb-job.view';
  * (`scan_qr`, `add_rival`, `get_rival_hash`, `get_user_map`) bypass PostgreSQL
  * completely through `SdgbJobDispatcher` over NATS Core.
  */
+const SDGB_QUEUED_LEASE_MS = 30_000;
+
 @Injectable()
 export class SdgbJobService {
+  private readonly logger = new Logger(SdgbJobService.name);
+
   constructor(
     private readonly pg: PgService,
     private readonly observability: ObservabilityIngestService,
@@ -78,6 +82,7 @@ export class SdgbJobService {
         executing: false,
         claimedAt: null,
         executionToken: null,
+        leaseExpiresAt: new Date(now.getTime() + SDGB_QUEUED_LEASE_MS),
         executionWorkerId: null,
         executionMembershipEpoch: null,
         executionNetworkEpoch: null,
@@ -95,7 +100,11 @@ export class SdgbJobService {
         updatedAt: now,
       })
       .returning();
-    void this.natsMusicScore.startExecution(entity);
+    void this.natsMusicScore.startExecution(entity).catch((err: unknown) => {
+      this.logger.error(
+        `unhandled SDGB music-score execution error job=${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId: id,

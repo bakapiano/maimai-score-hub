@@ -128,6 +128,8 @@ export interface CleanupSessionInput {
   entryToken?: string;
   segaIdAuthKey?: string;
   timeoutMs?: number;
+  totalBudgetMs?: number;
+  signal?: AbortSignal;
   traceId?: string;
 }
 
@@ -445,16 +447,32 @@ export class SdgbNatsRpcService {
             expectedCabinetUserId: toBigIntOrZero(input.expectedCabinetUserId),
             progressSubject: progSubj,
           });
-          const reply = await this.requestInteractiveWithFailover(
-            'get_music_score',
-            toBinary(sdgbProtoV1.GetMusicScoreExecReqSchema, req),
-            {
-              timeoutMs: input.timeoutMs ?? DEFAULT_GET_MUSIC_SCORE_TIMEOUT_MS,
-              traceId: input.traceId,
-              // Never retry get_music_score on timeout because login may have happened.
-              allowTimeoutFailover: false,
-            },
-          );
+          let reply: Awaited<
+            ReturnType<SdgbNatsRpcService['requestInteractiveWithFailover']>
+          >;
+          try {
+            reply = await this.requestInteractiveWithFailover(
+              'get_music_score',
+              toBinary(sdgbProtoV1.GetMusicScoreExecReqSchema, req),
+              {
+                timeoutMs:
+                  input.timeoutMs ?? DEFAULT_GET_MUSIC_SCORE_TIMEOUT_MS,
+                traceId: input.traceId,
+                // Never retry get_music_score on timeout because login may have happened.
+                allowTimeoutFailover: false,
+              },
+            );
+          } catch (err) {
+            if (isNatsTimeout(err)) {
+              throw new SdgbNatsRpcError({
+                code: 'GET_MUSIC_SCORE_TIMEOUT',
+                message: err instanceof Error ? err.message : String(err),
+                failureClass: 'timeout',
+                outcomeUnknown: true,
+              });
+            }
+            throw err;
+          }
           const resp = fromBinary(
             sdgbProtoV1.GetMusicScoreExecRespSchema,
             reply.data,
@@ -514,6 +532,8 @@ export class SdgbNatsRpcService {
 
         const reply = await this.requestSubjectsInOrder(subjects, reqBytes, {
           timeoutMs,
+          totalBudgetMs: input.totalBudgetMs,
+          signal: input.signal,
           traceId: input.traceId,
           allowTimeoutFailover: true,
         });
@@ -653,25 +673,53 @@ export class SdgbNatsRpcService {
     reqBytes: Uint8Array,
     opts: {
       timeoutMs?: number;
+      totalBudgetMs?: number;
+      signal?: AbortSignal;
       traceId?: string;
       idempotencyKey?: string;
       allowTimeoutFailover: boolean;
     },
   ) {
     const traceId = opts.traceId ?? randomUUID();
+    const budgetDeadlineMs =
+      opts.totalBudgetMs !== undefined && opts.totalBudgetMs > 0
+        ? Date.now() + opts.totalBudgetMs
+        : null;
     let lastErr: unknown;
 
     for (let i = 0; i < subjects.length; i += 1) {
+      opts.signal?.throwIfAborted();
+      let attemptTimeoutMs = opts.timeoutMs;
+      if (budgetDeadlineMs !== null) {
+        const remaining = budgetDeadlineMs - Date.now();
+        if (remaining <= 0) {
+          throw new SdgbNatsRpcError({
+            code: 'NATS_BUDGET_EXCEEDED',
+            message: `SDGB RPC budget exceeded before attempting ${subjects[i]}`,
+            failureClass: 'timeout',
+            outcomeUnknown: true,
+          });
+        }
+        attemptTimeoutMs =
+          attemptTimeoutMs !== undefined
+            ? Math.min(attemptTimeoutMs, remaining)
+            : remaining;
+      }
       const subject = subjects[i];
       const hasNext = i + 1 < subjects.length;
       try {
         return await this.nats.request(subject, reqBytes, {
-          timeoutMs: opts.timeoutMs,
+          timeoutMs: attemptTimeoutMs,
           traceId,
           idempotencyKey: opts.idempotencyKey,
         });
       } catch (err) {
         lastErr = err;
+        if (opts.signal?.aborted) {
+          throw opts.signal.reason instanceof Error
+            ? opts.signal.reason
+            : new Error('SDGB RPC aborted');
+        }
         const noResponders = isNatsNoResponders(err);
         const timeout = isNatsTimeout(err);
         if (

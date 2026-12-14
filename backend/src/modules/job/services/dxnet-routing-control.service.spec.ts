@@ -78,4 +78,100 @@ describe('DxnetRoutingControlService', () => {
     });
     expect(capturedSet).toHaveProperty('epoch');
   });
+
+  it('returns default claim flows for fresh seeded and untouched epoch-0 rows while honoring explicit empty overrides (C1)', async () => {
+    const seededRow = {
+      key: 'singleton',
+      epoch: 0,
+      botAllowlist: null,
+      enabledClaimFlows: ['manual_update', 'qr_identity'],
+      claimCanaryByFlow: {},
+    };
+    const untouchedEmptyRow = {
+      key: 'singleton',
+      epoch: 0,
+      botAllowlist: null,
+      enabledClaimFlows: [],
+      claimCanaryByFlow: {},
+    };
+    const explicitlyDisabledRow = {
+      key: 'singleton',
+      epoch: 1,
+      botAllowlist: null,
+      enabledClaimFlows: [],
+      claimCanaryByFlow: {},
+    };
+
+    const selectQueue = [
+      [seededRow],
+      [untouchedEmptyRow],
+      [explicitlyDisabledRow],
+    ];
+    const db = {
+      select: jest.fn(() => makeSelectBuilder(selectQueue.shift() ?? [])),
+    };
+    const service = new DxnetRoutingControlService({ db } as never);
+
+    await expect(service.get()).resolves.toMatchObject({
+      epoch: 0,
+      enabledClaimFlows: ['manual_update', 'qr_identity'],
+    });
+    await expect(service.get()).resolves.toMatchObject({
+      epoch: 0,
+      enabledClaimFlows: ['manual_update', 'qr_identity'],
+    });
+    await expect(service.get()).resolves.toMatchObject({
+      epoch: 1,
+      enabledClaimFlows: [],
+    });
+  });
+});
+
+describe('DxnetRoutingControlService untouched epoch-0 patch materialization (C-R2-06)', () => {
+  it('materializes default claim flows when patching an unrelated field on an untouched epoch-0 empty row (C-R2-06)', async () => {
+    const untouched = {
+      key: 'singleton',
+      epoch: 0,
+      botAllowlist: null,
+      enabledClaimFlows: [],
+      claimCanaryByFlow: {},
+    };
+    let capturedSet: Record<string, unknown> | null = null;
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
+      }),
+      where: jest.fn(() => updateBuilder),
+      returning: jest.fn().mockResolvedValue([
+        {
+          ...untouched,
+          epoch: 1,
+          botAllowlist: ['bot-a'],
+          enabledClaimFlows: ['manual_update', 'qr_identity'],
+        },
+      ]),
+    };
+    const db = {
+      select: jest.fn(() => makeSelectBuilder([untouched])),
+      update: jest.fn(() => updateBuilder),
+    };
+    const service = new DxnetRoutingControlService({ db } as never);
+
+    await expect(
+      service.patch({ expectedEpoch: 0, botAllowlist: ['bot-a'] }),
+    ).resolves.toMatchObject({
+      epoch: 1,
+      botAllowlist: ['bot-a'],
+      enabledClaimFlows: ['manual_update', 'qr_identity'],
+    });
+    expect(capturedSet).toMatchObject({
+      botAllowlist: ['bot-a'],
+      enabledClaimFlows: ['manual_update', 'qr_identity'],
+    });
+  });
 });

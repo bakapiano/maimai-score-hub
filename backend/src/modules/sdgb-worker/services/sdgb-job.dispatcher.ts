@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type {
   AddRivalPayload,
@@ -11,10 +11,44 @@ import type {
   ScanQrResult,
 } from '@maimai-score-hub/shared';
 
+import { RedisService } from '../../../common/redis/redis.service';
 import type { SdgbJobView } from './sdgb-job.view';
 import { SdgbNatsRpcError, SdgbNatsRpcService } from './sdgb-nats-rpc.service';
 
 const NATS_INFLIGHT_TTL_MS = 5 * 60 * 1000;
+const SHARED_ADD_RIVAL_TTL_SECONDS = 10 * 60;
+const SHARED_ADD_RIVAL_DEFAULT_TIMEOUT_MS = 90_000;
+const SHARED_ADD_RIVAL_EXPIRY_GRACE_MS = 30_000;
+const SHARED_ADD_RIVAL_POLL_MS = 250;
+
+type SharedAddRivalRunningRecord = {
+  status: 'running';
+  jobId: string;
+  idempotencyKey: string;
+  startedAtMs: number;
+  expiresAtMs: number;
+  payload: AddRivalPayload;
+  requesterTag: string | null;
+  priority: number;
+};
+
+type SharedAddRivalTerminalRecord = {
+  status: 'completed' | 'failed';
+  jobId: string;
+  idempotencyKey: string;
+  view: SdgbJobView;
+  completedAtMs: number;
+};
+
+type SharedAddRivalRecord =
+  | SharedAddRivalRunningRecord
+  | SharedAddRivalTerminalRecord;
+
+function isRunningAddRivalRecord(
+  record: SharedAddRivalRecord,
+): record is SharedAddRivalRunningRecord {
+  return record.status === 'running';
+}
 
 interface TrackedNatsAddRival {
   jobId: string;
@@ -29,13 +63,17 @@ interface TrackedNatsAddRival {
  */
 @Injectable()
 export class SdgbJobDispatcher {
+  private readonly logger = new Logger(SdgbJobDispatcher.name);
   private readonly natsAddRivalByJobId = new Map<string, TrackedNatsAddRival>();
   private readonly natsAddRivalByIdemKey = new Map<
     string,
     TrackedNatsAddRival
   >();
 
-  constructor(private readonly natsRpc: SdgbNatsRpcService) {}
+  constructor(
+    private readonly natsRpc: SdgbNatsRpcService,
+    @Optional() private readonly redis?: RedisService,
+  ) {}
 
   async scanQr(
     payload: ScanQrPayload,
@@ -104,17 +142,46 @@ export class SdgbJobDispatcher {
     payload: AddRivalPayload,
     opts: DispatcherOptions & { idempotencyKey: string },
   ): Promise<SdgbJobView> {
-    const tracked = this.startTrackedNatsAddRival(payload, opts);
-    return this.awaitTracked(tracked, opts.timeoutMs);
+    const view = await this.enqueueAddRival(payload, opts);
+    if (view.status === 'completed' || view.status === 'failed') {
+      return view;
+    }
+    return this.waitForTerminal(view.id, {
+      timeoutMs: opts.timeoutMs,
+      idempotencyKey: opts.idempotencyKey,
+    });
   }
 
-  enqueueAddRival(
+  async enqueueAddRival(
     payload: AddRivalPayload,
     opts: DispatcherOptions & { idempotencyKey: string },
   ): Promise<SdgbJobView> {
-    const tracked = this.startTrackedNatsAddRival(payload, opts);
-    return Promise.resolve(
-      buildSyntheticJobView({
+    this.pruneTrackedAddRivals();
+    const localExisting = this.natsAddRivalByIdemKey.get(opts.idempotencyKey);
+    if (localExisting) {
+      return buildSyntheticJobView({
+        id: localExisting.jobId,
+        jobType: 'add_rival',
+        status: 'queued',
+        payload,
+        idempotencyKey: opts.idempotencyKey,
+        requesterTag: opts.tag ?? null,
+        priority: opts.priority ?? 0,
+      });
+    }
+
+    if (this.redis) {
+      const resolved = await this.claimOrResolveSharedAddRival(payload, opts);
+      if (resolved.existingView) {
+        return resolved.existingView;
+      }
+      const tracked = this.startTrackedNatsAddRival(
+        payload,
+        opts,
+        resolved.claimedJobId,
+        resolved.runningRecord,
+      );
+      return buildSyntheticJobView({
         id: tracked.jobId,
         jobType: 'add_rival',
         status: 'queued',
@@ -122,19 +189,30 @@ export class SdgbJobDispatcher {
         idempotencyKey: opts.idempotencyKey,
         requesterTag: opts.tag ?? null,
         priority: opts.priority ?? 0,
-      }),
-    );
+      });
+    }
+
+    const tracked = this.startTrackedNatsAddRival(payload, opts);
+    return buildSyntheticJobView({
+      id: tracked.jobId,
+      jobType: 'add_rival',
+      status: 'queued',
+      payload,
+      idempotencyKey: opts.idempotencyKey,
+      requesterTag: opts.tag ?? null,
+      priority: opts.priority ?? 0,
+    });
   }
 
   async waitForTerminal(
     jobId: string,
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; idempotencyKey?: string } = {},
   ): Promise<SdgbJobView> {
     const tracked = this.natsAddRivalByJobId.get(jobId);
-    if (!tracked) {
-      throw new Error(`No tracked NATS add_rival job found for ${jobId}`);
+    if (tracked) {
+      return this.awaitTracked(tracked, opts.timeoutMs);
     }
-    return this.awaitTracked(tracked, opts.timeoutMs);
+    return this.waitForSharedAddRivalTerminal(jobId, opts);
   }
 
   private async runNats<T>(
@@ -163,17 +241,297 @@ export class SdgbJobDispatcher {
     }
   }
 
+  private sharedIdemKey(idempotencyKey: string): string {
+    return this.redis!.key(`sdgb:add-rival:idem:${idempotencyKey}`);
+  }
+
+  private sharedJobKey(jobId: string): string {
+    return this.redis!.key(`sdgb:add-rival:job:${jobId}`);
+  }
+
+  private async claimOrResolveSharedAddRival(
+    payload: AddRivalPayload,
+    opts: DispatcherOptions & { idempotencyKey: string },
+  ): Promise<{
+    claimedJobId?: string;
+    runningRecord?: SharedAddRivalRunningRecord;
+    existingView?: SdgbJobView;
+  }> {
+    const redis = this.redis!;
+    const idemKey = this.sharedIdemKey(opts.idempotencyKey);
+    const runTimeoutMs =
+      opts.timeoutMs && opts.timeoutMs > 0
+        ? opts.timeoutMs
+        : SHARED_ADD_RIVAL_DEFAULT_TIMEOUT_MS;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const now = Date.now();
+      const jobId = `nats:${randomUUID()}`;
+      const runningRecord: SharedAddRivalRunningRecord = {
+        status: 'running',
+        jobId,
+        idempotencyKey: opts.idempotencyKey,
+        startedAtMs: now,
+        expiresAtMs: now + runTimeoutMs + SHARED_ADD_RIVAL_EXPIRY_GRACE_MS,
+        payload,
+        requesterTag: opts.tag ?? null,
+        priority: opts.priority ?? 0,
+      };
+
+      const claimed = await redis.setNx(
+        idemKey,
+        JSON.stringify(runningRecord),
+        SHARED_ADD_RIVAL_TTL_SECONDS * 1000,
+      );
+      if (claimed) {
+        await redis
+          .setJson(
+            this.sharedJobKey(jobId),
+            { idempotencyKey: opts.idempotencyKey },
+            { ttlSeconds: SHARED_ADD_RIVAL_TTL_SECONDS },
+          )
+          .catch(() => undefined);
+        return { claimedJobId: jobId, runningRecord };
+      }
+
+      const existing = await redis.getJson<SharedAddRivalRecord>(idemKey);
+      if (!existing) {
+        continue;
+      }
+      if (!isRunningAddRivalRecord(existing)) {
+        return { existingView: existing.view };
+      }
+      if (Date.now() >= existing.expiresAtMs) {
+        const resolvedView = await this.tryExpireSharedRunningRecord(existing);
+        if (resolvedView) {
+          return { existingView: resolvedView };
+        }
+        continue;
+      }
+      return {
+        existingView: buildSyntheticJobView({
+          id: existing.jobId,
+          jobType: 'add_rival',
+          status: 'queued',
+          payload: existing.payload,
+          idempotencyKey: existing.idempotencyKey,
+          requesterTag: existing.requesterTag,
+          priority: existing.priority,
+        }),
+      };
+    }
+
+    throw new Error(
+      `Failed to claim shared add_rival state for ${opts.idempotencyKey}`,
+    );
+  }
+
+  private async tryExpireSharedRunningRecord(
+    running: SharedAddRivalRunningRecord,
+  ): Promise<SdgbJobView | null> {
+    const expiredView = this.buildExpiredAddRivalView(
+      running.jobId,
+      running.idempotencyKey,
+      running.payload,
+      'ADD_RIVAL_OWNER_EXPIRED',
+      'Add-rival prerequisite coordinator expired before recording outcome',
+    );
+    return this.casSharedAddRivalTerminal(running, expiredView);
+  }
+
+  private async casSharedAddRivalTerminal(
+    expectedRunning: SharedAddRivalRunningRecord,
+    candidateView: SdgbJobView,
+  ): Promise<SdgbJobView | null> {
+    if (!this.redis) {
+      return candidateView;
+    }
+    const idemKey = this.sharedIdemKey(expectedRunning.idempotencyKey);
+    const terminalRecord: SharedAddRivalTerminalRecord = {
+      status: candidateView.status === 'completed' ? 'completed' : 'failed',
+      jobId: candidateView.id,
+      idempotencyKey: expectedRunning.idempotencyKey,
+      view: candidateView,
+      completedAtMs: Date.now(),
+    };
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const swapped = await this.redis.compareAndSetJson(
+          idemKey,
+          expectedRunning,
+          terminalRecord,
+          SHARED_ADD_RIVAL_TTL_SECONDS,
+        );
+        if (swapped) {
+          await this.redis
+            .setJson(
+              this.sharedJobKey(candidateView.id),
+              { idempotencyKey: expectedRunning.idempotencyKey },
+              { ttlSeconds: SHARED_ADD_RIVAL_TTL_SECONDS },
+            )
+            .catch(() => undefined);
+          return candidateView;
+        }
+        const winner = await this.redis.getJson<SharedAddRivalRecord>(idemKey);
+        if (!winner) {
+          return null;
+        }
+        if (!isRunningAddRivalRecord(winner)) {
+          return winner.jobId === expectedRunning.jobId ? winner.view : null;
+        }
+        return null;
+      } catch (err) {
+        lastErr = err;
+        this.logger.warn(
+          `shared add_rival CAS attempt ${attempt + 1} failed job=${candidateView.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        try {
+          const reconciled =
+            await this.redis.getJson<SharedAddRivalRecord>(idemKey);
+          if (reconciled && !isRunningAddRivalRecord(reconciled)) {
+            if (reconciled.jobId === expectedRunning.jobId) {
+              return reconciled.view;
+            }
+            return null;
+          }
+        } catch (readErr) {
+          lastErr = readErr;
+        }
+      }
+    }
+    throw new Error(
+      `Shared add_rival terminal CAS indeterminate for job ${candidateView.id}: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`,
+    );
+  }
+
+  private async waitForSharedAddRivalTerminal(
+    jobId: string,
+    opts: { timeoutMs?: number; idempotencyKey?: string },
+  ): Promise<SdgbJobView> {
+    if (!this.redis) {
+      return this.buildExpiredAddRivalView(
+        jobId,
+        opts.idempotencyKey ?? null,
+        {},
+        'ADD_RIVAL_STATE_MISSING',
+        `No local or shared NATS add_rival state found for ${jobId}`,
+      );
+    }
+
+    const mapped = await this.redis.getJson<{ idempotencyKey?: string }>(
+      this.sharedJobKey(jobId),
+    );
+    const idempotencyKey =
+      mapped?.idempotencyKey ?? opts.idempotencyKey ?? null;
+    if (!idempotencyKey) {
+      return this.buildExpiredAddRivalView(
+        jobId,
+        null,
+        {},
+        'ADD_RIVAL_STATE_MISSING',
+        `No shared NATS add_rival state found for ${jobId}`,
+      );
+    }
+
+    const timeoutMs =
+      opts.timeoutMs && opts.timeoutMs > 0
+        ? opts.timeoutMs
+        : SHARED_ADD_RIVAL_DEFAULT_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    const idemKey = this.sharedIdemKey(idempotencyKey);
+
+    while (true) {
+      const record = await this.redis.getJson<SharedAddRivalRecord>(idemKey);
+      if (!record) {
+        return this.buildExpiredAddRivalView(
+          jobId,
+          idempotencyKey,
+          {},
+          'ADD_RIVAL_STATE_MISSING',
+          `Shared NATS add_rival state expired for ${jobId}`,
+        );
+      }
+      if (record.jobId !== jobId) {
+        return this.buildExpiredAddRivalView(
+          jobId,
+          idempotencyKey,
+          {},
+          'ADD_RIVAL_JOB_MISMATCH',
+          `Shared NATS add_rival record belongs to ${record.jobId}, not ${jobId}`,
+        );
+      }
+      if (!isRunningAddRivalRecord(record)) {
+        return record.view;
+      }
+      const now = Date.now();
+      if (now >= record.expiresAtMs) {
+        const resolvedView = await this.tryExpireSharedRunningRecord(record);
+        if (resolvedView) {
+          return resolvedView;
+        }
+        continue;
+      }
+      if (now >= deadline) {
+        throw new Error(`sdgb job ${jobId} timed out after ${timeoutMs}ms`);
+      }
+      const waitMs = Math.min(
+        SHARED_ADD_RIVAL_POLL_MS,
+        Math.max(1, Math.min(deadline, record.expiresAtMs) - now),
+      );
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+
+  private buildExpiredAddRivalView(
+    jobId: string,
+    idempotencyKey: string | null,
+    payload: Record<string, unknown>,
+    errorCode: string,
+    error: string,
+  ): SdgbJobView {
+    return buildSyntheticJobView({
+      id: jobId,
+      jobType: 'add_rival',
+      status: 'failed',
+      payload,
+      error,
+      errorCode,
+      failureClass: 'outcome_unknown',
+      outcomeUnknown: true,
+      idempotencyKey,
+    });
+  }
+
   private startTrackedNatsAddRival(
     payload: AddRivalPayload,
     opts: DispatcherOptions & { idempotencyKey: string },
+    presetJobId?: string,
+    runningRecord?: SharedAddRivalRunningRecord,
   ): TrackedNatsAddRival {
     this.pruneTrackedAddRivals();
     const existing = this.natsAddRivalByIdemKey.get(opts.idempotencyKey);
     if (existing) {
       return existing;
     }
-    const jobId = `nats:${randomUUID()}`;
+    const jobId = presetJobId ?? `nats:${randomUUID()}`;
     const createdAtMs = Date.now();
+    const trackedRef: { current?: TrackedNatsAddRival } = {};
+    const evictIfSame = () => {
+      if (
+        trackedRef.current &&
+        this.natsAddRivalByJobId.get(jobId) === trackedRef.current
+      ) {
+        this.natsAddRivalByJobId.delete(jobId);
+      }
+      if (
+        trackedRef.current &&
+        this.natsAddRivalByIdemKey.get(opts.idempotencyKey) ===
+          trackedRef.current
+      ) {
+        this.natsAddRivalByIdemKey.delete(opts.idempotencyKey);
+      }
+    };
     const promise = this.natsRpc
       .addRival(payload, {
         timeoutMs: opts.timeoutMs,
@@ -211,7 +569,29 @@ export class SdgbJobDispatcher {
           priority: opts.priority ?? 0,
           lastWorkerId: rpcErr?.workerMeta?.workerId ?? null,
         });
+      })
+      .then(async (view) => {
+        if (runningRecord) {
+          try {
+            const finalView = await this.casSharedAddRivalTerminal(
+              runningRecord,
+              view,
+            );
+            if (!finalView) {
+              evictIfSame();
+              throw new Error(
+                `Shared add_rival terminal transition lost ownership for job ${view.id}`,
+              );
+            }
+            return finalView;
+          } catch (casErr) {
+            evictIfSame();
+            throw casErr;
+          }
+        }
+        return view;
       });
+    void promise.catch(() => undefined);
 
     const tracked: TrackedNatsAddRival = {
       jobId,
@@ -219,6 +599,7 @@ export class SdgbJobDispatcher {
       promise,
       createdAtMs,
     };
+    trackedRef.current = tracked;
     this.natsAddRivalByJobId.set(jobId, tracked);
     this.natsAddRivalByIdemKey.set(opts.idempotencyKey, tracked);
     return tracked;

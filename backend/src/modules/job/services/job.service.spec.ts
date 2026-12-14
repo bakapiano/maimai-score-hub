@@ -1,7 +1,13 @@
-import type { JobPatchBody } from '@maimai-score-hub/shared';
+/* eslint-disable max-lines */
+import {
+  JobPatchBodySchema,
+  type JobPatchBody,
+} from '@maimai-score-hub/shared';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { JobRow } from '../../../common/pg/schema';
+import { DxnetAutoUpdateIneligibleException } from '../dxnet-job.exceptions';
 import { JobService } from './job.service';
 
 function makeStatsSubject(input: {
@@ -858,4 +864,678 @@ describe('JobService auto-update task lookup partial-index predicates', () => {
       expect(query.params).toContain(taskId);
     },
   );
+});
+
+describe('JobService wake generation transition (C3)', () => {
+  it('atomically increments deliveryEpoch, clears execution, sets queued, and promotes with previous job', async () => {
+    const existing = {
+      id: 'job-wake-1',
+      friendCode: '123456789012345',
+      jobType: 'send_friend_request',
+      status: 'processing',
+      stage: 'wait_accept',
+      completionPending: false,
+      runAt: new Date('2026-12-10T01:00:00.000Z'),
+      routingVersion: 2,
+      routing: {
+        version: 2,
+        deliveryEpoch: 2,
+        lane: 'interactive',
+        assignmentMode: 'claim',
+        deliveryMode: 'pinned',
+        source: 'user_sync',
+      },
+      execution: {
+        deliveryEpoch: 2,
+        attemptsStarted: 2,
+        workerId: 'worker-1',
+        startedAt: '2026-12-10T00:00:00.000Z',
+      },
+      botUserFriendCode: 'bot-a',
+      createdAt: new Date('2026-12-10T00:00:00.000Z'),
+      updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    } as unknown as JobRow;
+
+    const updated = {
+      ...existing,
+      status: 'queued',
+      runAt: null,
+      execution: null,
+      routing: { ...existing.routing!, deliveryEpoch: 3 },
+    };
+
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([existing]),
+    };
+    let capturedSet: Record<string, unknown> | null = null;
+    let capturedWhere: unknown = null;
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
+      }),
+      where: jest.fn((pred: unknown) => {
+        capturedWhere = pred;
+        return updateBuilder;
+      }),
+      returning: jest.fn().mockResolvedValue([updated]),
+    };
+    const jobQueue = {
+      promoteOrEnqueueWorkerJob: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new JobService(
+      {
+        db: {
+          select: jest.fn(() => selectBuilder),
+          update: jest.fn(() => updateBuilder),
+        },
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      jobQueue as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const res = await service.wake('job-wake-1');
+
+    expect(capturedSet).toMatchObject({
+      status: 'queued',
+      runAt: null,
+      execution: null,
+      routing: expect.objectContaining({ deliveryEpoch: 3 }) as unknown,
+    });
+    const whereSql = new PgDialect().sqlToQuery(capturedWhere as never).sql;
+    expect(whereSql).toContain('"jobs"."completion_pending" =');
+    expect(jobQueue.promoteOrEnqueueWorkerJob).toHaveBeenCalledWith(
+      updated,
+      existing,
+    );
+    expect(res.status).toBe('queued');
+  });
+});
+
+describe('JobService completionPending exclusivity & recovery (C4)', () => {
+  it('rejects mutations when completionPending is already true', () => {
+    const service = makeService({
+      totalCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+    });
+    const subject = service as unknown as {
+      assertV2JobMayMutate(existing: JobRow, deliveryEpoch: number): void;
+    };
+
+    let thrown: unknown;
+    try {
+      subject.assertV2JobMayMutate(
+        {
+          id: 'job-pending',
+          status: 'processing',
+          completionPending: true,
+          deadlineAt: new Date(Date.now() + 60_000),
+          routing: { version: 2, deliveryEpoch: 3 },
+        } as unknown as JobRow,
+        3,
+      );
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(ConflictException);
+    expect((thrown as ConflictException).getResponse()).toMatchObject({
+      code: 'stale_execution',
+    });
+  });
+
+  it('recovers stale completionPending update_score jobs idempotently and wakes auto-export after finalize', async () => {
+    const staleJob = {
+      id: 'job-stale-1',
+      friendCode: '123456789012345',
+      jobType: 'update_score',
+      status: 'processing',
+      completionPending: true,
+      result: { standard: [{ musicId: '1', score: '100.0000%' }] },
+      context: { source: 'user_sync' },
+      routing: { version: 2, deliveryEpoch: 2 },
+      updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    } as unknown as JobRow;
+
+    const selectQueue = [[staleJob], []];
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn(() => Promise.resolve(selectQueue.shift() ?? [])),
+    };
+    const updateBuilder = {
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockResolvedValue([
+        {
+          ...staleJob,
+          status: 'completed',
+          completionPending: false,
+          result: null,
+        },
+      ]),
+    };
+    const createFromJob = jest
+      .fn()
+      .mockResolvedValue({ id: 'sync-1', changedChartCount: 2 });
+    const ensureAutoExportWake = jest.fn().mockResolvedValue(undefined);
+    const deleteByJobId = jest.fn().mockResolvedValue(undefined);
+    const removeCurrentDelivery = jest.fn().mockResolvedValue(undefined);
+
+    const service = new JobService(
+      {
+        db: {
+          select: jest.fn(() => selectBuilder),
+          update: jest.fn(() => updateBuilder),
+        },
+      } as never,
+      { createFromJob } as never,
+      { deleteByJobId } as never,
+      { ensureAutoExportWake } as never,
+      { removeCurrentDelivery } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const recovered = await service.recoverStalePendingCompletions(
+      undefined,
+      new Date('2026-12-10T00:05:00.000Z'),
+    );
+
+    expect(recovered).toBe(1);
+    expect(createFromJob).toHaveBeenCalledTimes(1);
+    expect(updateBuilder.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'completed',
+        completionPending: false,
+        result: null,
+      }),
+    );
+    expect(removeCurrentDelivery).toHaveBeenCalledWith(staleJob);
+    expect(ensureAutoExportWake).toHaveBeenCalledWith('123456789012345');
+  });
+});
+
+describe('JobService atomic addCompletedDiff SQL (C10)', () => {
+  it('uses atomic jsonb_set with containment check instead of app-side read-modify-write', () => {
+    const service = makeService({
+      totalCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+    });
+    const subject = service as unknown as {
+      applyScorePatch(
+        update: Record<string, unknown>,
+        existing: JobRow,
+        body: Partial<JobPatchBody>,
+      ): void;
+    };
+    const update: Record<string, unknown> = {};
+    subject.applyScorePatch(
+      update,
+      { scoreProgress: { completedDiffs: [2], totalDiffs: 4 } } as JobRow,
+      { addCompletedDiff: 3 },
+    );
+
+    const query = new PgDialect().sqlToQuery(update.scoreProgress as never);
+    expect(query.sql).toContain('jsonb_set');
+    expect(query.sql).toContain('jsonb_typeof(');
+    expect(query.sql).toContain('@> jsonb_build_array(');
+    expect(query.params).toEqual([3, 3]);
+  });
+
+  it('rejects out-of-range and non-integer addCompletedDiff at service and shared schema boundaries (C-R2-13)', () => {
+    const service = makeService({
+      totalCount: 0,
+      completedCount: 0,
+      failedCount: 0,
+    });
+    const subject = service as unknown as {
+      applyScorePatch(
+        update: Record<string, unknown>,
+        existing: JobRow,
+        body: Partial<JobPatchBody>,
+      ): void;
+    };
+
+    for (const bad of [-1, 15, 1.5, 2147483648]) {
+      expect(() =>
+        subject.applyScorePatch({}, {} as JobRow, { addCompletedDiff: bad }),
+      ).toThrow(BadRequestException);
+    }
+    expect(
+      JobPatchBodySchema.safeParse({
+        addCompletedDiff: 15,
+        execution: {
+          deliveryEpoch: 1,
+          attemptsStarted: 1,
+          queueName: 'q',
+          workerId: 'w',
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      JobPatchBodySchema.safeParse({
+        addCompletedDiff: 14,
+        execution: {
+          deliveryEpoch: 1,
+          attemptsStarted: 1,
+          queueName: 'q',
+          workerId: 'w',
+        },
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe('JobService Round 2 safety guards (C-R2-04, C-R2-14, B-R2-01, B-R2-03)', () => {
+  it('guards cleanupOldJobs on terminal statuses and completionPending=false (C-R2-14)', async () => {
+    let capturedWhere: unknown = null;
+    const deleteBuilder: {
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      where: jest.fn((pred: unknown) => {
+        capturedWhere = pred;
+        return deleteBuilder;
+      }),
+      returning: jest.fn().mockResolvedValue([{ id: 'old-1' }]),
+    };
+    const service = new JobService(
+      { db: { delete: jest.fn(() => deleteBuilder) } } as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+      null as never,
+    );
+
+    await expect(service.cleanupOldJobs()).resolves.toBe(1);
+    const query = new PgDialect().sqlToQuery(capturedWhere as never);
+    expect(query.sql).toContain('"jobs"."status" in');
+    expect(query.sql).toContain('"jobs"."completion_pending" =');
+    expect(query.params).toContain(false);
+  });
+
+  it('passes ownerUserId to SyncService and retains job.result when hasUnresolvedCharts is true (B-R2-01, B-R2-03)', async () => {
+    const { subject, row, rawResult, createFromJob, updateSets } = setup();
+    row.context = { source: 'user_sync', ownerUserId: 'user-owner-1' };
+    createFromJob.mockResolvedValue({
+      id: 'sync-1',
+      changedChartCount: 1,
+      hasUnresolvedCharts: true,
+    });
+
+    await subject.finalizeStagedCompletion(row, 'job', execution);
+
+    expect(createFromJob).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'job', friendCode: 'friend' }),
+      { ownerUserId: 'user-owner-1' },
+    );
+    expect(updateSets[0]).not.toHaveProperty('result');
+    expect(row.result).toEqual(rawResult);
+  });
+});
+
+describe('JobService Round 2 receipt-hit recovery (C-R2-04)', () => {
+  it('finalizes stale pending completion directly when sync_source_receipts already exists (C-R2-04)', async () => {
+    const staleJob = {
+      id: 'job-receipt-hit',
+      friendCode: '123456789012345',
+      jobType: 'update_score',
+      status: 'processing',
+      completionPending: true,
+      result: { standard: [] },
+      context: { source: 'user_sync' },
+      routing: { version: 2, deliveryEpoch: 1 },
+      updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    } as unknown as JobRow;
+    const selectQueue = [
+      [staleJob],
+      [
+        {
+          sourceId: 'job-receipt-hit',
+          hasUnresolvedCharts: false,
+          changedChartCount: 1,
+        },
+      ],
+    ];
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn(() => Promise.resolve(selectQueue.shift() ?? [])),
+    };
+    const updateBuilder = {
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockResolvedValue([
+        {
+          ...staleJob,
+          status: 'completed',
+          completionPending: false,
+          result: null,
+        },
+      ]),
+    };
+    const createFromJob = jest.fn();
+    const ensureAutoExportWake = jest.fn().mockResolvedValue(undefined);
+    const service = new JobService(
+      {
+        db: {
+          select: jest.fn(() => selectBuilder),
+          update: jest.fn(() => updateBuilder),
+        },
+      } as never,
+      { createFromJob } as never,
+      { deleteByJobId: jest.fn().mockResolvedValue(undefined) } as never,
+      { ensureAutoExportWake } as never,
+      {
+        removeCurrentDelivery: jest.fn().mockResolvedValue(undefined),
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    const recovered = await service.recoverStalePendingCompletions(
+      undefined,
+      new Date('2026-12-10T00:05:00.000Z'),
+    );
+
+    expect(recovered).toBe(1);
+    expect(createFromJob).not.toHaveBeenCalled();
+    expect(ensureAutoExportWake).toHaveBeenCalledWith('123456789012345');
+    expect(updateBuilder.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'completed',
+        completionPending: false,
+        result: null,
+      }),
+    );
+  });
+});
+
+describe('JobService Round 3 safety guards (C-R3-04, C-R3-05, C-R3-07)', () => {
+  it.each([
+    ['unresolved charts', true],
+    ['legacy null receipt metadata', null],
+  ])(
+    'retains job.result on receipt-hit recovery when hasUnresolvedCharts is %s (C-R3-04)',
+    async (_label, hasUnresolvedCharts) => {
+      const staleJob = {
+        id: 'job-receipt-keep',
+        friendCode: '123456789012345',
+        jobType: 'update_score',
+        status: 'processing',
+        completionPending: true,
+        result: { standard: [{ musicId: '999', score: '100.0000%' }] },
+        context: { source: 'user_sync' },
+        routing: { version: 2, deliveryEpoch: 1 },
+        updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+      } as unknown as JobRow;
+      const selectQueue = [
+        [staleJob],
+        [
+          {
+            sourceId: 'job-receipt-keep',
+            hasUnresolvedCharts,
+            changedChartCount: 0,
+          },
+        ],
+      ];
+      const selectBuilder: {
+        from: jest.Mock;
+        where: jest.Mock;
+        orderBy: jest.Mock;
+        limit: jest.Mock;
+      } = {
+        from: jest.fn(() => selectBuilder),
+        where: jest.fn(() => selectBuilder),
+        orderBy: jest.fn(() => selectBuilder),
+        limit: jest.fn(() => Promise.resolve(selectQueue.shift() ?? [])),
+      };
+      const updateSets: Array<Record<string, unknown>> = [];
+      const updateBuilder: {
+        set: jest.Mock;
+        where: jest.Mock;
+        returning: jest.Mock;
+      } = {
+        set: jest.fn((patch: Record<string, unknown>) => {
+          updateSets.push(patch);
+          return updateBuilder;
+        }),
+        where: jest.fn(() => updateBuilder),
+        returning: jest.fn().mockResolvedValue([
+          {
+            ...staleJob,
+            status: 'completed',
+            completionPending: false,
+          },
+        ]),
+      };
+      const createFromJob = jest.fn();
+      const ensureAutoExportWake = jest.fn().mockResolvedValue(undefined);
+      const service = new JobService(
+        {
+          db: {
+            select: jest.fn(() => selectBuilder),
+            update: jest.fn(() => updateBuilder),
+          },
+        } as never,
+        { createFromJob } as never,
+        { deleteByJobId: jest.fn().mockResolvedValue(undefined) } as never,
+        { ensureAutoExportWake } as never,
+        {
+          removeCurrentDelivery: jest.fn().mockResolvedValue(undefined),
+        } as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+
+      await expect(
+        service.recoverStalePendingCompletions(
+          undefined,
+          new Date('2026-12-10T00:05:00.000Z'),
+        ),
+      ).resolves.toBe(1);
+      expect(createFromJob).not.toHaveBeenCalled();
+      expect(ensureAutoExportWake).not.toHaveBeenCalled();
+      expect(updateSets[0]).toMatchObject({
+        status: 'completed',
+        completionPending: false,
+      });
+      expect(updateSets[0]).not.toHaveProperty('result');
+    },
+  );
+});
+
+describe('JobService Round 3 receipt lookup & auto-update eligibility (C-R3-05, C-R3-07)', () => {
+  it('defers pending completion without incrementing retry budget or failing when receipt lookup errors (C-R3-05)', async () => {
+    const staleJob = {
+      id: 'job-receipt-err',
+      friendCode: '123456789012345',
+      jobType: 'update_score',
+      status: 'processing',
+      completionPending: true,
+      result: { standard: [] },
+      context: {
+        source: 'user_sync',
+        pendingCompletionRecoveryAttempts: 5,
+      },
+      routing: { version: 2, deliveryEpoch: 1 },
+      updatedAt: new Date('2026-12-10T00:00:00.000Z'),
+    } as unknown as JobRow;
+
+    let selectCount = 0;
+    const selectBuilder: {
+      from: jest.Mock;
+      where: jest.Mock;
+      orderBy: jest.Mock;
+      limit: jest.Mock;
+    } = {
+      from: jest.fn(() => selectBuilder),
+      where: jest.fn(() => selectBuilder),
+      orderBy: jest.fn(() => selectBuilder),
+      limit: jest.fn(() => {
+        selectCount += 1;
+        if (selectCount === 1) {
+          return Promise.resolve([staleJob]);
+        }
+        return Promise.reject(new Error('pg timeout'));
+      }),
+    };
+    const updateSets: Array<Record<string, unknown>> = [];
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        updateSets.push(patch);
+        return updateBuilder;
+      }),
+      where: jest.fn().mockResolvedValue([]),
+      returning: jest.fn().mockResolvedValue([]),
+    };
+    const createFromJob = jest.fn();
+    const service = new JobService(
+      {
+        db: {
+          select: jest.fn(() => selectBuilder),
+          update: jest.fn(() => updateBuilder),
+        },
+      } as never,
+      { createFromJob } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+
+    await expect(
+      service.recoverStalePendingCompletions(
+        undefined,
+        new Date('2026-12-10T00:05:00.000Z'),
+      ),
+    ).resolves.toBe(0);
+    expect(createFromJob).not.toHaveBeenCalled();
+    expect(updateSets).toHaveLength(1);
+    expect(updateSets[0]).toEqual({ updatedAt: expect.any(Date) as unknown });
+    expect(updateSets[0]).not.toHaveProperty('status', 'failed');
+    expect(updateSets[0]).not.toHaveProperty('context');
+  });
+});
+
+describe('JobService Round 3/4 auto_update eligibility lock (C-R3-07, C-R4-02)', () => {
+  it('locks users FOR SHARE in a transaction and rejects ineligible auto_update job creation (C-R3-07, C-R4-02)', async () => {
+    const executedSqls: unknown[] = [];
+    const tx = {
+      execute: jest.fn((q: unknown) => {
+        executedSqls.push(q);
+        return Promise.resolve({
+          rows: [
+            {
+              id: 'u1',
+              auto_update: false,
+              cabinet_user_id: 10330503,
+            },
+          ],
+        });
+      }),
+      insert: jest.fn(),
+    };
+    const withTransaction = jest.fn(
+      async <T>(fn: (trx: typeof tx) => Promise<T>): Promise<T> => fn(tx),
+    );
+    const jobQueue = {
+      enqueueWorkerJob: jest.fn(),
+    };
+    const service = new JobService(
+      { db: {}, withTransaction } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      jobQueue as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const subject = service as unknown as {
+      persistV2Job(params: Record<string, unknown>): Promise<unknown>;
+    };
+
+    await expect(
+      subject.persistV2Job({
+        id: 'job-auto-1',
+        input: {
+          friendCode: '123456789012345',
+          jobType: 'update_score',
+          source: 'auto_update',
+          expectedCabinetUserId: 10330503,
+        },
+        source: 'auto_update',
+        definition: { lane: 'background', priority: 10 },
+        assignment: {
+          assignmentMode: 'claim',
+          botUserFriendCode: null,
+          cabinetStatus: 'pending',
+        },
+        scoreFetch: {
+          diffsToScrape: [0, 1, 2, 3, 4, 10],
+          musicIds: null,
+          scoreFetchTargets: null,
+          fcfsOnly: true,
+        },
+        deadlineAt: new Date('2026-12-10T01:00:00.000Z'),
+        now: new Date('2026-12-10T00:00:00.000Z'),
+      }),
+    ).rejects.toBeInstanceOf(DxnetAutoUpdateIneligibleException);
+
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    const lockSql = new PgDialect().sqlToQuery(executedSqls[0] as never).sql;
+    expect(lockSql).toContain('FOR SHARE');
+    expect(lockSql).not.toContain('FOR KEY SHARE');
+    expect(tx.insert).not.toHaveBeenCalled();
+    expect(jobQueue.enqueueWorkerJob).not.toHaveBeenCalled();
+  });
 });

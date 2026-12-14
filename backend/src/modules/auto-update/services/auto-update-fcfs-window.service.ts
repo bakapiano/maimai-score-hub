@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import {
   Injectable,
   Logger,
@@ -9,9 +10,11 @@ import { randomUUID } from 'node:crypto';
 
 import { PgService } from '../../../common/pg/pg.service';
 import {
+  autoUpdateFcfsStaged,
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
+  users,
   type AutoUpdateProbeStateRow,
   type AutoUpdateTaskRow,
   type NewAutoUpdateProbeStateRow,
@@ -19,6 +22,7 @@ import {
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
@@ -210,8 +214,8 @@ export class AutoUpdateFcfsWindowService
         ),
       )
       .orderBy(
-        asc(autoUpdateProbeStates.nextFcfsUpdateAt),
-        asc(autoUpdateProbeStates.pendingFcfsRequestedAt),
+        sql`${autoUpdateProbeStates.nextFcfsUpdateAt} ASC NULLS FIRST`,
+        sql`${autoUpdateProbeStates.pendingFcfsRequestedAt} ASC NULLS FIRST`,
       )
       .limit(this.timing.fcfsDrainScanLimit);
 
@@ -292,29 +296,30 @@ export class AutoUpdateFcfsWindowService
       window.start,
       window.end,
     );
+    let newlyStagedCount = 0;
     for (let offset = 0; offset < changed.length; offset += STAGE_CHUNK_SIZE) {
       this.assertActive(outerSignal, leaseSignal);
       const chunk = changed.slice(offset, offset + STAGE_CHUNK_SIZE);
-      for (const entry of chunk) {
-        this.assertActive(outerSignal, leaseSignal);
-        const addedArr = sqlTextArray(entry.musicIds);
-        await this.pg.db
-          .update(autoUpdateProbeStates)
-          .set({
-            pendingFcfsMusicIds:
-              sql`ARRAY(SELECT DISTINCT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds} || ${addedArr}) AS x)` as unknown as string[],
-            pendingFcfsWindowStart: window.start,
-            pendingFcfsWindowEnd: window.end,
-            pendingFcfsRequestedAt: now,
-            pendingFcfsCount: sql`${autoUpdateProbeStates.pendingFcfsCount} + 1`,
-          })
-          .where(
-            and(
-              eq(autoUpdateProbeStates.friendCode, entry.friendCode),
-              eq(autoUpdateProbeStates.enabled, true),
-            ),
-          );
+      if (chunk.length === 0) {
+        continue;
       }
+      const chunkByFriend = new Map<string, string[]>();
+      for (const entry of chunk) {
+        const existingIds = chunkByFriend.get(entry.friendCode);
+        if (existingIds) {
+          existingIds.push(...entry.musicIds);
+        } else {
+          chunkByFriend.set(entry.friendCode, [...entry.musicIds]);
+        }
+      }
+      const uniqueFriendCodes = [...chunkByFriend.keys()].sort();
+      newlyStagedCount += await this.stageChunkTransaction(
+        bucketKey,
+        window,
+        now,
+        uniqueFriendCodes,
+        chunkByFriend,
+      );
     }
 
     await this.pg.db
@@ -322,13 +327,92 @@ export class AutoUpdateFcfsWindowService
       .set({
         status: 'completed',
         totalUsers: changed.length,
-        triggered: changed.length,
+        triggered: newlyStagedCount,
         skippedNoChange: 0,
         failed: 0,
       })
       .where(eq(autoUpdateRuns.bucketKey, bucketKey));
 
-    return changed.length;
+    return newlyStagedCount;
+  }
+
+  private async stageChunkTransaction(
+    bucketKey: string,
+    window: FcfsScoreWindow,
+    now: Date,
+    uniqueFriendCodes: string[],
+    chunkByFriend: Map<string, string[]>,
+  ): Promise<number> {
+    return this.pg.withTransaction(async (tx) => {
+      const lockedUsersRaw = await tx.execute(sql`
+        SELECT friend_code
+        FROM ${users}
+        WHERE friend_code = ANY(${sqlTextArray(uniqueFriendCodes)})
+        ORDER BY friend_code ASC
+        FOR KEY SHARE
+      `);
+      const lockedUserRows = Array.isArray(lockedUsersRaw)
+        ? lockedUsersRaw
+        : ((lockedUsersRaw as { rows?: unknown[] })?.rows ?? []);
+      const existingFriendCodes = lockedUserRows
+        .map((row) =>
+          typeof (row as { friend_code?: unknown })?.friend_code === 'string'
+            ? (row as { friend_code: string }).friend_code
+            : null,
+        )
+        .filter((fc): fc is string => fc !== null);
+      if (existingFriendCodes.length === 0) {
+        return 0;
+      }
+
+      const claimedRows = await tx
+        .insert(autoUpdateFcfsStaged)
+        .values(
+          existingFriendCodes.map((friendCode) => ({
+            bucketKey,
+            friendCode,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ friendCode: autoUpdateFcfsStaged.friendCode });
+
+      if (claimedRows.length === 0) {
+        return 0;
+      }
+
+      const payload = claimedRows.map(({ friendCode }) => ({
+        friendCode,
+        musicIds: [...new Set(chunkByFriend.get(friendCode) ?? [])],
+      }));
+
+      await tx.execute(sql`
+        WITH batch AS (
+          SELECT
+            item->>'friendCode' AS friend_code,
+            ARRAY(
+              SELECT jsonb_array_elements_text(item->'musicIds')
+            ) AS added_music_ids
+          FROM jsonb_array_elements(${JSON.stringify(payload)}::jsonb) AS item
+        )
+        UPDATE ${autoUpdateProbeStates} AS s
+        SET
+          pending_fcfs_music_ids = ARRAY(
+            SELECT DISTINCT x
+            FROM unnest(s.pending_fcfs_music_ids || batch.added_music_ids) AS x
+          ),
+          pending_fcfs_window_start = ${window.start},
+          pending_fcfs_window_end = ${window.end},
+          pending_fcfs_requested_at = ${now},
+          pending_fcfs_count = s.pending_fcfs_count + 1,
+          updated_at = ${now}
+        FROM batch
+        WHERE s.friend_code = batch.friend_code
+          AND s.enabled = true
+      `);
+
+      return claimedRows.length;
+    });
   }
 
   private async dispatchStates(
@@ -430,15 +514,8 @@ export class AutoUpdateFcfsWindowService
     jobId: string,
     now: Date,
   ): Promise<void> {
-    await Promise.all([
-      this.pg.db
-        .update(autoUpdateProbeStates)
-        .set({
-          lastFcfsUpdateAt: now,
-          fcfsErrorCount: 0,
-        })
-        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode)),
-      this.pg.db
+    const transitioned = await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
         .update(autoUpdateTasks)
         .set({
           status: 'completed',
@@ -455,8 +532,23 @@ export class AutoUpdateFcfsWindowService
             eq(autoUpdateTasks.id, task.id),
             eq(autoUpdateTasks.status, 'processing'),
           ),
-        ),
-    ]);
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return false;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          lastFcfsUpdateAt: now,
+          fcfsErrorCount: 0,
+        })
+        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      return true;
+    });
+    if (!transitioned) {
+      return;
+    }
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId,
@@ -499,12 +591,8 @@ export class AutoUpdateFcfsWindowService
         sql`ARRAY(SELECT DISTINCT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds} || ${addedArr}) AS x)` as unknown as string[];
     }
 
-    await Promise.all([
-      this.pg.db
-        .update(autoUpdateProbeStates)
-        .set(statePatch)
-        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode)),
-      this.pg.db
+    const transitioned = await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
         .update(autoUpdateTasks)
         .set({
           status: 'failed',
@@ -522,9 +610,18 @@ export class AutoUpdateFcfsWindowService
             eq(autoUpdateTasks.id, task.id),
             eq(autoUpdateTasks.status, 'processing'),
           ),
-        ),
-    ]);
-    if (previousJobId) {
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return false;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set(statePatch)
+        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      return true;
+    });
+    if (transitioned && previousJobId) {
       this.observability.recordJobTimelineEvent({
         ts: now,
         jobId: previousJobId,
@@ -621,22 +718,23 @@ export class AutoUpdateFcfsWindowService
       createdAt: now,
       updatedAt: now,
     };
-    await this.pg.db.insert(autoUpdateTasks).values(taskSnapshot);
-    const pulledArr = sqlTextArray(musicIds);
-    await this.pg.db
-      .update(autoUpdateProbeStates)
-      .set({
-        pendingFcfsMusicIds:
-          sql`ARRAY(SELECT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds}) AS x WHERE NOT (x = ANY(${pulledArr})))` as unknown as string[],
-        nextFcfsUpdateAt: new Date(now.getTime() + nextDelayMs),
-      })
-      .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
+    const claimed = await this.claimStateAndInsertTask(
+      state,
+      taskSnapshot,
+      musicIds,
+      now,
+      nextDelayMs,
+    );
+    if (!claimed) {
+      return 'deferred';
+    }
 
     try {
       const created = await this.jobs.create({
         friendCode: state.friendCode,
         jobType: 'update_score',
         source: 'auto_update',
+        expectedCabinetUserId: state.cabinetUserId,
         musicIds,
         fcfsOnly: true,
         cancelActiveJobs: false,
@@ -673,6 +771,10 @@ export class AutoUpdateFcfsWindowService
       });
       return 'dispatched';
     } catch (error) {
+      if (error instanceof DxnetAutoUpdateIneligibleException) {
+        await this.cancelOptedOutTask(taskSnapshot, state.friendCode);
+        return 'deferred';
+      }
       const message = this.errorMessage(error);
       await this.requeueTask(taskSnapshot, now, message);
       this.logger.warn(
@@ -680,6 +782,77 @@ export class AutoUpdateFcfsWindowService
       );
       return 'failed';
     }
+  }
+
+  private async cancelOptedOutTask(
+    task: AutoUpdateTaskRow,
+    friendCode: string,
+  ): Promise<void> {
+    await this.pg.withTransaction(async (tx) => {
+      await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'canceled',
+          runAt: null,
+          lastError: 'auto_update disabled by user',
+          metrics: {
+            ...(task.metrics ?? {}),
+            dxnetJobId: null,
+            outcome: 'canceled_opted_out',
+          },
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        );
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({ enabled: false })
+        .where(eq(autoUpdateProbeStates.friendCode, friendCode));
+    });
+  }
+
+  private async claimStateAndInsertTask(
+    state: AutoUpdateProbeStateRow,
+    taskSnapshot: AutoUpdateTaskRow,
+    musicIds: string[],
+    now: Date,
+    nextDelayMs: number,
+  ): Promise<boolean> {
+    const pulledArr = sqlTextArray(musicIds);
+    return this.pg.withTransaction(async (tx) => {
+      const [claimedState] = await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          pendingFcfsMusicIds:
+            sql`ARRAY(SELECT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds}) AS x WHERE NOT (x = ANY(${pulledArr})))` as unknown as string[],
+          nextFcfsUpdateAt: new Date(now.getTime() + nextDelayMs),
+        })
+        .where(
+          and(
+            eq(autoUpdateProbeStates.friendCode, state.friendCode),
+            eq(autoUpdateProbeStates.cabinetUserId, state.cabinetUserId),
+            eq(autoUpdateProbeStates.enabled, true),
+            or(
+              isNull(autoUpdateProbeStates.nextFcfsUpdateAt),
+              lte(autoUpdateProbeStates.nextFcfsUpdateAt, now),
+            ),
+            or(
+              isNull(autoUpdateProbeStates.backoffUntil),
+              lte(autoUpdateProbeStates.backoffUntil, now),
+            ),
+            sql`${autoUpdateProbeStates.pendingFcfsMusicIds} @> ${pulledArr}`,
+          ),
+        )
+        .returning({ friendCode: autoUpdateProbeStates.friendCode });
+      if (!claimedState) {
+        return false;
+      }
+      await tx.insert(autoUpdateTasks).values(taskSnapshot);
+      return true;
+    });
   }
 
   private acquireProducerSlot(ratePerMinute: number) {

@@ -1,9 +1,13 @@
 /* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import {
+  autoUpdateFcfsStaged,
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
 } from '../../../common/pg/schema';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import {
   AutoUpdateFcfsWindowService,
   latestClosedFcfsWindow,
@@ -13,9 +17,16 @@ function createHarness() {
   const selectByTable = new Map<unknown, unknown[][]>();
   const insertedRuns: unknown[] = [];
   const insertedTasks: unknown[] = [];
+  const insertedStaged: unknown[] = [];
+  const executedSqls: unknown[] = [];
+  const orderByArgs: unknown[][] = [];
   const updatedStates: Array<Record<string, unknown>> = [];
   const updatedTasks: Array<Record<string, unknown>> = [];
   const updatedRuns: Array<Record<string, unknown>> = [];
+  let stagedReturningOverride: Array<{ friendCode: string }> | null = null;
+  let existingUsersOverride: string[] | null = null;
+  let taskUpdateReturningOverride: Array<{ id: string }> | null = null;
+  let stateUpdateReturningOverride: Array<{ friendCode: string }> | null = null;
 
   const queueSelect = (table: unknown, rows: unknown[]) => {
     const existing = selectByTable.get(table) ?? [];
@@ -32,7 +43,10 @@ function createHarness() {
           return builder;
         }),
         where: jest.fn(() => builder),
-        orderBy: jest.fn(() => builder),
+        orderBy: jest.fn((...args: unknown[]) => {
+          orderByArgs.push(args);
+          return builder;
+        }),
         limit: jest.fn(() => builder),
         then: (onfulfilled, onrejected) => {
           const rows = selectByTable.get(table)?.shift() ?? [];
@@ -50,13 +64,18 @@ function createHarness() {
             insertedRuns.push(v);
           } else if (table === autoUpdateTasks) {
             insertedTasks.push(v);
+          } else if (table === autoUpdateFcfsStaged) {
+            insertedStaged.push(v);
           }
           return builder;
         }),
         onConflictDoNothing: jest.fn(() => builder),
-        returning: jest.fn(() =>
-          Promise.resolve(Array.isArray(vals) ? vals : [vals]),
-        ),
+        returning: jest.fn(() => {
+          if (table === autoUpdateFcfsStaged && stagedReturningOverride) {
+            return Promise.resolve(stagedReturningOverride);
+          }
+          return Promise.resolve(Array.isArray(vals) ? vals : [vals]);
+        }),
         then: (onfulfilled, onrejected) =>
           Promise.resolve([]).then(onfulfilled, onrejected),
       } as never;
@@ -75,15 +94,46 @@ function createHarness() {
           return builder;
         }),
         where: jest.fn(() => builder),
+        returning: jest.fn(() => {
+          if (table === autoUpdateTasks) {
+            if (taskUpdateReturningOverride !== null) {
+              return Promise.resolve(taskUpdateReturningOverride);
+            }
+            return Promise.resolve([{ id: 'fcfs-task' }]);
+          }
+          if (table === autoUpdateProbeStates) {
+            if (stateUpdateReturningOverride !== null) {
+              return Promise.resolve(stateUpdateReturningOverride);
+            }
+            return Promise.resolve([{ friendCode: 'friend-a' }]);
+          }
+          return Promise.resolve([]);
+        }),
         then: (onfulfilled, onrejected) =>
           Promise.resolve([]).then(onfulfilled, onrejected),
       } as never;
       return builder;
     }),
+    execute: jest.fn((query: unknown) => {
+      executedSqls.push(query);
+      const sqlText = new PgDialect().sqlToQuery(query as never).sql;
+      if (sqlText.includes('FOR KEY SHARE')) {
+        const codes = existingUsersOverride ?? ['friend-a'];
+        return Promise.resolve({
+          rows: codes.map((friend_code) => ({ friend_code })),
+        });
+      }
+      return Promise.resolve({ rowCount: 1 });
+    }),
   };
+
+  const withTransaction = jest.fn(
+    async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => fn(db),
+  );
 
   const pg = {
     db,
+    withTransaction,
     query: jest.fn().mockResolvedValue([
       {
         pending_users: 12,
@@ -165,12 +215,28 @@ function createHarness() {
     ),
     pg,
     db,
+    withTransaction,
     queueSelect,
     insertedRuns,
     insertedTasks,
+    insertedStaged,
+    executedSqls,
+    orderByArgs,
     updatedStates,
     updatedTasks,
     updatedRuns,
+    setStagedReturning: (rows: Array<{ friendCode: string }>) => {
+      stagedReturningOverride = rows;
+    },
+    setExistingUsers: (codes: string[]) => {
+      existingUsersOverride = codes;
+    },
+    setTaskUpdateReturning: (rows: Array<{ id: string }>) => {
+      taskUpdateReturningOverride = rows;
+    },
+    setStateUpdateReturning: (rows: Array<{ friendCode: string }>) => {
+      stateUpdateReturningOverride = rows;
+    },
     jobs,
     scoreChanges,
     botStatus,
@@ -207,8 +273,14 @@ describe('AutoUpdateFcfsWindowService', () => {
     expect(db.select).not.toHaveBeenCalled();
   });
 
-  it('stages exact-chart ids from score and DX score changes', async () => {
-    const { service, updatedStates, insertedRuns } = createHarness();
+  it('stages exact-chart ids via ledger + batched UPDATE FROM inside a transaction (C12)', async () => {
+    const {
+      service,
+      withTransaction,
+      insertedRuns,
+      insertedStaged,
+      executedSqls,
+    } = createHarness();
     const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
 
     const count = await (service as any).stageWindow(
@@ -217,17 +289,171 @@ describe('AutoUpdateFcfsWindowService', () => {
     );
 
     expect(count).toBe(1);
-    expect(updatedStates).toHaveLength(1);
-    expect(updatedStates[0]).toMatchObject({
-      pendingFcfsWindowStart: window.start,
-      pendingFcfsWindowEnd: window.end,
-    });
-    expect(updatedStates[0]).toHaveProperty('pendingFcfsMusicIds');
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(insertedStaged).toHaveLength(1);
+    expect(insertedStaged[0]).toEqual([
+      expect.objectContaining({
+        bucketKey: 'fcfs-score-window:2026-08-18T02:30',
+        friendCode: 'friend-a',
+      }),
+    ]);
+    expect(executedSqls).toHaveLength(2);
+    const lockSql = new PgDialect().sqlToQuery(executedSqls[0] as never).sql;
+    expect(lockSql).toContain('FOR KEY SHARE');
+    const sqlText = new PgDialect().sqlToQuery(executedSqls[1] as never).sql;
+    expect(sqlText).toContain('WITH batch AS');
+    expect(sqlText).toContain('FROM batch');
     expect(insertedRuns[0]).toEqual(
       expect.objectContaining({
         bucketKey: 'fcfs-score-window:2026-08-18T02:30',
       }),
     );
+  });
+
+  it('skips probe-state updates on replayed running window when ledger claims zero new users (C12)', async () => {
+    const { service, queueSelect, setStagedReturning, executedSqls } =
+      createHarness();
+    queueSelect(autoUpdateRuns, [{ status: 'running' }]);
+    setStagedReturning([]);
+    const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
+
+    const count = await (service as any).stageWindow(
+      window,
+      new Date('2026-08-18T02:47:00.000Z'),
+    );
+
+    expect(count).toBe(0);
+    expect(executedSqls).toHaveLength(1);
+    expect(new PgDialect().sqlToQuery(executedSqls[0] as never).sql).toContain(
+      'FOR KEY SHARE',
+    );
+  });
+
+  it('filters out deleted users via deterministic FOR KEY SHARE lock before staging ledger rows (B-R3-05)', async () => {
+    const {
+      service,
+      scoreChanges,
+      setExistingUsers,
+      insertedStaged,
+      executedSqls,
+    } = createHarness();
+    scoreChanges.changedScoreChartsByFriendBetween.mockResolvedValueOnce([
+      { friendCode: 'friend-z', musicIds: ['17_3'] },
+      { friendCode: 'friend-a', musicIds: ['18_4'] },
+    ]);
+    setExistingUsers(['friend-a']);
+    const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
+
+    const count = await (service as any).stageWindow(
+      window,
+      new Date('2026-08-18T02:47:00.000Z'),
+    );
+
+    expect(count).toBe(1);
+    const lockQuery = new PgDialect().sqlToQuery(executedSqls[0] as never);
+    expect(lockQuery.sql).toContain('ORDER BY friend_code ASC');
+    expect(lockQuery.sql).toContain('FOR KEY SHARE');
+    expect(lockQuery.params).toEqual(['friend-a', 'friend-z']);
+    expect(insertedStaged).toHaveLength(1);
+    expect(insertedStaged[0]).toEqual([
+      expect.objectContaining({
+        friendCode: 'friend-a',
+      }),
+    ]);
+  });
+
+  it('cancels FCFS task and disables probe state when jobs.create throws DxnetAutoUpdateIneligibleException (C-R3-07)', async () => {
+    const { service, jobs, updatedTasks, updatedStates } = createHarness();
+    jobs.create.mockRejectedValueOnce(new DxnetAutoUpdateIneligibleException());
+    const now = new Date('2026-08-18T02:47:00.000Z');
+    const state = {
+      friendCode: 'friend-opted-out',
+      cabinetUserId: 42,
+      pendingFcfsMusicIds: ['17_3'],
+      fcfsErrorCount: 0,
+    };
+
+    await expect(
+      (service as any).dispatchState(state, now, 8, 4),
+    ).resolves.toBe('deferred');
+    expect(jobs.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedCabinetUserId: 42,
+      }),
+    );
+    expect(updatedTasks.at(-1)).toMatchObject({
+      status: 'canceled',
+      metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
+    });
+    expect(updatedStates.at(-1)).toMatchObject({
+      enabled: false,
+    });
+  });
+
+  it('sorts due FCFS states with NULLS FIRST so first-time users are not starved (C11)', async () => {
+    const { service, queueSelect, orderByArgs } = createHarness();
+    queueSelect(autoUpdateTasks, []);
+    queueSelect(autoUpdateProbeStates, []);
+
+    await (service as any).runDrain(new Date('2026-08-18T02:47:00.000Z'));
+
+    const dialect = new PgDialect();
+    const probeOrder = orderByArgs.at(-1) ?? [];
+    expect(probeOrder).toHaveLength(2);
+    expect(dialect.sqlToQuery(probeOrder[0] as never).sql).toContain(
+      'ASC NULLS FIRST',
+    );
+    expect(dialect.sqlToQuery(probeOrder[1] as never).sql).toContain(
+      'ASC NULLS FIRST',
+    );
+  });
+
+  it('does not restore pending musicIds in requeueTask when processing task CAS loses (C8)', async () => {
+    const {
+      service,
+      withTransaction,
+      setTaskUpdateReturning,
+      updatedStates,
+      updatedTasks,
+      observability,
+    } = createHarness();
+    setTaskUpdateReturning([]);
+    const now = new Date('2026-08-18T03:20:00.000Z');
+    const task = {
+      id: 'fcfs-task',
+      type: 'fcfs_enrichment',
+      friendCode: 'friend-a',
+      status: 'processing',
+      createdAt: new Date('2026-08-18T03:00:00.000Z'),
+      updatedAt: new Date('2026-08-18T03:00:00.000Z'),
+      metrics: { musicIds: ['17_3'], failureCount: 0 },
+    };
+
+    await (service as any).requeueTask(task, now, 'job aborted', 'fcfs-job');
+
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(updatedTasks).toHaveLength(1);
+    expect(updatedStates).toHaveLength(0);
+    expect(observability.recordJobTimelineEvent).not.toHaveBeenCalled();
+  });
+
+  it('defers dispatchState without inserting task or calling jobs.create when probe-state claim affects 0 rows (C-R2-10)', async () => {
+    const { service, setStateUpdateReturning, insertedTasks, jobs } =
+      createHarness();
+    setStateUpdateReturning([]);
+    const now = new Date('2026-08-18T02:47:00.000Z');
+    const state = {
+      friendCode: 'friend-disabled',
+      cabinetUserId: 42,
+      pendingFcfsMusicIds: ['17_3'],
+      fcfsErrorCount: 0,
+    };
+
+    await expect(
+      (service as any).dispatchState(state, now, 8, 4),
+    ).resolves.toBe('deferred');
+    expect(insertedTasks).toHaveLength(0);
+    expect(jobs.create).not.toHaveBeenCalled();
   });
 
   it('uses the unique half-hour run marker as the multi-instance fence', async () => {

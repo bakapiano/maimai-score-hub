@@ -80,6 +80,7 @@ describe('SdgbJobService (durable get_music_score sessions)', () => {
         stage: 'queued',
         cleanupStatus: 'not_required',
         ownerUserId: 'user-1',
+        leaseExpiresAt: expect.any(Date) as unknown,
       }),
     );
     expect(natsMusicScore.startExecution).toHaveBeenCalledWith(
@@ -122,5 +123,46 @@ describe('SdgbJobService (durable get_music_score sessions)', () => {
     await expect(service.getOwned('missing', 'user-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+});
+
+describe('SdgbJobService fire-and-forget rejection guard (C2)', () => {
+  it('catches rejected fire-and-forget startExecution without unhandled rejection (C2)', async () => {
+    const now = new Date();
+    const insertBuilder = {
+      values: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockResolvedValue([
+        {
+          id: 'job-reject',
+          jobType: 'get_music_score',
+          lane: 'interactive',
+          routingVersion: 2,
+          priority: 0,
+          status: 'queued',
+          stage: 'queued',
+          cleanupStatus: 'not_required',
+          payload: {},
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]),
+    };
+    const natsMusicScore = {
+      startExecution: jest.fn().mockRejectedValueOnce(new Error('runner boom')),
+    };
+    const service = new SdgbJobService(
+      { db: { insert: jest.fn(() => insertBuilder) } } as never,
+      { recordJobTimelineEvent: jest.fn() } as never,
+      natsMusicScore as never,
+    );
+
+    const view = await service.enqueue({
+      jobType: 'get_music_score',
+      payload: { qrCode: 'SGWCMAID-2', expectedCabinetUserId: 12345 },
+      ownerUserId: 'user-1',
+    });
+
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(view.status).toBe('queued');
   });
 });

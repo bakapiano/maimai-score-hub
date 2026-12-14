@@ -23,6 +23,7 @@ export type {
 export function providerDefault(): ProviderExportState {
   return {
     enabled: false,
+    configRevision: 0,
     lastSuccessVersion: null,
     lastAttemptVersion: null,
     status: 'idle',

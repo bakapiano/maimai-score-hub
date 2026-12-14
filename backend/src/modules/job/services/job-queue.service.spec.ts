@@ -1,3 +1,5 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import { JobQueueService } from './job-queue.service';
 
 function redisMock(cursor: unknown = null) {
@@ -100,6 +102,69 @@ describe('JobQueueService JetStream enqueue & wake', () => {
       expect.any(Uint8Array),
       { msgID: expect.stringMatching(/^job-shared-e1-w\d+$/) as unknown },
     );
+  });
+});
+
+describe('JobQueueService wake generation promotion (C3)', () => {
+  it('publishes under new deliveryEpoch before deleting superseded delivery on wake (C3)', async () => {
+    const redis = redisMock();
+    redis.store.set('dxnet:js-delivery:job-wake-e1', {
+      seq: 77,
+      subject: 'dxnet.v2.shared.interactive',
+    });
+    const nats = natsMock();
+    const callOrder: string[] = [];
+    nats.publish.mockImplementation(() => {
+      callOrder.push('publish');
+      return Promise.resolve({ seq: 88, duplicate: false });
+    });
+    nats.streams.deleteMessage.mockImplementation(() => {
+      callOrder.push('delete');
+      return Promise.resolve(true);
+    });
+
+    const service = new JobQueueService(
+      {} as never,
+      {} as never,
+      redis as never,
+      nats as never,
+      {
+        get: jest
+          .fn()
+          .mockImplementation((_key: string, fallback?: unknown) => fallback),
+      } as never,
+    );
+
+    const previous = {
+      id: 'job-wake',
+      status: 'processing',
+      botUserFriendCode: null,
+      routing: {
+        version: 2,
+        deliveryEpoch: 1,
+        lane: 'interactive',
+        assignmentMode: 'claim',
+        deliveryMode: 'shared',
+      },
+    };
+    const updated = {
+      ...previous,
+      status: 'queued',
+      routing: { ...previous.routing, deliveryEpoch: 2 },
+    };
+
+    await service.promoteOrEnqueueWorkerJob(
+      updated as never,
+      previous as never,
+    );
+
+    expect(callOrder).toEqual(['publish', 'delete']);
+    expect(nats.publish).toHaveBeenCalledWith(
+      'dxnet.v2.shared.interactive',
+      expect.any(Uint8Array),
+      { msgID: 'job-wake-e2' },
+    );
+    expect(nats.streams.deleteMessage).toHaveBeenCalledWith('DXNET_JOBS', 77);
   });
 
   it('ignores JetStream "sequence N not found" errors when removing already-acked deliveries', async () => {
@@ -342,12 +407,21 @@ describe('JobQueueService deadline fencing', () => {
         deliveryMode: 'shared',
       },
     };
-    const selectBuilder = {
-      from: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
+    let capturedSelectWhere: unknown = null;
+    const selectBuilder: {
+      from: jest.Mock;
+      where: jest.Mock;
+      limit: jest.Mock;
+    } = {
+      from: jest.fn(() => selectBuilder),
+      where: jest.fn((pred: unknown) => {
+        capturedSelectWhere = pred;
+        return selectBuilder;
+      }),
       limit: jest.fn().mockResolvedValue([job]),
     };
     let capturedSet: Record<string, unknown> | null = null;
+    let capturedUpdateWhere: unknown = null;
     const updateBuilder: {
       set: jest.Mock;
       where: jest.Mock;
@@ -357,7 +431,10 @@ describe('JobQueueService deadline fencing', () => {
         capturedSet = patch;
         return updateBuilder;
       }),
-      where: jest.fn().mockReturnThis(),
+      where: jest.fn((pred: unknown) => {
+        capturedUpdateWhere = pred;
+        return updateBuilder;
+      }),
       returning: jest.fn().mockResolvedValue([]),
     };
     const pg = {
@@ -390,5 +467,12 @@ describe('JobQueueService deadline fencing', () => {
       completionPending: false,
       runAt: null,
     });
+    const dialect = new PgDialect();
+    const selectQuery = dialect.sqlToQuery(capturedSelectWhere as never);
+    expect(selectQuery.sql).toContain('"jobs"."completion_pending" =');
+    expect(selectQuery.params).toContain(false);
+    const updateQuery = dialect.sqlToQuery(capturedUpdateWhere as never);
+    expect(updateQuery.sql).toContain('"jobs"."completion_pending" =');
+    expect(updateQuery.params).toContain(false);
   });
 });

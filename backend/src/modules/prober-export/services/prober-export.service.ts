@@ -26,7 +26,11 @@ import { StringCodec } from 'nats';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 
-import { PgService } from '../../../common/pg/pg.service';
+import {
+  PgService,
+  type PgExecutor,
+  type PgTransaction,
+} from '../../../common/pg/pg.service';
 import {
   ACTIVE_QUEUE_STATUSES,
   proberExportJobs,
@@ -42,6 +46,10 @@ import {
   type ProberExportTrigger,
   type ProviderExportState,
 } from '../../../common/pg/schema';
+import {
+  ProberExportSupersededError,
+  type ProberUploadOptions,
+} from '../../../common/prober/prober-export.errors';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import {
   RedisLeaseService,
@@ -85,7 +93,15 @@ type SyncExportResponse = {
 type ProviderExecution = {
   result: ProberExportProviderResult;
   invalidToken: boolean;
+  tokenSuperseded?: boolean;
 };
+
+function getConfigRevision(provider?: ProviderExportState | null): number {
+  return typeof provider?.configRevision === 'number' &&
+    Number.isFinite(provider.configRevision)
+    ? provider.configRevision
+    : 0;
+}
 
 type CurrentProberExportDelivery =
   | { kind: 'auto'; friendCode: string }
@@ -788,6 +804,10 @@ export class ProberExportService implements OnModuleInit {
     let attemptId: string | null = null;
     let processingTargets: ProberExportProvider[] = [];
     let publishedStateResult = false;
+    const capturedRevisions: Record<ProberExportProvider, number> = {
+      divingFish: getConfigRevision(state.providers?.divingFish),
+      lxns: getConfigRevision(state.providers?.lxns),
+    };
     try {
       const [user, snapshot] = await Promise.all([
         this.users.findByFriendCode(
@@ -822,28 +842,26 @@ export class ProberExportService implements OnModuleInit {
         throw new Error('export attempt was not created');
       }
 
-      await this.markProvidersProcessing(
+      const markedProviders = await this.markProvidersProcessing(
         data.friendCode,
         claimToken,
         targets,
         snapshot.scoreVersion,
+        capturedRevisions,
       );
       processingTargets = targets;
-      const executions = new Map<ProberExportProvider, ProviderExecution>();
-      for (const target of targets) {
-        lease.assertActive();
-        controller.signal.throwIfAborted();
-        executions.set(
-          target,
-          await this.exportTarget(
-            snapshot,
-            target,
-            user,
-            controller.signal,
-            data.kind,
-          ),
-        );
-      }
+      const executions = await this.executeExportTargets({
+        friendCode: data.friendCode,
+        claimToken,
+        targets,
+        capturedRevisions,
+        markedProviders,
+        user,
+        snapshot,
+        kind: data.kind,
+        lease,
+        signal: controller.signal,
+      });
       lease.assertActive();
       controller.signal.throwIfAborted();
 
@@ -853,23 +871,61 @@ export class ProberExportService implements OnModuleInit {
           execution.result,
         ]),
       ) as ProberExportResult;
-      const status = this.aggregateStatus(targets, result);
-      await this.publishStateResult({
-        friendCode: data.friendCode,
-        claimToken,
-        scoreVersion: snapshot.scoreVersion,
-        executions,
-        providersBefore: state.providers,
-      });
-      publishedStateResult = true;
-      await this.completeAttempt(
-        attemptId,
-        claimToken,
-        snapshot.scoreVersion,
-        status,
-        result,
-        null,
+
+      const { completedJob, supersededTargets } = await this.pg.withTransaction(
+        async (tx) => {
+          const { superseded } = await this.publishStateResult(
+            {
+              friendCode: data.friendCode,
+              claimToken,
+              scoreVersion: snapshot.scoreVersion,
+              executions,
+              providersBefore: state.providers,
+              capturedRevisions,
+            },
+            tx,
+          );
+          const effectiveResult: ProberExportResult = { ...result };
+          for (const target of superseded) {
+            effectiveResult[target] = {
+              status: 'skipped',
+              message: 'provider configuration superseded during export',
+            };
+          }
+          const effectiveStatus = this.aggregateStatus(
+            targets,
+            effectiveResult,
+          );
+          const completed = await this.completeAttempt(
+            attemptId!,
+            claimToken,
+            snapshot.scoreVersion,
+            effectiveStatus,
+            effectiveResult,
+            superseded.length === targets.length
+              ? 'provider configuration superseded during export'
+              : null,
+            { tx, requireUpdated: true },
+          );
+          return { completedJob: completed, supersededTargets: superseded };
+        },
       );
+      publishedStateResult = true;
+      if (completedJob) {
+        this.recordTimeline(
+          completedJob,
+          'processing',
+          completedJob.status,
+          completedJob.completedAt ?? new Date(),
+        );
+      }
+      if (supersededTargets.length > 0) {
+        await this.ensureAutoExportWake(data.friendCode).catch((err) => {
+          this.logger.warn(
+            `failed to reschedule auto-export after config supersede fc=${data.friendCode}: ${errorMessage(err)}`,
+          );
+        });
+      }
       return 'done';
     } catch (error) {
       const reason = errorMessage(error);
@@ -879,9 +935,10 @@ export class ProberExportService implements OnModuleInit {
           claimToken,
           processingTargets,
           reason,
+          capturedRevisions,
         ).catch(() => undefined);
       }
-      if (attemptId) {
+      if (attemptId && !publishedStateResult) {
         await this.completeAttempt(
           attemptId,
           claimToken,
@@ -969,17 +1026,27 @@ export class ProberExportService implements OnModuleInit {
     return id;
   }
 
-  private async publishStateResult(input: {
-    friendCode: string;
-    claimToken: string;
-    scoreVersion: number;
-    executions: Map<ProberExportProvider, ProviderExecution>;
-    providersBefore: ProberExportProviders;
-  }): Promise<void> {
+  private async publishStateResult(
+    input: {
+      friendCode: string;
+      claimToken: string;
+      scoreVersion: number;
+      executions: Map<ProberExportProvider, ProviderExecution>;
+      providersBefore: ProberExportProviders;
+      capturedRevisions: Record<ProberExportProvider, number>;
+    },
+    executor: PgExecutor = this.pg.db,
+  ): Promise<{ superseded: ProberExportProvider[] }> {
     const now = new Date();
     let providersExpr: SQL = sql`${proberExportStates.providers}`;
+    const tokenSupersededTargets = new Set<ProberExportProvider>();
 
     for (const [target, execution] of input.executions) {
+      if (execution.tokenSuperseded) {
+        tokenSupersededTargets.add(target);
+        continue;
+      }
+      const expectedRevision = input.capturedRevisions[target];
       const succeeded =
         execution.result.status === 'success' ||
         execution.result.status === 'skipped';
@@ -1005,16 +1072,18 @@ export class ProberExportService implements OnModuleInit {
       const targetLiteral = target === 'divingFish' ? 'divingFish' : 'lxns';
       const pathLiteral = `{${targetLiteral}}`;
 
-      if (succeeded) {
-        const mergedTarget = sql`(COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb || jsonb_build_object('lastSuccessVersion', GREATEST(COALESCE((${providersExpr}->${targetLiteral}->>'lastSuccessVersion')::int, ${input.scoreVersion}), ${input.scoreVersion})))`;
-        providersExpr = sql`jsonb_set(${providersExpr}, ${pathLiteral}::text[], ${mergedTarget}, true)`;
-      } else {
-        const mergedTarget = sql`(COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb)`;
-        providersExpr = sql`jsonb_set(${providersExpr}, ${pathLiteral}::text[], ${mergedTarget}, true)`;
-      }
+      const mergedTarget = succeeded
+        ? sql`(COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb || jsonb_build_object('lastSuccessVersion', GREATEST(COALESCE((${providersExpr}->${targetLiteral}->>'lastSuccessVersion')::int, ${input.scoreVersion}), ${input.scoreVersion})))`
+        : sql`(COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb)`;
+
+      providersExpr = sql`CASE
+        WHEN COALESCE((${providersExpr}->${targetLiteral}->>'configRevision')::int, 0) = ${expectedRevision}
+        THEN jsonb_set(${providersExpr}, ${pathLiteral}::text[], ${mergedTarget}, true)
+        ELSE ${providersExpr}
+      END`;
     }
 
-    const updated = await this.pg.db
+    const updated = await executor
       .update(proberExportStates)
       .set({
         claimToken: null,
@@ -1030,11 +1099,29 @@ export class ProberExportService implements OnModuleInit {
           eq(proberExportStates.claimToken, input.claimToken),
         ),
       )
-      .returning({ friendCode: proberExportStates.friendCode });
+      .returning({
+        friendCode: proberExportStates.friendCode,
+        providers: proberExportStates.providers,
+      });
 
     if (updated.length !== 1) {
       throw new Error('export claim lost');
     }
+
+    const updatedProviders = updated[0].providers;
+    const superseded: ProberExportProvider[] = [];
+    for (const target of input.executions.keys()) {
+      const currentRevision = updatedProviders
+        ? getConfigRevision(updatedProviders[target])
+        : input.capturedRevisions[target];
+      if (
+        tokenSupersededTargets.has(target) ||
+        currentRevision !== input.capturedRevisions[target]
+      ) {
+        superseded.push(target);
+      }
+    }
+    return { superseded };
   }
 
   private async completeAttempt(
@@ -1044,9 +1131,11 @@ export class ProberExportService implements OnModuleInit {
     status: ProberExportStatus,
     result: ProberExportResult,
     error: string | null,
-  ): Promise<void> {
+    options?: { tx?: PgTransaction; requireUpdated?: boolean },
+  ): Promise<ProberExportJobRow | null> {
     const completedAt = new Date();
-    const [completed] = await this.pg.db
+    const executor: PgExecutor = options?.tx ?? this.pg.db;
+    const [completed] = await executor
       .update(proberExportJobs)
       .set({
         status,
@@ -1060,13 +1149,21 @@ export class ProberExportService implements OnModuleInit {
       .where(
         and(
           eq(proberExportJobs.id, attemptId),
+          eq(proberExportJobs.status, 'processing'),
           eq(proberExportJobs.claimToken, claimToken),
         ),
       )
       .returning();
-    if (completed) {
+    if (!completed) {
+      if (options?.requireUpdated) {
+        throw new Error('export attempt claim lost');
+      }
+      return null;
+    }
+    if (!options?.tx) {
       this.recordTimeline(completed, 'processing', status, completedAt);
     }
+    return completed;
   }
 
   private recordTimeline(
@@ -1104,6 +1201,7 @@ export class ProberExportService implements OnModuleInit {
     user: UserWithTokens,
     signal: AbortSignal,
     kind: 'auto' | 'manual' = 'auto',
+    uploadOptions?: ProberUploadOptions,
   ): Promise<ProviderExecution> {
     const provider = target === 'divingFish' ? 'diving_fish' : 'lxns';
     const startedAt = Date.now();
@@ -1130,8 +1228,18 @@ export class ProberExportService implements OnModuleInit {
     try {
       const response =
         target === 'divingFish'
-          ? await this.syncs.exportSnapshotToDivingFish(snapshot, token, signal)
-          : await this.syncs.exportSnapshotToLxns(snapshot, token, signal);
+          ? await this.syncs.exportSnapshotToDivingFish(
+              snapshot,
+              token,
+              signal,
+              uploadOptions,
+            )
+          : await this.syncs.exportSnapshotToLxns(
+              snapshot,
+              token,
+              signal,
+              uploadOptions,
+            );
       const result = this.toProviderResult(response);
       this.metrics?.recordProberExport({
         provider,
@@ -1150,10 +1258,38 @@ export class ProberExportService implements OnModuleInit {
       });
       return { invalidToken: false, result };
     } catch (error) {
+      if (error instanceof ProberExportSupersededError) {
+        if (error.reason === 'claim_lost') {
+          throw new Error('export claim lost');
+        }
+        this.metrics?.recordProberExport({
+          provider,
+          kind,
+          status: 'skipped',
+          errorClass: null,
+          durationSeconds: (Date.now() - startedAt) / 1000,
+        });
+        return {
+          invalidToken: false,
+          tokenSuperseded: true,
+          result: {
+            status: 'skipped',
+            message: 'provider configuration superseded during export',
+          },
+        };
+      }
       const message = errorMessage(error);
       const invalidToken = isInvalidTokenError(target, message);
+      let tokenSuperseded = false;
       if (invalidToken) {
-        await this.users.clearProberImportToken(snapshot.friendCode, target);
+        const cleared = await this.users.clearProberImportToken(
+          snapshot.friendCode,
+          target,
+          token,
+        );
+        if (cleared === false) {
+          tokenSuperseded = true;
+        }
       }
       this.metrics?.recordProberExport({
         provider,
@@ -1163,7 +1299,8 @@ export class ProberExportService implements OnModuleInit {
         durationSeconds: (Date.now() - startedAt) / 1000,
       });
       return {
-        invalidToken,
+        invalidToken: invalidToken && !tokenSuperseded,
+        tokenSuperseded,
         result: { status: 'failed', message },
       };
     }
@@ -1267,24 +1404,33 @@ export class ProberExportService implements OnModuleInit {
     resetProviders: ProberExportProvider[],
   ): ProberExportProviders {
     const resetSet = new Set(resetProviders);
-    const dfPatch = resetSet.has('divingFish')
-      ? { ...providerDefault(), enabled: divingFishEnabled }
-      : { enabled: divingFishEnabled };
-    const lxPatch = resetSet.has('lxns')
-      ? { ...providerDefault(), enabled: lxnsEnabled }
-      : { enabled: lxnsEnabled };
+    const buildTargetPatch = (
+      targetLiteral: 'divingFish' | 'lxns',
+      enabled: boolean,
+    ): SQL => {
+      const currentObj = sql`COALESCE(${proberExportStates.providers}->${targetLiteral}, '{}'::jsonb)`;
+      if (resetSet.has(targetLiteral)) {
+        const { configRevision: _rev, ...resetBase } = {
+          ...providerDefault(),
+          enabled,
+        };
+        void _rev;
+        const resetJson = JSON.stringify(resetBase);
+        return sql`(${currentObj} || ${resetJson}::jsonb || jsonb_build_object('configRevision', COALESCE((${currentObj}->>'configRevision')::int, 0) + 1))`;
+      }
+      const enabledJson = JSON.stringify({ enabled });
+      return sql`(${currentObj} || ${enabledJson}::jsonb || CASE WHEN COALESCE((${currentObj}->>'enabled')::boolean, false) IS DISTINCT FROM ${enabled} THEN jsonb_build_object('configRevision', COALESCE((${currentObj}->>'configRevision')::int, 0) + 1) ELSE '{}'::jsonb END)`;
+    };
 
-    const dfJson = JSON.stringify(dfPatch);
-    const lxJson = JSON.stringify(lxPatch);
     return sql`jsonb_set(
       jsonb_set(
         ${proberExportStates.providers},
         '{divingFish}'::text[],
-        COALESCE(${proberExportStates.providers}->'divingFish', '{}'::jsonb) || ${dfJson}::jsonb,
+        ${buildTargetPatch('divingFish', divingFishEnabled)},
         true
       ),
       '{lxns}'::text[],
-      COALESCE(${proberExportStates.providers}->'lxns', '{}'::jsonb) || ${lxJson}::jsonb,
+      ${buildTargetPatch('lxns', lxnsEnabled)},
       true
     )` as unknown as ProberExportProviders;
   }
@@ -1382,12 +1528,136 @@ export class ProberExportService implements OnModuleInit {
     });
   }
 
+  private async executeExportTargets(input: {
+    friendCode: string;
+    claimToken: string;
+    targets: ProberExportProvider[];
+    capturedRevisions: Record<ProberExportProvider, number>;
+    markedProviders: ProberExportProviders | null;
+    user: UserWithTokens;
+    snapshot: CurrentExportSnapshot;
+    kind: 'auto' | 'manual';
+    lease: RedisLeaseContext;
+    signal: AbortSignal;
+  }): Promise<Map<ProberExportProvider, ProviderExecution>> {
+    const executions = new Map<ProberExportProvider, ProviderExecution>();
+    for (const target of input.targets) {
+      input.lease.assertActive();
+      input.signal.throwIfAborted();
+      const check = await this.verifyTargetStillActive(
+        input.friendCode,
+        input.claimToken,
+        target,
+        input.capturedRevisions[target],
+        input.user,
+        input.markedProviders,
+      );
+      if (check === 'claim_lost') {
+        throw new Error('export claim lost');
+      }
+      if (check === 'superseded') {
+        executions.set(target, {
+          invalidToken: false,
+          tokenSuperseded: true,
+          result: {
+            status: 'skipped',
+            message: 'provider configuration superseded during export',
+          },
+        });
+        continue;
+      }
+      const beforeRequest = async (): Promise<void> => {
+        input.lease.assertActive();
+        input.signal.throwIfAborted();
+        const recheck = await this.verifyTargetStillActive(
+          input.friendCode,
+          input.claimToken,
+          target,
+          input.capturedRevisions[target],
+          input.user,
+        );
+        if (recheck === 'claim_lost') {
+          throw new ProberExportSupersededError(
+            'export claim lost',
+            'claim_lost',
+          );
+        }
+        if (recheck === 'superseded') {
+          throw new ProberExportSupersededError(
+            'provider configuration superseded during export',
+            'superseded',
+          );
+        }
+      };
+      executions.set(
+        target,
+        await this.exportTarget(
+          input.snapshot,
+          target,
+          input.user,
+          input.signal,
+          input.kind,
+          { beforeRequest },
+        ),
+      );
+    }
+    return executions;
+  }
+
+  private async verifyTargetStillActive(
+    friendCode: string,
+    claimToken: string,
+    target: ProberExportProvider,
+    expectedRevision: number,
+    initialUser: UserWithTokens,
+    markedProviders?: ProberExportProviders | null,
+  ): Promise<'active' | 'superseded' | 'claim_lost'> {
+    if (
+      markedProviders &&
+      (getConfigRevision(markedProviders[target]) !== expectedRevision ||
+        markedProviders[target]?.enabled !== true)
+    ) {
+      return 'superseded';
+    }
+    const [[currentState], currentUser] = await Promise.all([
+      this.pg.db
+        .select({
+          claimToken: proberExportStates.claimToken,
+          providers: proberExportStates.providers,
+        })
+        .from(proberExportStates)
+        .where(eq(proberExportStates.friendCode, friendCode))
+        .limit(1),
+      this.users.findByFriendCode(friendCode) as Promise<UserWithTokens | null>,
+    ]);
+    if (!currentState || currentState.claimToken !== claimToken) {
+      return 'claim_lost';
+    }
+    const providerState = currentState.providers?.[target];
+    if (
+      !providerState ||
+      !providerState.enabled ||
+      getConfigRevision(providerState) !== expectedRevision
+    ) {
+      return 'superseded';
+    }
+    const initialToken = this.tokenFor(initialUser, target);
+    const currentToken = currentUser
+      ? this.tokenFor(currentUser, target)
+      : null;
+    if (!currentUser || !currentToken || currentToken !== initialToken) {
+      return 'superseded';
+    }
+    return 'active';
+  }
+
   private async markProvidersProcessing(
     friendCode: string,
     claimToken: string,
     targets: ProberExportProvider[],
     scoreVersion: number,
-  ): Promise<void> {
+    capturedRevisions: Record<ProberExportProvider, number>,
+  ): Promise<ProberExportProviders | null> {
     const now = new Date();
     let providersExpr: SQL = sql`${proberExportStates.providers}`;
     const patchJson = JSON.stringify({
@@ -1398,12 +1668,17 @@ export class ProberExportService implements OnModuleInit {
     for (const target of targets) {
       const targetLiteral = target === 'divingFish' ? 'divingFish' : 'lxns';
       const pathLiteral = `{${targetLiteral}}`;
-      providersExpr = sql`jsonb_set(
-        ${providersExpr},
-        ${pathLiteral}::text[],
-        COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb,
-        true
-      )`;
+      const expectedRevision = capturedRevisions[target];
+      providersExpr = sql`CASE
+        WHEN COALESCE((${providersExpr}->${targetLiteral}->>'configRevision')::int, 0) = ${expectedRevision}
+        THEN jsonb_set(
+          ${providersExpr},
+          ${pathLiteral}::text[],
+          COALESCE(${providersExpr}->${targetLiteral}, '{}'::jsonb) || ${patchJson}::jsonb,
+          true
+        )
+        ELSE ${providersExpr}
+      END`;
     }
 
     const updated = await this.pg.db
@@ -1417,11 +1692,15 @@ export class ProberExportService implements OnModuleInit {
           eq(proberExportStates.claimToken, claimToken),
         ),
       )
-      .returning({ friendCode: proberExportStates.friendCode });
+      .returning({
+        friendCode: proberExportStates.friendCode,
+        providers: proberExportStates.providers,
+      });
 
     if (updated.length !== 1) {
       throw new Error('export claim lost');
     }
+    return updated[0].providers ?? null;
   }
 
   private async markProvidersFailed(
@@ -1429,6 +1708,7 @@ export class ProberExportService implements OnModuleInit {
     claimToken: string,
     targets: ProberExportProvider[],
     message: string,
+    capturedRevisions: Record<ProberExportProvider, number>,
   ): Promise<void> {
     if (!targets.length) {
       return;
@@ -1443,8 +1723,10 @@ export class ProberExportService implements OnModuleInit {
     for (const target of targets) {
       const targetLiteral = target === 'divingFish' ? 'divingFish' : 'lxns';
       const pathLiteral = `{${targetLiteral}}`;
+      const expectedRevision = capturedRevisions[target];
       providersExpr = sql`CASE
         WHEN ${providersExpr}->${targetLiteral}->>'status' = 'processing'
+          AND COALESCE((${providersExpr}->${targetLiteral}->>'configRevision')::int, 0) = ${expectedRevision}
         THEN jsonb_set(
           ${providersExpr},
           ${pathLiteral}::text[],

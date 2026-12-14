@@ -12,7 +12,6 @@ import {
   and,
   asc,
   eq,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -22,11 +21,12 @@ import {
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
-import { PgService } from '../../../common/pg/pg.service';
+import { PgService, type PgExecutor } from '../../../common/pg/pg.service';
 import {
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
+  users,
   type AutoUpdateProbeStateRow,
   type AutoUpdateTaskRow,
   type AutoUpdateTier,
@@ -34,6 +34,7 @@ import {
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
 import { DauService } from '../../observability/services/dau.service';
@@ -437,6 +438,7 @@ export class AutoUpdateSchedulerService
         schedulerVersion: SCHEDULER_VERSION,
         tier: 'cold',
         lastRivalHash: null,
+        lastObservedRivalHash: null,
         nextRivalProbeAt: this.timing.initialRivalProbeAt(u.friendCode, now),
         nextMapProbeAt: this.timing.initialMapProbeAt(u.friendCode, now),
         habitMultiplier: 1,
@@ -605,6 +607,7 @@ export class AutoUpdateSchedulerService
         friendCode: state.friendCode,
         jobType: 'update_score',
         source: 'auto_update',
+        expectedCabinetUserId: state.cabinetUserId,
         diffsToScrape: [...DXNET_ALL_DIFFICULTIES],
         fcfsOnly: true,
         cancelActiveJobs: false,
@@ -623,10 +626,20 @@ export class AutoUpdateSchedulerService
       ]);
       return 'created';
     } catch (err) {
+      if (err instanceof DxnetAutoUpdateIneligibleException) {
+        await this.cancelOptedOutSettledTask(
+          taskSnapshot,
+          state.friendCode,
+          state.pendingFullUpdateAt,
+        );
+        return 'deferred';
+      }
       await this.failSettledFullUpdateTask(
         taskSnapshot,
         now,
         err instanceof Error ? err.message : String(err),
+        undefined,
+        state.pendingFullUpdateAt,
       );
       this.logger.warn(
         `failed to create settled full update fc=${state.friendCode}: ${
@@ -635,6 +648,54 @@ export class AutoUpdateSchedulerService
       );
       return 'failed';
     }
+  }
+
+  private async cancelOptedOutSettledTask(
+    task: AutoUpdateTaskRow,
+    friendCode: string,
+    claimedPendingAt?: Date | null,
+  ): Promise<void> {
+    await this.pg.withTransaction(async (tx) => {
+      await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'canceled',
+          runAt: null,
+          lastError: 'auto_update disabled by user',
+          metrics: {
+            ...(task.metrics ?? {}),
+            jobId: null,
+            outcome: 'canceled_opted_out',
+          },
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        );
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          enabled: false,
+          pendingFullUpdateAt: null,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(
+          claimedPendingAt
+            ? and(
+                eq(autoUpdateProbeStates.friendCode, friendCode),
+                or(
+                  isNull(autoUpdateProbeStates.pendingFullUpdateAt),
+                  eq(
+                    autoUpdateProbeStates.pendingFullUpdateAt,
+                    claimedPendingAt,
+                  ),
+                ),
+              )
+            : eq(autoUpdateProbeStates.friendCode, friendCode),
+        );
+    });
   }
 
   private async clearPendingFullUpdate(
@@ -705,6 +766,8 @@ export class AutoUpdateSchedulerService
       task,
       now,
       'stale settled full-update dispatch claim',
+      undefined,
+      this.taskMetricDate(task, 'pendingFullUpdateAt'),
     );
     return true;
   }
@@ -741,6 +804,7 @@ export class AutoUpdateSchedulerService
         now,
         job.error ?? `tracked job ${job.status}`,
         job.id,
+        this.taskMetricDate(task, 'pendingFullUpdateAt'),
       );
       return true;
     }
@@ -775,27 +839,22 @@ export class AutoUpdateSchedulerService
     now: Date,
     error: string,
     previousJobId?: string,
+    claimedPendingFullUpdateAt?: Date | null,
   ): Promise<void> {
     const retryAt = new Date(
       now.getTime() + this.timing.settledFullUpdateRetryMs,
     );
-    await Promise.all([
-      this.pg.db
-        .update(autoUpdateProbeStates)
-        .set({
-          pendingFullUpdateAt: retryAt,
-          schedulerVersion: SCHEDULER_VERSION,
-        })
-        .where(
-          and(
-            eq(autoUpdateProbeStates.friendCode, task.friendCode),
-            or(
-              isNull(autoUpdateProbeStates.pendingFullUpdateAt),
-              gt(autoUpdateProbeStates.pendingFullUpdateAt, retryAt),
-            ),
-          ),
-        ),
-      this.pg.db
+    const effectiveClaimedAt =
+      claimedPendingFullUpdateAt ??
+      this.taskMetricDate(task, 'pendingFullUpdateAt');
+    const pendingCond = effectiveClaimedAt
+      ? or(
+          isNull(autoUpdateProbeStates.pendingFullUpdateAt),
+          eq(autoUpdateProbeStates.pendingFullUpdateAt, effectiveClaimedAt),
+        )
+      : isNull(autoUpdateProbeStates.pendingFullUpdateAt);
+    await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
         .update(autoUpdateTasks)
         .set({
           status: 'failed',
@@ -813,8 +872,33 @@ export class AutoUpdateSchedulerService
             eq(autoUpdateTasks.id, task.id),
             eq(autoUpdateTasks.status, 'processing'),
           ),
-        ),
-    ]);
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          pendingFullUpdateAt: retryAt,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(
+          and(
+            eq(autoUpdateProbeStates.friendCode, task.friendCode),
+            pendingCond,
+          ),
+        );
+    });
+  }
+
+  private taskMetricDate(task: AutoUpdateTaskRow, key: string): Date | null {
+    const raw = this.taskMetricString(task, key);
+    if (!raw) {
+      return null;
+    }
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
 
   private taskMetricString(
@@ -833,6 +917,30 @@ export class AutoUpdateSchedulerService
     await this.createRivalTask(taskId, state);
 
     try {
+      const [owner] = await this.pg.db
+        .select({
+          id: users.id,
+          cabinetUserId: users.cabinetUserId,
+          autoUpdate: users.autoUpdate,
+        })
+        .from(users)
+        .where(eq(users.friendCode, state.friendCode))
+        .limit(1);
+      if (
+        !owner?.id ||
+        owner.autoUpdate !== true ||
+        owner.cabinetUserId !== state.cabinetUserId
+      ) {
+        await this.cancelIneligibleRivalProbe(state, taskId);
+        return {
+          friendCode: state.friendCode,
+          cabinetUserId: state.cabinetUserId,
+          action: 'skipped',
+          message: 'user missing or no longer eligible for auto-update',
+        };
+      }
+      const ownerUserId = owner.id;
+
       const {
         hash,
         music,
@@ -856,6 +964,7 @@ export class AutoUpdateSchedulerService
         return await this.completeChangedRivalProbe({
           state,
           taskId,
+          ownerUserId,
           now,
           durationMs,
           musicCount,
@@ -896,9 +1005,28 @@ export class AutoUpdateSchedulerService
     });
   }
 
+  private async cancelIneligibleRivalProbe(
+    state: AutoUpdateProbeStateRow,
+    taskId: string,
+  ): Promise<void> {
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'canceled',
+        runAt: null,
+        lastError: 'auto_update ineligible before rival probe',
+      })
+      .where(eq(autoUpdateTasks.id, taskId));
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({ enabled: false, schedulerVersion: SCHEDULER_VERSION })
+      .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
+  }
+
   private async completeChangedRivalProbe(input: {
     state: AutoUpdateProbeStateRow;
     taskId: string;
+    ownerUserId: string;
     now: Date;
     durationMs: number;
     musicCount: number;
@@ -909,6 +1037,7 @@ export class AutoUpdateSchedulerService
     const {
       state,
       taskId,
+      ownerUserId,
       now,
       durationMs,
       musicCount,
@@ -916,41 +1045,66 @@ export class AutoUpdateSchedulerService
       hash,
       music,
     } = input;
-    const sync = await this.syncService.createFromRivalMusic({
-      friendCode: state.friendCode,
-      sourceId: taskId,
-      music,
-    });
+    const sync = await this.syncService.createFromRivalMusic(
+      {
+        friendCode: state.friendCode,
+        sourceId: taskId,
+        music,
+        ownerUserId,
+      },
+      { ownerUserId },
+    );
     if (!sync) {
       throw new Error('rival music returned no mappable scores');
     }
+    const hasUnresolvedCharts = Boolean(
+      (sync as { hasUnresolvedCharts?: boolean }).hasUnresolvedCharts,
+    );
+    const isNewObservedActivity =
+      sync.changedChartCount > 0 || hash !== state.lastObservedRivalHash;
     if (sync.changedChartCount > 0) {
       this.enqueueRivalAutoExport(state.friendCode);
     }
-    await this.pg.db
-      .update(autoUpdateProbeStates)
-      .set({
-        tier: 'hot',
-        lastRivalHash: hash,
-        lastRivalProbeAt: now,
-        lastScoreChangedAt: now,
-        nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
-        rivalErrorCount: 0,
-        backoffUntil: null,
-        schedulerVersion: SCHEDULER_VERSION,
-      })
-      .where(eq(autoUpdateProbeStates.friendCode, state.friendCode));
-
-    await this.completeTask(taskId, {
-      durationMs,
-      hashChanged: true,
-      musicCount,
-      detailCount,
-      scoreCount: Array.isArray(sync.scores) ? sync.scores.length : null,
-    });
-    await this.activity.recordActivitySignal({
-      friendCode: state.friendCode,
-      at: now,
+    const probePatch: Partial<NewAutoUpdateProbeStateRow> = {
+      tier: 'hot',
+      ...(hasUnresolvedCharts ? {} : { lastRivalHash: hash }),
+      lastObservedRivalHash: hash,
+      lastRivalProbeAt: now,
+      ...(isNewObservedActivity
+        ? {
+            lastScoreChangedAt: now,
+            lastAutoUpdateActivityAt: now,
+            pendingFullUpdateAt: new Date(
+              now.getTime() + this.timing.settledFullUpdateDelayMs,
+            ),
+          }
+        : {}),
+      nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
+      rivalErrorCount: 0,
+      backoffUntil: null,
+      schedulerVersion: SCHEDULER_VERSION,
+    };
+    await this.pg.withTransaction(async (tx) => {
+      await tx
+        .update(autoUpdateProbeStates)
+        .set(probePatch)
+        .where(
+          and(
+            eq(autoUpdateProbeStates.friendCode, state.friendCode),
+            eq(autoUpdateProbeStates.enabled, true),
+          ),
+        );
+      await this.completeTask(
+        taskId,
+        {
+          durationMs,
+          hashChanged: true,
+          musicCount,
+          detailCount,
+          scoreCount: Array.isArray(sync.scores) ? sync.scores.length : null,
+        },
+        tx,
+      );
     });
     this.metrics?.recordJobTerminal({
       kind: 'auto_update',
@@ -1075,8 +1229,9 @@ export class AutoUpdateSchedulerService
   private async completeTask(
     taskId: string,
     metrics: Record<string, unknown>,
+    executor: PgExecutor = this.pg.db,
   ): Promise<void> {
-    await this.pg.db
+    await executor
       .update(autoUpdateTasks)
       .set({
         status: 'completed',

@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable max-lines, max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { providerDefault } from '../prober-export.types';
@@ -61,16 +61,21 @@ function createHarness() {
       return b;
     }),
   };
-  const pg = { db };
+  const withTransaction = jest.fn(
+    async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => fn(db),
+  );
+  const pg = { db, withTransaction };
 
   const users = {
     findByFriendCode: jest.fn().mockResolvedValue(null),
     listUsersWithProberTokens: jest.fn().mockResolvedValue([]),
-    clearProberImportToken: jest.fn().mockResolvedValue(undefined),
+    clearProberImportToken: jest.fn().mockResolvedValue(true),
   };
   const syncs = {
     getExportVersions: jest.fn().mockResolvedValue([]),
     getCurrentExportSnapshot: jest.fn(),
+    exportSnapshotToDivingFish: jest.fn(),
+    exportSnapshotToLxns: jest.fn(),
   };
   const leases = {
     run: jest.fn(
@@ -128,6 +133,7 @@ function createHarness() {
     service,
     pg,
     db,
+    withTransaction,
     selectQueue,
     insertQueue,
     updateQueue,
@@ -137,6 +143,7 @@ function createHarness() {
     syncs,
     leases,
     redis,
+    observability,
     publish,
   };
 }
@@ -505,6 +512,593 @@ describe('ProberExportService', () => {
         claimedBy: null,
         heartbeatAt: null,
       });
+    });
+
+    it('commits publishStateResult and completeAttempt in one transaction and emits timeline after commit (C7)', async () => {
+      const {
+        service,
+        db,
+        withTransaction,
+        users,
+        syncs,
+        selectQueue,
+        updateQueue,
+        updateBuilders,
+        observability,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-tx',
+        divingFishEnabled: true,
+        divingFishLastSuccessVersion: 4,
+      });
+      users.findByFriendCode.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'df-tok',
+        lxnsImportToken: null,
+      });
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-tx',
+        scoreVersion: 5,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockResolvedValue({
+        status: 200,
+        exported: 10,
+      });
+      // 1. claim state, 2. claimManualJob, 3. markProvidersProcessing,
+      // 4. publishStateResult (in tx), 5. completeAttempt (in tx), 6. releaseClaim
+      updateQueue.push(
+        [state],
+        [
+          {
+            id: 'manual-tx-1',
+            kind: 'manual',
+            trigger: 'manual',
+            targets: ['divingFish'],
+            createdAt: new Date(),
+          },
+        ],
+        [{ friendCode: 'fc-tx', providers: state.providers }],
+        [{ friendCode: 'fc-tx', providers: state.providers }],
+        [
+          {
+            id: 'manual-tx-1',
+            kind: 'manual',
+            trigger: 'manual',
+            status: 'completed',
+            targets: ['divingFish'],
+            error: null,
+            completedAt: new Date(),
+            createdAt: new Date(),
+          },
+        ],
+        [],
+      );
+      db.select.mockImplementationOnce(() =>
+        makeSelectBuilder([
+          {
+            claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+            providers: state.providers,
+          },
+        ]),
+      );
+      void selectQueue;
+
+      let timelineCountDuringTx = -1;
+      withTransaction.mockImplementationOnce(
+        async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => {
+          const res = await fn((service as any).pg.db);
+          timelineCountDuringTx =
+            observability.recordJobTimelineEvent.mock.calls.length;
+          return res;
+        },
+      );
+
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'manual', jobId: 'manual-tx-1', friendCode: 'fc-tx' },
+          lease,
+        ),
+      ).resolves.toBe('done');
+
+      expect(withTransaction).toHaveBeenCalledTimes(1);
+      // Only claimManualJob emitted before tx commit; terminal timeline emitted AFTER tx commit
+      expect(timelineCountDuringTx).toBe(1);
+      expect(observability.recordJobTimelineEvent).toHaveBeenCalledTimes(2);
+      expect(observability.recordJobTimelineEvent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          jobId: 'manual-tx-1',
+          toStatus: 'completed',
+        }),
+      );
+    });
+
+    it('rolls back when completeAttempt affects 0 rows inside the transaction (C7)', async () => {
+      const {
+        service,
+        db,
+        users,
+        syncs,
+        updateQueue,
+        updateBuilders,
+        observability,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-tx-fail',
+        divingFishEnabled: true,
+        divingFishLastSuccessVersion: 4,
+      });
+      users.findByFriendCode.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'df-tok',
+        lxnsImportToken: null,
+      });
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-tx-fail',
+        scoreVersion: 5,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockResolvedValue({
+        status: 200,
+        exported: 10,
+      });
+      updateQueue.push(
+        [state],
+        [
+          {
+            id: 'manual-tx-2',
+            kind: 'manual',
+            trigger: 'manual',
+            targets: ['divingFish'],
+            createdAt: new Date(),
+          },
+        ],
+        [{ friendCode: 'fc-tx-fail', providers: state.providers }],
+        [{ friendCode: 'fc-tx-fail', providers: state.providers }],
+        [], // completeAttempt affects 0 rows -> throws & rolls back
+        [], // catch markProvidersFailed
+        [], // catch completeAttempt
+        [], // finally releaseClaim
+      );
+      db.select.mockImplementationOnce(() =>
+        makeSelectBuilder([
+          {
+            claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+            providers: state.providers,
+          },
+        ]),
+      );
+
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'manual', jobId: 'manual-tx-2', friendCode: 'fc-tx-fail' },
+          lease,
+        ),
+      ).rejects.toThrow('export attempt claim lost');
+
+      expect(observability.recordJobTimelineEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('passes failed token to clearProberImportToken and guards superseded config revisions (C9)', async () => {
+      const {
+        service,
+        db,
+        users,
+        syncs,
+        updateQueue,
+        updateBuilders,
+        publish,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-c9',
+        divingFishEnabled: true,
+        divingFishLastSuccessVersion: 4,
+      });
+      state.providers.divingFish.configRevision = 2;
+
+      users.findByFriendCode.mockResolvedValue({
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'old-df-tok',
+        lxnsImportToken: null,
+      });
+      // Token was already replaced by user in `users`, so clearProberImportToken returns false.
+      users.clearProberImportToken.mockResolvedValue(false);
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-c9',
+        scoreVersion: 5,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockRejectedValue(
+        new Error('Diving-fish responded 400 invalid token'),
+      );
+
+      const supersededProviders = {
+        ...state.providers,
+        divingFish: {
+          ...state.providers.divingFish,
+          enabled: true,
+          configRevision: 3,
+          lastSuccessVersion: null,
+        },
+      };
+      updateQueue.push(
+        [state],
+        [
+          {
+            id: 'manual-c9',
+            kind: 'manual',
+            trigger: 'manual',
+            targets: ['divingFish'],
+            createdAt: new Date(),
+          },
+        ],
+        [{ friendCode: 'fc-c9', providers: state.providers }],
+        [{ friendCode: 'fc-c9', providers: supersededProviders }],
+        [
+          {
+            id: 'manual-c9',
+            kind: 'manual',
+            trigger: 'manual',
+            status: 'skipped',
+            targets: ['divingFish'],
+            error: 'provider configuration superseded during export',
+            completedAt: new Date(),
+            createdAt: new Date(),
+          },
+        ],
+        [],
+      );
+      // 1. pre-outbound verifyTargetStillActive sees matching rev 2 (user changes token mid-HTTP)
+      // 2. ensureAutoExportWake after supersede -> select existing matching state
+      const selectExisting = {
+        ...state,
+        ownerUserId: '507f1f77bcf86cd799439011',
+        providers: supersededProviders,
+      };
+      db.select
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: state.providers,
+            },
+          ]),
+        )
+        .mockReturnValueOnce(makeSelectBuilder([selectExisting]));
+
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'manual', jobId: 'manual-c9', friendCode: 'fc-c9' },
+          lease,
+        ),
+      ).resolves.toBe('done');
+
+      expect(users.clearProberImportToken).toHaveBeenCalledWith(
+        'fc-c9',
+        'divingFish',
+        'old-df-tok',
+      );
+      // completeAttempt recorded skipped status for superseded target
+      expect(updateBuilders[4].set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'skipped',
+          error: 'provider configuration superseded during export',
+        }),
+      );
+      // Rescheduled auto-export wake for the new config
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips outbound HTTP export when a target config is removed or rotated mid-attempt (C-R2-05)', async () => {
+      const {
+        service,
+        db,
+        users,
+        syncs,
+        insertQueue,
+        updateQueue,
+        updateBuilders,
+        publish,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-r2-05',
+        divingFishEnabled: true,
+        lxnsEnabled: true,
+        divingFishLastSuccessVersion: 4,
+        lxnsLastSuccessVersion: 4,
+      });
+      state.providers.divingFish.configRevision = 1;
+      state.providers.lxns.configRevision = 1;
+
+      const initialUser = {
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'df-tok',
+        lxnsImportToken: 'lx-tok',
+      };
+      const userAfterLxnsRemoved = {
+        ...initialUser,
+        lxnsImportToken: null,
+      };
+      users.findByFriendCode
+        .mockResolvedValueOnce(initialUser) // initial load
+        .mockResolvedValueOnce(initialUser) // pre-check before divingFish
+        .mockResolvedValueOnce(userAfterLxnsRemoved) // pre-check before lxns (removed!)
+        .mockResolvedValueOnce(userAfterLxnsRemoved); // ensureAutoExportWake after supersede
+
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-r2-05',
+        scoreVersion: 5,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockResolvedValue({
+        status: 200,
+        exported: 10,
+      });
+
+      const providersAfterLxnsDisabled = {
+        ...state.providers,
+        lxns: {
+          ...state.providers.lxns,
+          enabled: false,
+          configRevision: 2,
+        },
+      };
+      insertQueue.push([
+        {
+          id: 'auto-attempt-1',
+          kind: 'auto',
+          trigger: 'auto_latest',
+          targets: ['divingFish', 'lxns'],
+          createdAt: new Date(),
+        },
+      ]);
+      updateQueue.push(
+        [state], // claim state
+        [{ friendCode: 'fc-r2-05', providers: state.providers }], // markProvidersProcessing
+        [{ friendCode: 'fc-r2-05', providers: providersAfterLxnsDisabled }], // publishStateResult
+        [
+          {
+            id: 'auto-attempt-1',
+            kind: 'auto',
+            trigger: 'auto_latest',
+            status: 'completed',
+            targets: ['divingFish', 'lxns'],
+            error: null,
+            completedAt: new Date(),
+            createdAt: new Date(),
+          },
+        ], // completeAttempt
+        [], // releaseClaim
+      );
+      db.select
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: state.providers,
+            },
+          ]),
+        )
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: providersAfterLxnsDisabled,
+            },
+          ]),
+        )
+        .mockReturnValueOnce(
+          makeSelectBuilder([
+            {
+              ...state,
+              ownerUserId: initialUser.id,
+              providers: providersAfterLxnsDisabled,
+            },
+          ]),
+        );
+
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'auto', friendCode: 'fc-r2-05' },
+          lease,
+        ),
+      ).resolves.toBe('done');
+
+      expect(syncs.exportSnapshotToDivingFish).toHaveBeenCalledTimes(1);
+      expect(syncs.exportSnapshotToLxns).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-checks configRevision/token via beforeRequest on HTTP retry, skipping superseded target while sibling succeeds (C-R3-02)', async () => {
+      const {
+        service,
+        db,
+        users,
+        syncs,
+        insertQueue,
+        updateQueue,
+        updateBuilders,
+        publish,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-r3-02',
+        divingFishEnabled: true,
+        lxnsEnabled: true,
+        divingFishLastSuccessVersion: 4,
+        lxnsLastSuccessVersion: 4,
+      });
+      state.providers.divingFish.configRevision = 1;
+      state.providers.lxns.configRevision = 1;
+
+      const initialUser = {
+        id: '507f1f77bcf86cd799439011',
+        divingFishImportToken: 'df-old-tok',
+        lxnsImportToken: 'lx-tok',
+      };
+      const userAfterDfRotated = {
+        ...initialUser,
+        divingFishImportToken: 'df-new-tok',
+      };
+      const providersAfterDfRotated = {
+        ...state.providers,
+        divingFish: {
+          ...state.providers.divingFish,
+          enabled: true,
+          configRevision: 2,
+        },
+      };
+      users.findByFriendCode
+        .mockResolvedValueOnce(initialUser) // initial load
+        .mockResolvedValueOnce(initialUser) // pre-check before divingFish
+        .mockResolvedValueOnce(userAfterDfRotated) // beforeRequest retry re-check inside divingFish
+        .mockResolvedValueOnce(userAfterDfRotated) // pre-check before lxns
+        .mockResolvedValueOnce(userAfterDfRotated) // beforeRequest inside lxns
+        .mockResolvedValueOnce(userAfterDfRotated); // ensureAutoExportWake
+
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 'sync-1',
+        friendCode: 'fc-r3-02',
+        scoreVersion: 5,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockImplementationOnce(
+        async (
+          _snapshot: unknown,
+          _token: unknown,
+          _signal: unknown,
+          options?: { beforeRequest?: () => Promise<void> },
+        ) => {
+          // Simulate retry invoking beforeRequest after user rotated token
+          await options?.beforeRequest?.();
+          return { status: 200, exported: 10 };
+        },
+      );
+      syncs.exportSnapshotToLxns.mockImplementationOnce(
+        async (
+          _snapshot: unknown,
+          _token: unknown,
+          _signal: unknown,
+          options?: { beforeRequest?: () => Promise<void> },
+        ) => {
+          await options?.beforeRequest?.();
+          return { status: 200, exported: 10 };
+        },
+      );
+
+      insertQueue.push([
+        {
+          id: 'auto-r3-02',
+          kind: 'auto',
+          trigger: 'auto_latest',
+          targets: ['divingFish', 'lxns'],
+          createdAt: new Date(),
+        },
+      ]);
+      updateQueue.push(
+        [state], // claim state
+        [{ friendCode: 'fc-r3-02', providers: state.providers }], // markProvidersProcessing
+        [{ friendCode: 'fc-r3-02', providers: providersAfterDfRotated }], // publishStateResult
+        [
+          {
+            id: 'auto-r3-02',
+            kind: 'auto',
+            trigger: 'auto_latest',
+            status: 'completed',
+            targets: ['divingFish', 'lxns'],
+            error: null,
+            completedAt: new Date(),
+            createdAt: new Date(),
+          },
+        ], // completeAttempt
+        [], // releaseClaim
+      );
+      db.select
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: state.providers,
+            },
+          ]),
+        )
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: providersAfterDfRotated,
+            },
+          ]),
+        )
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: providersAfterDfRotated,
+            },
+          ]),
+        )
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            {
+              claimToken: updateBuilders[0].set.mock.calls[0][0].claimToken,
+              providers: providersAfterDfRotated,
+            },
+          ]),
+        )
+        .mockReturnValueOnce(
+          makeSelectBuilder([
+            {
+              ...state,
+              ownerUserId: initialUser.id,
+              providers: providersAfterDfRotated,
+            },
+          ]),
+        );
+
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await expect(
+        (service as any).processUnderLease(
+          { kind: 'auto', friendCode: 'fc-r3-02' },
+          lease,
+        ),
+      ).resolves.toBe('done');
+
+      expect(users.clearProberImportToken).not.toHaveBeenCalled();
+      expect(syncs.exportSnapshotToLxns).toHaveBeenCalledTimes(1);
+      // completeAttempt marks divingFish skipped and lxns success -> overall completed
+      expect(updateBuilders[3].set).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'completed',
+          result: expect.objectContaining({
+            divingFish: expect.objectContaining({ status: 'skipped' }),
+            lxns: expect.objectContaining({ status: 'success' }),
+          }),
+        }),
+      );
+      expect(publish).toHaveBeenCalledTimes(1);
     });
   });
 

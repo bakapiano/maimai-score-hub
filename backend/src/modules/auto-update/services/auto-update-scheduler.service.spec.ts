@@ -1,18 +1,25 @@
-/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable complexity, max-lines, max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import {
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
+  users as usersTable,
 } from '../../../common/pg/schema';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import { AutoUpdateSchedulerService } from './auto-update-scheduler.service';
 
 function createService(overrides?: {
   users?: Record<string, unknown>;
+  userSelects?: unknown[][];
   stateSelects?: unknown[][];
   taskSelects?: unknown[][];
+  taskUpdateReturning?: unknown[][];
   jobs?: Record<string, unknown>;
   botStatus?: Record<string, unknown>;
   sdgb?: Record<string, unknown>;
+  syncService?: Record<string, unknown>;
   activity?: Record<string, unknown>;
 }) {
   const timing = {
@@ -21,6 +28,7 @@ function createService(overrides?: {
     sweepHardTimeoutMs: 600_000,
     mapConcurrency: 2,
     mapBatchLimit: 120,
+    settledFullUpdateDelayMs: 45 * 60 * 1000,
     settledFullUpdateRetryMs: 10 * 60 * 1000,
     settledFullUpdateClaimTimeoutMs: 5 * 60 * 1000,
     priorityForTier: jest.fn(() => 30),
@@ -32,11 +40,14 @@ function createService(overrides?: {
     getAutoUpdateUsers: jest.fn().mockResolvedValue([]),
     ...(overrides?.users ?? {}),
   };
+  const userSelectQueue = [...(overrides?.userSelects ?? [])];
   const stateSelectQueue = [...(overrides?.stateSelects ?? [])];
   const taskSelectQueue = [...(overrides?.taskSelects ?? [])];
+  const taskUpdateReturningQueue = [...(overrides?.taskUpdateReturning ?? [])];
   const insertedStates: unknown[] = [];
   const insertedTasks: unknown[] = [];
   const updatedStates: Array<Record<string, unknown>> = [];
+  const updatedStateWheres: unknown[] = [];
   const updatedTasks: Array<Record<string, unknown>> = [];
   const updatedRuns: Array<Record<string, unknown>> = [];
 
@@ -48,7 +59,12 @@ function createService(overrides?: {
           table = t;
           return builder;
         }),
-        where: jest.fn(() => builder),
+        where: jest.fn((pred: unknown) => {
+          if (table === autoUpdateProbeStates) {
+            updatedStateWheres.push(pred);
+          }
+          return builder;
+        }),
         orderBy: jest.fn(() => builder),
         limit: jest.fn(() => builder),
         then: (onfulfilled, onrejected) => {
@@ -57,6 +73,8 @@ function createService(overrides?: {
             rows = stateSelectQueue.shift() ?? [];
           } else if (table === autoUpdateTasks) {
             rows = taskSelectQueue.shift() ?? [];
+          } else if (table === usersTable) {
+            rows = userSelectQueue.shift() ?? [];
           }
           return Promise.resolve(rows).then(onfulfilled, onrejected);
         },
@@ -97,14 +115,29 @@ function createService(overrides?: {
           }
           return builder;
         }),
-        where: jest.fn(() => builder),
+        where: jest.fn((pred: unknown) => {
+          if (table === autoUpdateProbeStates) {
+            updatedStateWheres.push(pred);
+          }
+          return builder;
+        }),
+        returning: jest.fn(() => {
+          if (table === autoUpdateTasks) {
+            const next = taskUpdateReturningQueue.shift();
+            return Promise.resolve(next ?? [{ id: 'settled-task' }]);
+          }
+          return Promise.resolve([]);
+        }),
         then: (onfulfilled, onrejected) =>
           Promise.resolve([]).then(onfulfilled, onrejected),
       } as never;
       return builder;
     }),
   };
-  const pg = { db };
+  const withTransaction = jest.fn(
+    async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => fn(db),
+  );
+  const pg = { db, withTransaction };
 
   const jobs = {
     countActiveUpdateScoreBySource: jest.fn().mockResolvedValue(0),
@@ -151,14 +184,27 @@ function createService(overrides?: {
     }),
   };
 
+  const syncService = {
+    createFromRivalMusic: jest.fn().mockResolvedValue({
+      id: 'sync-1',
+      scores: [],
+      changedChartCount: 1,
+      hasUnresolvedCharts: false,
+    }),
+    ...(overrides?.syncService ?? {}),
+  };
+  const proberExports = {
+    ensureAutoExportWake: jest.fn().mockResolvedValue(undefined),
+  };
+
   return {
     service: new AutoUpdateSchedulerService(
       users as any,
       jobs as any,
       botStatus as any,
       sdgb as any,
-      {} as any,
-      {} as any,
+      syncService as any,
+      proberExports as any,
       pg as any,
       timing as any,
       activity as any,
@@ -169,15 +215,18 @@ function createService(overrides?: {
     timing,
     users,
     pg,
+    withTransaction,
     db,
     insertedStates,
     insertedTasks,
     updatedStates,
+    updatedStateWheres,
     updatedTasks,
     updatedRuns,
     jobs,
     botStatus,
     sdgb,
+    syncService,
     activity,
     fcfsWindow,
     dailyFullUpdate,
@@ -468,6 +517,75 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     expect(jobs.findById).toHaveBeenCalledWith('full-job');
   });
 
+  it('skips settled probe-state retry update when task CAS affects 0 rows inside transaction (C-R2-12)', async () => {
+    const now = new Date('2026-07-05T07:20:00.000Z');
+    const task = {
+      id: 'settled-task',
+      type: 'settled_full_update',
+      friendCode: '634142510810999',
+      status: 'processing',
+      metrics: { jobId: 'full-job' },
+    };
+    const { service, withTransaction, updatedStates, updatedTasks } =
+      createService({
+        taskUpdateReturning: [[]],
+      });
+
+    await (service as any).failSettledFullUpdateTask(task, now, 'boom', 'j1');
+
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(updatedTasks).toHaveLength(1);
+    expect(updatedStates).toHaveLength(0);
+  });
+
+  it('passes ownerUserId and skips advancing lastRivalHash when sync reports hasUnresolvedCharts (B-R2-01, B-R2-03)', async () => {
+    const getRivalHash = jest.fn().mockResolvedValue({
+      unchanged: false,
+      hash: 'hash-new',
+      music: [{ musicId: 99999 }],
+      musicCount: 1,
+    });
+    const createFromRivalMusic = jest.fn().mockResolvedValue({
+      id: 'sync-1',
+      scores: [{}],
+      changedChartCount: 1,
+      hasUnresolvedCharts: true,
+    });
+    const { service, timing, updatedStates } = createService({
+      userSelects: [
+        [
+          {
+            id: 'owner-user-1',
+            cabinetUserId: 10330503,
+            autoUpdate: true,
+          },
+        ],
+      ],
+      sdgb: { getRivalHash },
+      syncService: { createFromRivalMusic },
+    });
+    (timing as any).rivalTimeoutMs = 15_000;
+    (timing as any).nextProbeAt = jest.fn(
+      () => new Date('2026-07-05T07:30:00.000Z'),
+    );
+
+    await (service as any).processRivalProbe({
+      friendCode: '123456789012345',
+      cabinetUserId: 10330503,
+      tier: 'warm',
+      lastRivalHash: 'hash-old',
+    });
+
+    expect(createFromRivalMusic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        friendCode: '123456789012345',
+        ownerUserId: 'owner-user-1',
+      }),
+      { ownerUserId: 'owner-user-1' },
+    );
+    expect(updatedStates[0]).not.toHaveProperty('lastRivalHash');
+  });
+
   it('forwards prevHash and skips score persistence on unchanged rival probe', async () => {
     const getRivalHash = jest.fn().mockResolvedValue({
       unchanged: true,
@@ -476,6 +594,15 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       musicCount: 1446,
     });
     const { service, timing, updatedStates, updatedTasks } = createService({
+      userSelects: [
+        [
+          {
+            id: 'owner-user-2',
+            cabinetUserId: 10330503,
+            autoUpdate: true,
+          },
+        ],
+      ],
       sdgb: { getRivalHash },
     });
     (timing as any).rivalTimeoutMs = 15_000;
@@ -545,6 +672,189 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       mapDistanceSum: 451208171,
       mapErrorCount: 0,
     });
+  });
+
+  it('skips remote getRivalHash and disables probe state when owner is missing, opted-out, or rebound (B-R3-03)', async () => {
+    const getRivalHash = jest.fn();
+    const createFromRivalMusic = jest.fn();
+    const { service, timing, updatedStates, updatedTasks } = createService({
+      userSelects: [
+        [],
+        [{ id: 'u2', cabinetUserId: 10330503, autoUpdate: false }],
+        [{ id: 'u3', cabinetUserId: 99999999, autoUpdate: true }],
+      ],
+      sdgb: { getRivalHash },
+      syncService: { createFromRivalMusic },
+    });
+    (timing as any).rivalTimeoutMs = 15_000;
+
+    for (const fc of ['fc-missing', 'fc-opted-out', 'fc-rebound']) {
+      const res = await (service as any).processRivalProbe({
+        friendCode: fc,
+        cabinetUserId: 10330503,
+        tier: 'warm',
+        lastRivalHash: 'hash-old',
+      });
+      expect(res.action).toBe('skipped');
+    }
+
+    expect(getRivalHash).not.toHaveBeenCalled();
+    expect(createFromRivalMusic).not.toHaveBeenCalled();
+    expect(updatedTasks).toHaveLength(3);
+    expect(updatedTasks.every((t) => t.status === 'canceled')).toBe(true);
+    expect(updatedStates).toHaveLength(3);
+    expect(updatedStates.every((s) => s.enabled === false)).toBe(true);
+  });
+
+  it('cancels settled full update without retry when jobs.create throws DxnetAutoUpdateIneligibleException (C-R3-07)', async () => {
+    const { service, jobs, updatedTasks, updatedStates } = createService({
+      jobs: {
+        create: jest
+          .fn()
+          .mockRejectedValueOnce(new DxnetAutoUpdateIneligibleException()),
+      },
+    });
+    const now = new Date('2026-07-05T07:00:00.000Z');
+    const state = {
+      friendCode: '634142510810999',
+      cabinetUserId: 42,
+      pendingFullUpdateAt: new Date('2026-07-05T07:00:00.000Z'),
+    };
+
+    await expect(
+      (service as any).processPendingFullUpdate(state, now),
+    ).resolves.toBe('deferred');
+    expect(jobs.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedCabinetUserId: 42,
+      }),
+    );
+    expect(updatedTasks.at(-1)).toMatchObject({
+      status: 'canceled',
+      metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
+    });
+    expect(updatedStates.at(-1)).toMatchObject({
+      enabled: false,
+      pendingFullUpdateAt: null,
+    });
+  });
+
+  it('allows failSettledFullUpdateTask to reschedule when pendingFullUpdateAt matches claimed timestamp and never overwrites newer activity deadlines (C-R3-08, C-R4-03)', async () => {
+    const now = new Date('2026-07-05T07:00:00.000Z');
+    const claimedDue = new Date('2026-07-05T07:00:00.000Z');
+    const { service, updatedStates, updatedStateWheres } = createService({
+      taskSelects: [
+        [
+          {
+            id: 'settled-stale-1',
+            type: 'settled_full_update',
+            friendCode: '634142510810999',
+            status: 'processing',
+            createdAt: new Date('2026-07-05T06:50:00.000Z'),
+            updatedAt: new Date('2026-07-05T06:50:00.000Z'),
+            metrics: { pendingFullUpdateAt: claimedDue.toISOString() },
+          },
+        ],
+      ],
+    });
+
+    await expect(
+      (service as any).reconcileSettledFullUpdateTasks(now),
+    ).resolves.toBe(1);
+
+    expect(updatedStates[0]).toEqual({
+      pendingFullUpdateAt: new Date('2026-07-05T07:10:00.000Z'),
+      schedulerVersion: 'rival-first-v1',
+    });
+    const whereQuery = new PgDialect().sqlToQuery(
+      updatedStateWheres[0] as never,
+    );
+    expect(whereQuery.sql).toContain(
+      '"auto_update_probe_states"."pending_full_update_at" =',
+    );
+    expect(whereQuery.sql).not.toContain(
+      '"auto_update_probe_states"."pending_full_update_at" >',
+    );
+    expect(whereQuery.params).toContain(claimedDue.toISOString());
+  });
+
+  it('atomically persists lastObservedRivalHash, settled activity deadline, and task completion in one transaction and suppresses duplicate signals on unresolved replay (C-R3-09, C-R4-04)', async () => {
+    const getRivalHash = jest.fn().mockResolvedValue({
+      unchanged: false,
+      hash: 'hash-unresolved',
+      music: [{ musicId: 99999 }],
+      musicCount: 1,
+    });
+    const createFromRivalMusic = jest
+      .fn()
+      .mockResolvedValueOnce({
+        id: 'sync-1',
+        scores: [{}],
+        changedChartCount: 0,
+        hasUnresolvedCharts: true,
+      })
+      .mockResolvedValueOnce({
+        id: 'sync-1',
+        scores: [{}],
+        changedChartCount: 0,
+        hasUnresolvedCharts: true,
+      });
+    const {
+      service,
+      timing,
+      withTransaction,
+      updatedStates,
+      updatedTasks,
+      activity,
+    } = createService({
+      userSelects: [
+        [{ id: 'owner-1', cabinetUserId: 10330503, autoUpdate: true }],
+        [{ id: 'owner-1', cabinetUserId: 10330503, autoUpdate: true }],
+      ],
+      sdgb: { getRivalHash },
+      syncService: { createFromRivalMusic },
+    });
+    (timing as any).rivalTimeoutMs = 15_000;
+    (timing as any).nextProbeAt = jest.fn(
+      () => new Date('2026-07-05T07:30:00.000Z'),
+    );
+
+    // First observation of hash-unresolved: atomically commits observed hash + settled deadline + task completion.
+    await (service as any).processRivalProbe({
+      friendCode: '123456789012345',
+      cabinetUserId: 10330503,
+      tier: 'warm',
+      lastRivalHash: 'hash-old',
+      lastObservedRivalHash: 'hash-old',
+    });
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(updatedStates[0]).toMatchObject({
+      lastObservedRivalHash: 'hash-unresolved',
+      lastScoreChangedAt: expect.any(Date),
+      lastAutoUpdateActivityAt: expect.any(Date),
+      pendingFullUpdateAt: expect.any(Date),
+    });
+    expect(updatedStates[0]).not.toHaveProperty('lastRivalHash');
+    expect(updatedTasks[0]).toMatchObject({ status: 'completed' });
+    expect(activity.recordActivitySignal).not.toHaveBeenCalled();
+
+    // Subsequent replay of the same unresolved hash with 0 changed charts: does NOT bump activity or settled deadline.
+    await (service as any).processRivalProbe({
+      friendCode: '123456789012345',
+      cabinetUserId: 10330503,
+      tier: 'hot',
+      lastRivalHash: 'hash-old',
+      lastObservedRivalHash: 'hash-unresolved',
+    });
+    expect(withTransaction).toHaveBeenCalledTimes(2);
+    expect(updatedStates[1]).toMatchObject({
+      lastObservedRivalHash: 'hash-unresolved',
+    });
+    expect(updatedStates[1]).not.toHaveProperty('lastRivalHash');
+    expect(updatedStates[1]).not.toHaveProperty('lastScoreChangedAt');
+    expect(updatedStates[1]).not.toHaveProperty('lastAutoUpdateActivityAt');
+    expect(updatedStates[1]).not.toHaveProperty('pendingFullUpdateAt');
+    expect(activity.recordActivitySignal).not.toHaveBeenCalled();
   });
 });
 

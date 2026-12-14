@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { desc } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 
 import { PgService } from '../../../common/pg/pg.service';
 import { users } from '../../../common/pg/schema';
@@ -13,20 +13,32 @@ export class AdminUsersService {
       .select({
         id: users.id,
         friendCode: users.friendCode,
-        profile: users.profile,
+        username: sql<string | null>`${users.profile}->>'username'`,
+        rating: sql<number | string | null>`${users.profile}->'rating'`,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })
       .from(users)
-      .orderBy(desc(users.createdAt));
+      .orderBy(desc(users.createdAt), desc(users.id));
 
-    return rows.map((u) => ({
-      id: u.id,
-      friendCode: u.friendCode,
-      username: u.profile?.username ?? null,
-      rating: u.profile?.rating ?? null,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-    }));
+    return rows.map((u) => {
+      const parsedRating =
+        typeof u.rating === 'number'
+          ? u.rating
+          : typeof u.rating === 'string' && u.rating.trim().length > 0
+            ? Number(u.rating)
+            : null;
+      return {
+        id: u.id,
+        friendCode: u.friendCode,
+        username: u.username ?? null,
+        rating:
+          parsedRating !== null && Number.isFinite(parsedRating)
+            ? parsedRating
+            : null,
+        createdAt: u.createdAt,
+        updatedAt: u.updatedAt,
+      };
+    });
   }
 }

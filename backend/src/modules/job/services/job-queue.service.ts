@@ -118,6 +118,9 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private deadlineSweepInterval: NodeJS.Timeout | null = null;
   private streamReady = false;
   private ensureStreamPromise: Promise<void> | null = null;
+  private pendingCompletionRecovery:
+    | ((signal?: AbortSignal) => Promise<void>)
+    | null = null;
 
   constructor(
     private readonly pg: PgService,
@@ -216,6 +219,12 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  registerPendingCompletionRecovery(
+    handler: (signal?: AbortSignal) => Promise<void>,
+  ): void {
+    this.pendingCompletionRecovery = handler;
+  }
+
   async enqueueWorkerJob(job: JobRow): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
@@ -224,11 +233,29 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     await this.publishDelivery(job, subject, deliveryId, deliveryId);
   }
 
-  async promoteOrEnqueueWorkerJob(job: JobRow): Promise<void> {
+  async promoteOrEnqueueWorkerJob(
+    job: JobRow,
+    previousJob?: JobRow,
+  ): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
     }
     const { subject, deliveryId } = this.deliveryTarget(job);
+    const epochChanged =
+      previousJob !== undefined &&
+      previousJob.routing?.version === 2 &&
+      previousJob.routing.deliveryEpoch !== job.routing?.deliveryEpoch;
+
+    if (epochChanged) {
+      await this.publishDelivery(job, subject, deliveryId, deliveryId);
+      await this.removeCurrentDelivery(previousJob).catch((err) => {
+        this.logger.warn(
+          `failed to delete prior DXNet delivery ${this.deliveryTarget(previousJob).deliveryId} after wake: ${errorMessage(err)}`,
+        );
+      });
+      return;
+    }
+
     await this.removeCurrentDelivery(job).catch((err) => {
       this.logger.warn(
         `failed to delete prior DXNet delivery ${deliveryId} before wake: ${errorMessage(err)}`,
@@ -544,7 +571,12 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     await runMaintenanceWithLease(
       this.leases,
       'dxnet-deadline-sweep',
-      ({ signal }) => this.sweepDeadlines(signal),
+      async ({ signal }) => {
+        if (this.pendingCompletionRecovery) {
+          await this.pendingCompletionRecovery(signal);
+        }
+        await this.sweepDeadlines(signal);
+      },
     ).catch((err) => {
       this.logger.warn(`dxnet deadline sweep failed: ${errorMessage(err)}`);
     });
@@ -560,6 +592,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
         and(
           eq(jobs.routingVersion, 2),
           inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          eq(jobs.completionPending, false),
           lte(jobs.deadlineAt, now),
         ),
       )
@@ -600,7 +633,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
               : sql`${jobs.routing}->>'deliveryEpoch' IS NULL`,
             inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
             lte(jobs.deadlineAt, now),
-            eq(jobs.completionPending, job.completionPending === true),
+            eq(jobs.completionPending, false),
           ),
         )
         .returning({ id: jobs.id });

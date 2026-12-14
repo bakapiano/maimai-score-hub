@@ -67,6 +67,11 @@ export class DxnetCabinetPreparationService {
     }
 
     try {
+      const idempotencyKey = this.addRivalIdempotencyKey(
+        job.id,
+        body.execution.deliveryEpoch,
+        botFriendCode,
+      );
       const sdgbJobId = await this.enqueueOrReuseAddRival(
         job,
         body.execution,
@@ -94,6 +99,7 @@ export class DxnetCabinetPreparationService {
       job = running;
       const terminal = await this.sdgb.waitForTerminal(sdgbJobId, {
         timeoutMs: 90_000,
+        idempotencyKey,
       });
       return this.applyTerminal(job, body.execution, terminal);
     } catch (error) {
@@ -138,6 +144,14 @@ export class DxnetCabinetPreparationService {
       : null;
   }
 
+  private addRivalIdempotencyKey(
+    jobId: string,
+    deliveryEpoch: number,
+    botFriendCode: string,
+  ): string {
+    return `dxnet:${jobId}:delivery:${deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+  }
+
   private async enqueueOrReuseAddRival(
     job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
@@ -151,7 +165,11 @@ export class DxnetCabinetPreparationService {
     ) {
       return job.cabinetFriendship.sdgbJobId;
     }
-    const idempotencyKey = `dxnet:${job.id}:delivery:${execution.deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+    const idempotencyKey = this.addRivalIdempotencyKey(
+      job.id,
+      execution.deliveryEpoch,
+      botFriendCode,
+    );
     const enqueued = await this.sdgb.enqueueAddRival(
       { botCabinetUserId, targetCabinetUserId },
       {
@@ -230,6 +248,7 @@ export class DxnetCabinetPreparationService {
       throw new GoneException({ code: 'job_terminal' });
     }
     if (
+      job.completionPending ||
       job.routing?.version !== 2 ||
       job.routing.deliveryEpoch !== execution.deliveryEpoch ||
       !job.execution ||
@@ -248,6 +267,7 @@ export class DxnetCabinetPreparationService {
     return and(
       eq(jobs.id, job.id),
       inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+      eq(jobs.completionPending, false),
       sql`(${jobs.routing}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
       sql`(${jobs.execution}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
       sql`(${jobs.execution}->>'attemptsStarted')::int = ${execution.attemptsStarted}`,

@@ -9,16 +9,25 @@ import {
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
+  scoreChanges,
+  users,
 } from '../src/common/pg/schema';
 import { RedisModule } from '../src/common/redis/redis.module';
 import { RedisService } from '../src/common/redis/redis.service';
-import { AutoUpdateDailyFullUpdateService } from '../src/modules/auto-update/services/auto-update-daily-full-update.service';
+import {
+  AutoUpdateDailyFullUpdateService,
+  dailyFullUpdateWindow,
+} from '../src/modules/auto-update/services/auto-update-daily-full-update.service';
 import { AutoUpdateFcfsWindowService } from '../src/modules/auto-update/services/auto-update-fcfs-window.service';
 import { AutoUpdateSchedulerTimingService } from '../src/modules/auto-update/services/auto-update-scheduler-timing.service';
 import { BotStatusService } from '../src/modules/bots/services/bot-status.service';
 import { JobService } from '../src/modules/job/services/job.service';
 import { ObservabilityIngestService } from '../src/modules/observability/services/observability-ingest.service';
 import { ScoreChangeHistoryService } from '../src/modules/sync/services/score-change-history.service';
+import {
+  assertSafeTestDatabase,
+  configureIsolatedE2ePgEnv,
+} from './e2e-db-guard';
 
 jest.setTimeout(60_000);
 
@@ -46,13 +55,10 @@ function createJobDouble(created: CreatedJob[]) {
   };
 }
 
-async function createModule(created: CreatedJob[]): Promise<TestingModule> {
+async function compileModule(created: CreatedJob[]): Promise<TestingModule> {
   const jobs = createJobDouble(created);
-  const scoreChanges = {
+  const scoreChangesDouble = {
     changedScoreChartsByFriendBetween: jest.fn().mockResolvedValue([]),
-    distinctFriendCodesObservedBetween: jest
-      .fn()
-      .mockResolvedValue(['daily-a', 'daily-b']),
   };
   const bots = {
     getHealthyBots: jest.fn().mockResolvedValue(
@@ -62,7 +68,7 @@ async function createModule(created: CreatedJob[]): Promise<TestingModule> {
     ),
   };
 
-  const module = await Test.createTestingModule({
+  return Test.createTestingModule({
     imports: [
       ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
       PgModule,
@@ -73,7 +79,7 @@ async function createModule(created: CreatedJob[]): Promise<TestingModule> {
       AutoUpdateFcfsWindowService,
       AutoUpdateDailyFullUpdateService,
       { provide: JobService, useValue: jobs },
-      { provide: ScoreChangeHistoryService, useValue: scoreChanges },
+      { provide: ScoreChangeHistoryService, useValue: scoreChangesDouble },
       { provide: BotStatusService, useValue: bots },
       {
         provide: ObservabilityIngestService,
@@ -84,24 +90,20 @@ async function createModule(created: CreatedJob[]): Promise<TestingModule> {
       },
     ],
   }).compile();
-  await module.init();
-  return module;
 }
 
 describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
-  let moduleA: TestingModule;
-  let moduleB: TestingModule;
-  let pg: PgService;
+  let moduleA: TestingModule | undefined;
+  let moduleB: TestingModule | undefined;
+  let pg: PgService | undefined;
+  let expectedDb: string;
   const createdA: CreatedJob[] = [];
   const createdB: CreatedJob[] = [];
 
   beforeAll(async () => {
+    const isolated = configureIsolatedE2ePgEnv('maimai_test');
+    expectedDb = isolated.expectedDatabase;
     Object.assign(process.env, {
-      PG_HOST: process.env.PG_HOST ?? '127.0.0.1',
-      PG_PORT: process.env.PG_PORT ?? '55432',
-      PG_DB: process.env.PG_TEST_DB ?? 'maimai_test',
-      PG_USER: process.env.PG_USER ?? 'maimai',
-      PG_PASSWORD: process.env.PG_PASSWORD ?? 'maimai-local-dev',
       PG_RETENTION_ENABLED: 'false',
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: '6379',
@@ -119,29 +121,50 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
       AUTO_UPDATE_DAILY_FULL_UPDATE_BATCH_LIMIT: '8',
     });
 
-    moduleA = await createModule(createdA);
-    pg = moduleA.get(PgService);
-    moduleB = await createModule(createdB);
+    moduleA = await compileModule(createdA);
+    const pgService = moduleA.get(PgService);
+    pg = pgService;
+    // Verify disposable test DB BEFORE Nest onModuleInit runs migrations/retention.
+    await assertSafeTestDatabase(pgService.pool, expectedDb);
+    await moduleA.init();
+    moduleB = await compileModule(createdB);
+    await moduleB.init();
   });
 
   afterAll(async () => {
-    await pg.pool.query(
-      'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs',
-    );
-    const redis = moduleA.get(RedisService);
-    const keys = await redis.keys(`${redisPrefix}*`);
-    await Promise.all(keys.map((key) => redis.del(key)));
-    await moduleB.close();
-    await moduleA.close();
+    try {
+      if (pg) {
+        await assertSafeTestDatabase(pg.pool, expectedDb);
+        await pg.pool.query(
+          'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs, auto_update_fcfs_staged, score_changes, users CASCADE',
+        );
+      }
+      if (moduleA) {
+        const redis = moduleA.get(RedisService);
+        const keys = await redis.keys(`${redisPrefix}*`);
+        await Promise.all(keys.map((key) => redis.del(key)));
+      }
+    } finally {
+      try {
+        if (moduleB) {
+          await moduleB.close();
+        }
+      } finally {
+        if (moduleA) {
+          await moduleA.close();
+        }
+      }
+    }
   });
 
   beforeEach(async () => {
     createdA.length = 0;
     createdB.length = 0;
-    await pg.pool.query(
-      'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs',
+    await assertSafeTestDatabase(pg!.pool, expectedDb);
+    await pg!.pool.query(
+      'TRUNCATE TABLE auto_update_probe_states, auto_update_tasks, auto_update_runs, auto_update_fcfs_staged, score_changes, users CASCADE',
     );
-    const redis = moduleA.get(RedisService);
+    const redis = moduleA!.get(RedisService);
     const keys = await redis.keys(`${redisPrefix}*`);
     await Promise.all(keys.map((key) => redis.del(key)));
   });
@@ -149,7 +172,7 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
   async function countTasks(
     where: ReturnType<typeof eq> | ReturnType<typeof and>,
   ) {
-    const [row] = await pg.db
+    const [row] = await pg!.db
       .select({ count: sql<number>`count(*)::int` })
       .from(autoUpdateTasks)
       .where(where);
@@ -158,7 +181,7 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
 
   it('shares an 8/minute burst-2 bucket across backend replicas and chunks CID lists', async () => {
     const musicIds = Array.from({ length: 40 }, (_, index) => `${index}_3`);
-    await pg.db.insert(autoUpdateProbeStates).values(
+    await pg!.db.insert(autoUpdateProbeStates).values(
       ['friend-a', 'friend-b', 'friend-c'].map((friendCode) => ({
         friendCode,
         cabinetUserId: 100,
@@ -170,8 +193,8 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
       })),
     );
 
-    const serviceA = moduleA.get(AutoUpdateFcfsWindowService);
-    const serviceB = moduleB.get(AutoUpdateFcfsWindowService);
+    const serviceA = moduleA!.get(AutoUpdateFcfsWindowService);
+    const serviceB = moduleB!.get(AutoUpdateFcfsWindowService);
     await expect(serviceA.runDrainOnce(testNow)).resolves.toMatchObject({
       healthyBots: 4,
       ratePerMinute: 8,
@@ -198,21 +221,97 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
   });
 
   it('stages daily full-update tasks through the real PG schema', async () => {
-    await pg.db.insert(autoUpdateProbeStates).values(
-      ['daily-a', 'daily-b'].map((friendCode) => ({
-        friendCode,
+    const window = dailyFullUpdateWindow(testNow, 1)!;
+    const inWindowTs = new Date(window.start.getTime() + 60_000);
+    const outOfWindowTs = new Date(window.start.getTime() - 60_000);
+
+    await pg!.db.insert(autoUpdateProbeStates).values([
+      {
+        friendCode: 'daily-a',
         cabinetUserId: 200,
         enabled: true,
         tier: 'cold' as const,
-      })),
-    );
-    const daily = moduleA.get(AutoUpdateDailyFullUpdateService);
+      },
+      {
+        friendCode: 'daily-b',
+        cabinetUserId: 201,
+        enabled: true,
+        tier: 'cold' as const,
+      },
+      {
+        friendCode: 'daily-out-of-window',
+        cabinetUserId: 202,
+        enabled: true,
+        tier: 'cold' as const,
+      },
+      {
+        friendCode: 'daily-disabled',
+        cabinetUserId: 203,
+        enabled: false,
+        tier: 'cold' as const,
+      },
+    ]);
+    await pg!.db.insert(scoreChanges).values([
+      {
+        id: 'sc-daily-a',
+        changeSetId: 'cs-a',
+        friendCode: 'daily-a',
+        observedAt: inWindowTs,
+        sourceType: 'auto_update_rival',
+        sourceId: 'src-daily-a',
+        syncId: 'sync-a',
+        afterScoreVersion: 1,
+        musicId: '100',
+        chartIndex: 3,
+        type: 'dx',
+      },
+      {
+        id: 'sc-daily-b',
+        changeSetId: 'cs-b',
+        friendCode: 'daily-b',
+        observedAt: inWindowTs,
+        sourceType: 'auto_update_rival',
+        sourceId: 'src-daily-b',
+        syncId: 'sync-b',
+        afterScoreVersion: 1,
+        musicId: '101',
+        chartIndex: 3,
+        type: 'dx',
+      },
+      {
+        id: 'sc-daily-out',
+        changeSetId: 'cs-out',
+        friendCode: 'daily-out-of-window',
+        observedAt: outOfWindowTs,
+        sourceType: 'auto_update_rival',
+        sourceId: 'src-daily-out',
+        syncId: 'sync-out',
+        afterScoreVersion: 1,
+        musicId: '102',
+        chartIndex: 3,
+        type: 'dx',
+      },
+      {
+        id: 'sc-daily-disabled',
+        changeSetId: 'cs-dis',
+        friendCode: 'daily-disabled',
+        observedAt: inWindowTs,
+        sourceType: 'auto_update_rival',
+        sourceId: 'src-daily-disabled',
+        syncId: 'sync-dis',
+        afterScoreVersion: 1,
+        musicId: '103',
+        chartIndex: 3,
+        type: 'dx',
+      },
+    ]);
+    const daily = moduleA!.get(AutoUpdateDailyFullUpdateService);
 
     await expect(daily.run(testNow)).resolves.toMatchObject({ staged: 2 });
     expect(
       await countTasks(eq(autoUpdateTasks.type, 'daily_full_update')),
     ).toBe(2);
-    const [runCount] = await pg.db
+    const [runCount] = await pg!.db
       .select({ count: sql<number>`count(*)::int` })
       .from(autoUpdateRuns)
       .where(
@@ -225,7 +324,22 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
   });
 
   it('fills an independent eight-job daily waterline in one drain tick', async () => {
-    await pg.db.insert(autoUpdateTasks).values(
+    const dailyUsers = Array.from({ length: 10 }, (_, index) => ({
+      id: `user-daily-${index}`,
+      friendCode: `daily-${index}`,
+      cabinetUserId: 10_000 + index,
+      autoUpdate: true,
+    }));
+    await pg!.db.insert(users).values(dailyUsers);
+    await pg!.db.insert(autoUpdateProbeStates).values(
+      dailyUsers.map((u) => ({
+        friendCode: u.friendCode,
+        cabinetUserId: u.cabinetUserId,
+        enabled: true,
+        tier: 'cold' as const,
+      })),
+    );
+    await pg!.db.insert(autoUpdateTasks).values(
       Array.from({ length: 10 }, (_, index) => ({
         id: `daily-full-update:2026-08-17:daily-${index}`,
         type: 'daily_full_update' as const,
@@ -237,7 +351,7 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
         metrics: { businessDate: '2026-08-17' },
       })),
     );
-    const daily = moduleA.get(AutoUpdateDailyFullUpdateService);
+    const daily = moduleA!.get(AutoUpdateDailyFullUpdateService);
 
     const result = await daily.runDrainOnce(testNow);
 

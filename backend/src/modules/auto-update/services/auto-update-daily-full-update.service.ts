@@ -5,20 +5,22 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
 import { PgService } from '../../../common/pg/pg.service';
 import {
   autoUpdateProbeStates,
   autoUpdateRuns,
   autoUpdateTasks,
+  scoreChanges,
+  users,
   type AutoUpdateTaskRow,
   type NewAutoUpdateTaskRow,
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
-import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
 const CHINA_OFFSET_MS = 8 * 60 * 60_000;
@@ -80,7 +82,6 @@ export class AutoUpdateDailyFullUpdateService
   constructor(
     private readonly pg: PgService,
     private readonly jobs: JobService,
-    private readonly scoreChanges: ScoreChangeHistoryService,
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly leases: RedisLeaseService,
   ) {}
@@ -235,26 +236,43 @@ export class AutoUpdateDailyFullUpdateService
       }
     }
 
-    const changedFriendCodes =
-      await this.scoreChanges.distinctFriendCodesObservedBetween(
-        window.start,
-        window.end,
+    const changed = this.pg.db
+      .selectDistinct({ friendCode: scoreChanges.friendCode })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, window.start),
+          lt(scoreChanges.observedAt, window.end),
+        ),
+      )
+      .as('changed');
+    const [changedSummary] = await this.pg.db
+      .select({
+        count: sql<number>`COUNT(DISTINCT ${scoreChanges.friendCode})::int`,
+      })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, window.start),
+          lt(scoreChanges.observedAt, window.end),
+        ),
       );
     this.assertActive(outerSignal, leaseSignal);
-    const states = changedFriendCodes.length
-      ? await this.pg.db
-          .select({
-            friendCode: autoUpdateProbeStates.friendCode,
-            cabinetUserId: autoUpdateProbeStates.cabinetUserId,
-          })
-          .from(autoUpdateProbeStates)
-          .where(
-            and(
-              eq(autoUpdateProbeStates.enabled, true),
-              inArray(autoUpdateProbeStates.friendCode, changedFriendCodes),
-            ),
-          )
-      : [];
+    const states = await this.pg.db
+      .select({
+        friendCode: autoUpdateProbeStates.friendCode,
+        cabinetUserId: autoUpdateProbeStates.cabinetUserId,
+      })
+      .from(autoUpdateProbeStates)
+      .innerJoin(
+        changed,
+        eq(autoUpdateProbeStates.friendCode, changed.friendCode),
+      )
+      .where(eq(autoUpdateProbeStates.enabled, true));
+    const changedCount = Math.max(
+      states.length,
+      Number(changedSummary?.count ?? states.length),
+    );
 
     for (
       let offset = 0;
@@ -295,13 +313,13 @@ export class AutoUpdateDailyFullUpdateService
         status: 'completed',
         totalUsers: states.length,
         triggered: states.length,
-        skippedNoChange: Math.max(0, changedFriendCodes.length - states.length),
+        skippedNoChange: Math.max(0, changedCount - states.length),
         failed: 0,
       })
       .where(eq(autoUpdateRuns.bucketKey, bucketKey));
 
     this.logger.log(
-      `daily full update staged date=${window.businessDate} changed=${changedFriendCodes.length} eligible=${states.length}`,
+      `daily full update staged date=${window.businessDate} changed=${changedCount} eligible=${states.length}`,
     );
     return states.length;
   }
@@ -396,14 +414,60 @@ export class AutoUpdateDailyFullUpdateService
     let dispatched = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
+      if (!(await this.isTaskStillEligible(task))) {
+        await this.cancelOptedOutTask(task, 'queued');
+        continue;
+      }
       const claimed = await this.claimTask(task.id, now);
       if (!claimed) {
         continue;
       }
-      await this.dispatchTask(claimed, now);
-      dispatched++;
+      if (await this.dispatchTask(claimed, now)) {
+        dispatched++;
+      }
     }
     return dispatched;
+  }
+
+  private async isTaskStillEligible(task: AutoUpdateTaskRow): Promise<boolean> {
+    const [eligible] = await this.pg.db
+      .select({ friendCode: autoUpdateProbeStates.friendCode })
+      .from(autoUpdateProbeStates)
+      .innerJoin(users, eq(users.friendCode, autoUpdateProbeStates.friendCode))
+      .where(
+        and(
+          eq(autoUpdateProbeStates.friendCode, task.friendCode),
+          eq(autoUpdateProbeStates.cabinetUserId, task.cabinetUserId),
+          eq(autoUpdateProbeStates.enabled, true),
+          eq(users.autoUpdate, true),
+        ),
+      )
+      .limit(1);
+    return Boolean(eligible);
+  }
+
+  private async cancelOptedOutTask(
+    task: AutoUpdateTaskRow,
+    expectedStatus: 'queued' | 'processing',
+  ): Promise<void> {
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'canceled',
+        runAt: null,
+        lastError: 'auto_update disabled by user',
+        metrics: {
+          ...(task.metrics ?? {}),
+          jobId: null,
+          outcome: 'canceled_opted_out',
+        },
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, expectedStatus),
+        ),
+      );
   }
 
   private async claimTask(
@@ -433,24 +497,29 @@ export class AutoUpdateDailyFullUpdateService
   private async dispatchTask(
     task: AutoUpdateTaskRow,
     now: Date,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
+      if (!(await this.isTaskStillEligible(task))) {
+        await this.cancelOptedOutTask(task, 'processing');
+        return false;
+      }
       const recovered = await this.jobs.findLatestDailyFullUpdate(task.id);
       if (recovered && !['failed', 'canceled'].includes(recovered.status)) {
         await this.trackOrComplete(task, recovered, 'recovered');
-        return;
+        return true;
       }
       const active = await this.jobs.getActiveFullUpdateScoreByFriendCode(
         task.friendCode,
       );
       if (active) {
         await this.trackOrComplete(task, active, 'covered_by_active');
-        return;
+        return true;
       }
       const { jobId } = await this.jobs.create({
         friendCode: task.friendCode,
         jobType: 'update_score',
         source: 'auto_update',
+        expectedCabinetUserId: task.cabinetUserId,
         diffsToScrape: [...DXNET_ALL_DIFFICULTIES],
         fcfsOnly: true,
         cancelActiveJobs: false,
@@ -463,8 +532,14 @@ export class AutoUpdateDailyFullUpdateService
         },
       });
       await this.trackJob(task, jobId, 'created');
+      return true;
     } catch (error) {
+      if (error instanceof DxnetAutoUpdateIneligibleException) {
+        await this.cancelOptedOutTask(task, 'processing');
+        return false;
+      }
       await this.requeueOrFail(task, now, this.errorMessage(error));
+      return false;
     }
   }
 

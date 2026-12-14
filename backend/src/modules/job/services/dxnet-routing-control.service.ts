@@ -71,6 +71,11 @@ export class DxnetRoutingControlService {
     }
     if (body.enabledClaimFlows !== undefined) {
       patchSet.enabledClaimFlows = unique(body.enabledClaimFlows);
+    } else if (
+      current.epoch === 0 &&
+      (!current.enabledClaimFlows || current.enabledClaimFlows.length === 0)
+    ) {
+      patchSet.enabledClaimFlows = [...DEFAULT_CONTROL.enabledClaimFlows];
     }
     if (body.claimCanaryByFlow?.manual_update !== undefined) {
       patchSet.claimCanaryByFlow = {
@@ -145,12 +150,16 @@ export class DxnetRoutingControlService {
   }
 
   private toView(row: Partial<DxnetRoutingControlRow>): DxnetRoutingControl {
+    const epoch = row.epoch ?? 0;
+    const rawFlows =
+      epoch === 0 &&
+      (!row.enabledClaimFlows || row.enabledClaimFlows.length === 0)
+        ? DEFAULT_CONTROL.enabledClaimFlows
+        : (row.enabledClaimFlows ?? DEFAULT_CONTROL.enabledClaimFlows);
     return {
-      epoch: row.epoch ?? 0,
+      epoch,
       botAllowlist: row.botAllowlist ? [...row.botAllowlist] : null,
-      enabledClaimFlows: (
-        row.enabledClaimFlows ?? DEFAULT_CONTROL.enabledClaimFlows
-      ).filter(isClaimFlow),
+      enabledClaimFlows: rawFlows.filter(isClaimFlow),
       claimCanaryByFlow: {
         manual_update: row.claimCanaryByFlow?.manual_update ?? null,
       },
