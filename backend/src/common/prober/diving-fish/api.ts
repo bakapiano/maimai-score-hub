@@ -11,6 +11,7 @@
  */
 
 import { observeFetch } from '../../observability/external-call-recorder';
+import type { ProberUploadOptions } from '../prober-export.errors';
 
 const BASE_URL = 'https://www.diving-fish.com/api/maimaidxprober';
 
@@ -218,6 +219,7 @@ export async function uploadRecords(
   records: DivingFishRecord[],
   importToken: string,
   signal?: AbortSignal,
+  options?: ProberUploadOptions,
 ): Promise<UploadRecordsResponse> {
   const treatAsSuccess = (status: number, body: string): boolean => {
     // diving-fish 500 with default flask html error page actually means
@@ -235,6 +237,10 @@ export async function uploadRecords(
     signal?.throwIfAborted();
     if (LONG_BACKOFF_MS[attempt] > 0) {
       await abortableSleep(LONG_BACKOFF_MS[attempt], signal);
+    }
+    signal?.throwIfAborted();
+    if (options?.beforeRequest) {
+      await options.beforeRequest();
     }
     let res: Response;
     try {

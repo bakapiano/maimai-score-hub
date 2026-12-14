@@ -122,6 +122,10 @@ describe('ObservabilityIngestService (analytics, logs & external APIs)', () => {
       'browser',
     );
     expect(dau.recordActiveUser).toHaveBeenCalledWith(
+      'score',
+      '123456789012345',
+    );
+    expect(dau.recordActiveUser).toHaveBeenCalledWith(
       'site',
       '123456789012345',
     );

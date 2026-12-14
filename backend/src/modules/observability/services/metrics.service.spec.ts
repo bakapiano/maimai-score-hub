@@ -40,6 +40,9 @@ const EXPECTED_METRIC_NAMES = [
   'msh_sdgb_worker_up',
   'msh_sdgb_worker_circuit_open',
   'msh_dxnet_bot_available',
+  'msh_dxnet_bot_online',
+  'msh_dxnet_bot_cookie_valid',
+  'msh_dxnet_bot_last_report_timestamp_seconds',
   'msh_dxnet_bot_friends',
   'msh_dxnet_bot_cookie_expired_total',
   'msh_external_api_requests_total',
@@ -109,6 +112,9 @@ function seedSampleMetrics(metrics: MetricsService): void {
     bot: '848172199864100',
     worker: 'dxnet-worker-tencent-bot1',
     available: true,
+    online: true,
+    cookieValid: true,
+    lastReportTimestampSeconds: 1797173300,
     friends: 34,
   });
   metrics.incDxnetBotCookieExpired(

@@ -46,12 +46,16 @@ type FriendListProfileRow = {
   courseRankUrl?: string | null;
   classRankUrl?: string | null;
   awakeningCount?: number | null;
+  observedAt?: Date | string | null;
 };
 
 type ProfilePatch = Partial<Record<keyof UserNetProfile, string | number>>;
 
 const FRIEND_LIST_PROFILE_FIELDS: Array<
-  readonly [keyof FriendListProfileRow, keyof UserNetProfile]
+  readonly [
+    keyof Omit<FriendListProfileRow, 'observedAt'>,
+    keyof UserNetProfile,
+  ]
 > = [
   ['avatarUrl', 'avatarUrl'],
   ['title', 'title'],
@@ -75,6 +79,14 @@ const EMPTY_USER_NET_PROFILE: UserNetProfile = {
   classRankUrl: null,
   awakeningCount: null,
 };
+
+function parseObservedAt(value: Date | string | null | undefined): Date | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
 
 function toPublicUser(row: UserRow): UserRecord {
   return {
@@ -422,15 +434,29 @@ export class UsersService {
   async clearProberImportToken(
     friendCode: string,
     provider: 'divingFish' | 'lxns',
-  ): Promise<void> {
+    expectedToken?: string | null,
+  ): Promise<boolean> {
+    const column =
+      provider === 'divingFish'
+        ? users.divingFishImportToken
+        : users.lxnsImportToken;
     const patch =
       provider === 'divingFish'
         ? { divingFishImportToken: null }
         : { lxnsImportToken: null };
-    await this.pg.db
+    const whereClause =
+      expectedToken === undefined
+        ? eq(users.friendCode, friendCode)
+        : and(
+            eq(users.friendCode, friendCode),
+            expectedToken === null ? isNull(column) : eq(column, expectedToken),
+          );
+    const updated = await this.pg.db
       .update(users)
       .set(patch)
-      .where(eq(users.friendCode, friendCode));
+      .where(whereClause)
+      .returning({ id: users.id });
+    return updated.length > 0;
   }
 
   /**
@@ -664,22 +690,61 @@ export class UsersService {
       return { matched: 0, modified: 0 };
     }
 
-    const patchByFriendCode = new Map<string, ProfilePatch>();
+    const fallbackNow = new Date();
+    const entryByFriendCode = new Map<
+      string,
+      { patch: ProfilePatch; observedAt: Date; hasExplicitTs: boolean }
+    >();
     for (const r of rows) {
       const patch = this.buildFriendListProfilePatch(r);
       if (Object.keys(patch).length === 0) {
         continue;
       }
-      const prev = patchByFriendCode.get(r.friendCode);
-      patchByFriendCode.set(r.friendCode, prev ? { ...prev, ...patch } : patch);
+      const parsedTs = parseObservedAt(r.observedAt);
+      const hasExplicitTs = parsedTs !== null;
+      const observedAt = parsedTs ?? fallbackNow;
+      const prev = entryByFriendCode.get(r.friendCode);
+      if (!prev) {
+        entryByFriendCode.set(r.friendCode, {
+          patch,
+          observedAt,
+          hasExplicitTs,
+        });
+        continue;
+      }
+      const incomingIsNewer =
+        (hasExplicitTs && !prev.hasExplicitTs) ||
+        (hasExplicitTs === prev.hasExplicitTs &&
+          observedAt.getTime() > prev.observedAt.getTime());
+      const sameTimestamp =
+        hasExplicitTs === prev.hasExplicitTs &&
+        observedAt.getTime() === prev.observedAt.getTime();
+      if (incomingIsNewer) {
+        entryByFriendCode.set(r.friendCode, {
+          patch,
+          observedAt,
+          hasExplicitTs,
+        });
+      } else if (sameTimestamp) {
+        entryByFriendCode.set(r.friendCode, {
+          patch: { ...prev.patch, ...patch },
+          observedAt,
+          hasExplicitTs,
+        });
+      }
     }
-    if (patchByFriendCode.size === 0) {
+    if (entryByFriendCode.size === 0) {
       return { matched: 0, modified: 0 };
     }
 
-    const friendCodes = [...patchByFriendCode.keys()];
+    const friendCodes = [...entryByFriendCode.keys()].sort((a, b) =>
+      a.localeCompare(b),
+    );
     const patches = friendCodes.map((fc) =>
-      JSON.stringify(patchByFriendCode.get(fc)),
+      JSON.stringify(entryByFriendCode.get(fc)!.patch),
+    );
+    const observedAts = friendCodes.map((fc) =>
+      entryByFriendCode.get(fc)!.observedAt.toISOString(),
     );
     const updated = await this.pg.query<{ friend_code: string }>(
       `UPDATE users AS u
@@ -687,16 +752,23 @@ export class UsersService {
              CASE WHEN jsonb_typeof(u.profile) = 'object' THEN u.profile ELSE '{}'::jsonb END,
              '{}'::jsonb
            ) || v.patch,
+           friend_profile_updated_at = GREATEST(u.friend_profile_updated_at, v.observed_at),
            updated_at = now()
-       FROM unnest($1::text[], $2::jsonb[]) AS v(friend_code, patch)
+       FROM unnest($1::text[], $2::jsonb[], $3::timestamptz[]) AS v(friend_code, patch, observed_at)
        WHERE u.friend_code = v.friend_code
          AND (
-           u.profile IS NULL
+           u.friend_profile_updated_at IS NULL
+           OR v.observed_at >= u.friend_profile_updated_at
+         )
+         AND (
+           u.friend_profile_updated_at IS NULL
+           OR v.observed_at > u.friend_profile_updated_at
+           OR u.profile IS NULL
            OR jsonb_typeof(u.profile) <> 'object'
            OR (u.profile || v.patch) IS DISTINCT FROM u.profile
          )
        RETURNING u.friend_code`,
-      [friendCodes, patches],
+      [friendCodes, patches, observedAts],
     );
     return {
       matched: updated.length,

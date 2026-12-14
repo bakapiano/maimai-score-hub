@@ -81,17 +81,20 @@ export class BotStatusService implements OnModuleDestroy {
       return;
     }
 
+    const uniqueBots = deduplicateBotReports(bots);
+
     const now = new Date();
+    const nowSeconds = Math.floor(now.getTime() / 1000);
 
     // 查询上报前的 Bot 状态，用于保留本次未上报的派生字段
-    const friendCodes = bots.map((b) => b.friendCode);
+    const friendCodes = uniqueBots.map((b) => b.friendCode);
     const previousDocs = await this.pg.db
       .select()
       .from(botStatuses)
       .where(inArray(botStatuses.friendCode, friendCodes));
     const previousMap = new Map(previousDocs.map((d) => [d.friendCode, d]));
 
-    const rows = bots.map((bot) => {
+    const rows = uniqueBots.map((bot) => {
       const friendsUpdatedAt = parseDateOrNull(bot.friendsUpdatedAt);
 
       return {
@@ -129,13 +132,16 @@ export class BotStatusService implements OnModuleDestroy {
         },
       });
 
-    for (const bot of bots) {
+    for (const bot of uniqueBots) {
       const prev = previousMap.get(bot.friendCode);
       const worker = bot.workerId ?? prev?.workerId ?? 'unknown';
       this.metrics?.setDxnetBotStatus({
         bot: bot.friendCode,
         worker,
         available: bot.available,
+        online: true,
+        cookieValid: bot.available,
+        lastReportTimestampSeconds: nowSeconds,
         friends: bot.friendCount ?? prev?.friendCount ?? null,
       });
       if (prev?.available && !bot.available) {
@@ -148,7 +154,7 @@ export class BotStatusService implements OnModuleDestroy {
     }
 
     this.logger.log(
-      `Bot status reported: ${bots.length} bots (${bots.filter((b) => b.available).length} available)`,
+      `Bot status reported: ${uniqueBots.length} bots (${uniqueBots.filter((b) => b.available).length} available)`,
     );
   }
 
@@ -456,6 +462,109 @@ export class BotStatusService implements OnModuleDestroy {
       );
     }
   }
+}
+
+type BotStatusReportItem = {
+  friendCode: string;
+  available: boolean;
+  friendCount?: number;
+  friendsUpdatedAt?: string;
+  workerId?: string;
+  revision?: string;
+  consumersReady?: string[];
+};
+
+interface PendingBotStatusGroup {
+  friendCode: string;
+  finalHeartbeat: BotStatusReportItem;
+  countMeta: {
+    friendCount: number;
+    friendsUpdatedAt: string | undefined;
+    parsedTs: number | null;
+  } | null;
+  timestampOnlyMeta: {
+    friendsUpdatedAt: string;
+    parsedTs: number | null;
+  } | null;
+}
+
+function keepPreviousTs(prevTs: number | null, nextTs: number | null): boolean {
+  if (prevTs === null) {
+    return false;
+  }
+  if (nextTs === null) {
+    return true;
+  }
+  return prevTs > nextTs;
+}
+
+function deduplicateBotReports(
+  bots: BotStatusReportItem[],
+): BotStatusReportItem[] {
+  const byFriendCode = new Map<string, PendingBotStatusGroup>();
+  for (const bot of bots) {
+    const parsedTs = parseDateOrNull(bot.friendsUpdatedAt)?.getTime() ?? null;
+    let group = byFriendCode.get(bot.friendCode);
+    if (!group) {
+      group = {
+        friendCode: bot.friendCode,
+        finalHeartbeat: bot,
+        countMeta: null,
+        timestampOnlyMeta: null,
+      };
+      byFriendCode.set(bot.friendCode, group);
+    } else {
+      group.finalHeartbeat = bot;
+    }
+
+    if (bot.friendCount !== undefined) {
+      if (
+        !group.countMeta ||
+        !keepPreviousTs(group.countMeta.parsedTs, parsedTs)
+      ) {
+        group.countMeta = {
+          friendCount: bot.friendCount,
+          friendsUpdatedAt: bot.friendsUpdatedAt,
+          parsedTs,
+        };
+      }
+    } else if (bot.friendsUpdatedAt !== undefined) {
+      if (
+        !group.timestampOnlyMeta ||
+        !keepPreviousTs(group.timestampOnlyMeta.parsedTs, parsedTs)
+      ) {
+        group.timestampOnlyMeta = {
+          friendsUpdatedAt: bot.friendsUpdatedAt,
+          parsedTs,
+        };
+      }
+    }
+  }
+
+  return [...byFriendCode.values()]
+    .sort((a, b) => a.friendCode.localeCompare(b.friendCode))
+    .map((group) => {
+      const {
+        friendCount: _fc,
+        friendsUpdatedAt: _fua,
+        ...routing
+      } = group.finalHeartbeat;
+      void _fc;
+      void _fua;
+      return {
+        ...routing,
+        ...(group.countMeta
+          ? {
+              friendCount: group.countMeta.friendCount,
+              ...(group.countMeta.friendsUpdatedAt !== undefined
+                ? { friendsUpdatedAt: group.countMeta.friendsUpdatedAt }
+                : {}),
+            }
+          : group.timestampOnlyMeta
+            ? { friendsUpdatedAt: group.timestampOnlyMeta.friendsUpdatedAt }
+            : {}),
+      };
+    });
 }
 
 function parseDateOrNull(value: string | undefined): Date | null {

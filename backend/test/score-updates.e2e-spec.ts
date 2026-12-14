@@ -19,6 +19,7 @@ import {
   proberExportJobs,
   proberExportStates,
   scoreChanges,
+  syncSourceReceipts,
   syncStates,
   users,
   userScores,
@@ -28,6 +29,10 @@ import { AuthSessionService } from '../src/modules/auth/services/auth-session.se
 import { ProberExportService } from '../src/modules/prober-export/services/prober-export.service';
 import { SyncService } from '../src/modules/sync/services/sync.service';
 import { AccountDeletionService } from '../src/modules/users/services/account-deletion.service';
+import {
+  assertSafeTestDatabase,
+  configureIsolatedE2ePgEnv,
+} from './e2e-db-guard';
 
 jest.setTimeout(120_000);
 
@@ -43,15 +48,13 @@ describe('score update concurrency, history, export and deletion (PG 17 + Redis 
   let proberExportService: ProberExportService;
   let authSessionService: AuthSessionService;
   let deletionService: AccountDeletionService;
+  let expectedTestDatabase: string;
   const originalFetch = global.fetch;
 
   beforeAll(async () => {
+    const pgConfig = configureIsolatedE2ePgEnv('maimai_test');
+    expectedTestDatabase = pgConfig.expectedDatabase;
     Object.assign(process.env, {
-      PG_HOST: process.env.PG_HOST ?? '127.0.0.1',
-      PG_PORT: process.env.PG_PORT ?? '55432',
-      PG_DB: process.env.PG_TEST_DB ?? 'maimai_test',
-      PG_USER: process.env.PG_USER ?? 'maimai',
-      PG_PASSWORD: process.env.PG_PASSWORD ?? 'maimai-local-dev',
       PG_RETENTION_ENABLED: 'false',
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: '6379',
@@ -76,11 +79,15 @@ describe('score update concurrency, history, export and deletion (PG 17 + Redis 
       imports: [AppModule],
     }).compile();
 
+    pg = moduleRef.get(PgService);
+    // Verify live database safety BEFORE app.init() so PgService.onModuleInit()
+    // migrations never run against a non-test or certified database (B-R4-01).
+    await assertSafeTestDatabase(pg.pool, expectedTestDatabase);
+
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
     await app.init();
 
-    pg = moduleRef.get(PgService);
     syncService = moduleRef.get(SyncService);
     proberExportService = moduleRef.get(ProberExportService);
     authSessionService = moduleRef.get(AuthSessionService);
@@ -89,19 +96,32 @@ describe('score update concurrency, history, export and deletion (PG 17 + Redis 
 
   afterAll(async () => {
     global.fetch = originalFetch;
-    await pg.pool.query(
-      'TRUNCATE TABLE users, sync_states, user_scores, score_changes, musics, prober_export_jobs, prober_export_states, jobs, auth_sessions CASCADE',
-    );
-    const redis = moduleRef.get(RedisService);
-    const keys = await redis.keys(`${redisPrefix}*`);
-    await Promise.all(keys.map((k) => redis.del(k)));
-    await app.close();
+    try {
+      if (pg) {
+        await assertSafeTestDatabase(pg.pool, expectedTestDatabase);
+        await pg.pool.query(
+          'TRUNCATE TABLE users, sync_states, sync_source_receipts, user_scores, score_changes, musics, prober_export_jobs, prober_export_states, jobs, auth_sessions CASCADE',
+        );
+      }
+      if (moduleRef) {
+        const redis = moduleRef.get(RedisService);
+        const keys = await redis.keys(`${redisPrefix}*`);
+        await Promise.all(keys.map((k) => redis.del(k)));
+      }
+    } finally {
+      if (app) {
+        await app.close();
+      } else if (moduleRef) {
+        await moduleRef.close();
+      }
+    }
   });
 
   beforeEach(async () => {
     global.fetch = originalFetch;
+    await assertSafeTestDatabase(pg.pool, expectedTestDatabase);
     await pg.pool.query(
-      'TRUNCATE TABLE users, sync_states, user_scores, score_changes, musics, prober_export_jobs, prober_export_states, jobs, auth_sessions CASCADE',
+      'TRUNCATE TABLE users, sync_states, sync_source_receipts, user_scores, score_changes, musics, prober_export_jobs, prober_export_states, jobs, auth_sessions CASCADE',
     );
     await pg.db.insert(musics).values([
       {
@@ -313,6 +333,12 @@ describe('score update concurrency, history, export and deletion (PG 17 + Redis 
         .select()
         .from(syncStates)
         .where(eq(syncStates.friendCode, fcB)),
+    ).toHaveLength(0);
+    expect(
+      await pg.db
+        .select()
+        .from(syncSourceReceipts)
+        .where(eq(syncSourceReceipts.friendCode, fcB)),
     ).toHaveLength(0);
     expect(
       await pg.db

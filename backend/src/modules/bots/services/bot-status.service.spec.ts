@@ -52,6 +52,113 @@ describe('BotStatusService routing registration', () => {
       service.onModuleDestroy();
     }
   });
+});
+
+describe('BotStatusService deduplication & consumer validation', () => {
+  it('deduplicates (last wins) and sorts duplicate friendCode entries before upsert', async () => {
+    const onConflictDoUpdate = jest.fn().mockResolvedValue(undefined);
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    const pg = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockResolvedValue([]),
+          }),
+        }),
+        insert: jest.fn().mockReturnValue({ values }),
+      },
+    };
+    const setDxnetBotStatus = jest.fn();
+    const service = new BotStatusService(
+      pg as never,
+      {} as never,
+      { setDxnetBotStatus } as never,
+    );
+    try {
+      await service.report([
+        {
+          friendCode: '200',
+          available: false,
+          workerId: 'w-old',
+          revision: 'rev-old',
+          consumersReady: getDxnetWorkerQueueNames('200'),
+          friendCount: 12,
+          friendsUpdatedAt: '2026-12-14T10:02:00.000Z',
+        },
+        { friendCode: '100', available: true, workerId: 'w-1' },
+        { friendCode: '200', available: true, workerId: 'w-new' },
+      ]);
+      const calls = values.mock.calls as unknown as Array<
+        [Array<Record<string, unknown>>]
+      >;
+      expect(calls[0][0]).toHaveLength(2);
+      expect(calls[0][0].map((r) => r.friendCode)).toEqual(['100', '200']);
+      expect(calls[0][0][1]).toMatchObject({
+        friendCode: '200',
+        available: true,
+        workerId: 'w-new',
+        revision: null,
+        consumersReady: [],
+        friendCount: 12,
+        friendsUpdatedAt: new Date('2026-12-14T10:02:00.000Z'),
+      });
+      expect(setDxnetBotStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
+});
+
+describe('BotStatusService count/timestamp pairing & consumers', () => {
+  it('tracks (friendCount, friendsUpdatedAt) as an inseparable pair for [10:03 ts-only, 10:01 count=12, 10:02 count=80]', async () => {
+    const onConflictDoUpdate = jest.fn().mockResolvedValue(undefined);
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    const pg = {
+      db: {
+        select: jest.fn().mockReturnValue({
+          from: jest.fn().mockReturnValue({
+            where: jest.fn().mockResolvedValue([]),
+          }),
+        }),
+        insert: jest.fn().mockReturnValue({ values }),
+      },
+    };
+    const service = new BotStatusService(pg as never, {} as never);
+    try {
+      await service.report([
+        {
+          friendCode: '200',
+          available: true,
+          friendsUpdatedAt: '2026-12-14T10:03:00.000Z',
+        },
+        {
+          friendCode: '200',
+          available: true,
+          friendCount: 12,
+          friendsUpdatedAt: '2026-12-14T10:01:00.000Z',
+        },
+        {
+          friendCode: '200',
+          available: true,
+          friendCount: 80,
+          friendsUpdatedAt: '2026-12-14T10:02:00.000Z',
+          workerId: 'w-final',
+        },
+      ]);
+      const calls = values.mock.calls as unknown as Array<
+        [Array<Record<string, unknown>>]
+      >;
+      expect(calls[0][0]).toHaveLength(1);
+      expect(calls[0][0][0]).toMatchObject({
+        friendCode: '200',
+        friendCount: 80,
+        friendsUpdatedAt: new Date('2026-12-14T10:02:00.000Z'),
+        workerId: 'w-final',
+      });
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
 
   it('requires the exact shared and per-Bot pinned consumer set', () => {
     const service = new BotStatusService({} as never, {} as never);

@@ -22,7 +22,7 @@ export interface UserNetProfile {
  */
 export type UserRecord = Omit<
   UserRow,
-  'passwordHash' | 'profileRatingScoreVersion'
+  'passwordHash' | 'profileRatingScoreVersion' | 'friendProfileUpdatedAt'
 > & {
   _id: string;
 };

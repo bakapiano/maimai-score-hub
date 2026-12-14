@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 
 import {
   authSessions,
+  autoUpdateFcfsStaged,
   autoUpdateProbeStates,
   autoUpdateTasks,
   jobs,
@@ -12,6 +13,7 @@ import {
   scoreChanges,
   statsCardArtifacts,
   statsCardShares,
+  syncSourceReceipts,
   syncStates,
   userScores,
   users,
@@ -63,12 +65,18 @@ function makeHarness(options?: { userFound?: boolean; failOnTable?: unknown }) {
   };
 
   const pg = {
-    withTransaction: jest.fn(async (fn: (t: typeof tx) => Promise<unknown>) => {
-      callOrder.push('tx:begin');
-      const result = await fn(tx);
-      callOrder.push('tx:commit');
-      return result;
-    }),
+    withTransaction: jest.fn(
+      async (
+        fn: (t: typeof tx) => Promise<unknown>,
+        _options?: { maxAttempts?: number },
+      ) => {
+        void _options;
+        callOrder.push('tx:begin');
+        const result = await fn(tx);
+        callOrder.push('tx:commit');
+        return result;
+      },
+    ),
   };
 
   const statsCards = {
@@ -100,6 +108,7 @@ function makeHarness(options?: { userFound?: boolean; failOnTable?: unknown }) {
 
   return {
     service,
+    pg,
     deletedTables,
     callOrder,
     statsCards,
@@ -112,6 +121,7 @@ describe('AccountDeletionService', () => {
   it('deletes all user tables atomically inside one transaction and flushes caches only after commit', async () => {
     const {
       service,
+      pg,
       deletedTables,
       callOrder,
       statsCards,
@@ -121,6 +131,9 @@ describe('AccountDeletionService', () => {
 
     const result = await service.deleteAccount(USER_ID);
 
+    expect(pg.withTransaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxAttempts: 3,
+    });
     expect(result).toEqual({
       ok: true,
       friendCode: FRIEND_CODE,
@@ -137,17 +150,19 @@ describe('AccountDeletionService', () => {
     });
 
     expect(deletedTables).toEqual([
+      syncStates,
+      userScores,
+      scoreChanges,
+      syncSourceReceipts,
       authSessions,
       passkeyCredentials,
+      autoUpdateFcfsStaged,
       users,
       statsCardShares,
       statsCardArtifacts,
       autoUpdateProbeStates,
       autoUpdateTasks,
       qrLoginAttempts,
-      syncStates,
-      userScores,
-      scoreChanges,
       jobs,
       proberExportJobs,
       proberExportStates,

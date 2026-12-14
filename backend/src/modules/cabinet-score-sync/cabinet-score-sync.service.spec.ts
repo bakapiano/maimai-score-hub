@@ -123,3 +123,125 @@ describe('CabinetScoreSyncService', () => {
     expect(sdgbJobs.enqueue).not.toHaveBeenCalled();
   });
 });
+
+describe('CabinetScoreSyncService atomic persistence hooks (C-R2-02)', () => {
+  it('wires txHooks into SyncService.createFromUserMusic when persist context is provided (C-R2-02)', async () => {
+    const { service, syncs } = setup();
+    const fakeTx = { tag: 'tx-1' } as never;
+    const lockExecutionInTx = jest.fn().mockResolvedValue(undefined);
+    const markCompletedInTx = jest.fn().mockResolvedValue(true);
+    syncs.createFromUserMusic.mockImplementation(
+      async (input: {
+        txHooks?: {
+          beforeCommit?: (tx: unknown) => Promise<void>;
+          afterCommitInTx?: (
+            tx: unknown,
+            res: {
+              sync: { id: string; scores: unknown[] } | null;
+              commitOutcome: string;
+              changedChartCount: number;
+              hasUnresolvedCharts?: boolean;
+            },
+          ) => Promise<void>;
+        };
+      }) => {
+        await input.txHooks?.beforeCommit?.(fakeTx);
+        const sync = {
+          id: 'sync-atomic',
+          scores: [{ musicId: '834' }],
+          changedChartCount: 1,
+          hasUnresolvedCharts: true,
+        };
+        await input.txHooks?.afterCommitInTx?.(fakeTx, {
+          sync,
+          commitOutcome: 'updated',
+          changedChartCount: 1,
+          hasUnresolvedCharts: true,
+        });
+        return sync;
+      },
+    );
+
+    const job = {
+      id: 'job-atomic',
+      ownerUserId: 'owner-1',
+      ownerFriendCode: '123456789012345',
+      payload: { expectedCabinetUserId: 123 },
+    } as unknown as SdgbJobEntity;
+
+    await expect(
+      service.persistNatsMusicScoreResult(
+        job,
+        { cabinetUserId: 123, musicDetails: [] },
+        {
+          executionToken: 'tok-1',
+          lockExecutionInTx,
+          markCompletedInTx,
+        },
+      ),
+    ).resolves.toEqual({
+      syncId: 'sync-atomic',
+      scoreCount: 1,
+      hasUnresolvedCharts: true,
+    });
+    expect(lockExecutionInTx).toHaveBeenCalledWith(fakeTx);
+    expect(markCompletedInTx).toHaveBeenCalledWith(fakeTx, {
+      syncId: 'sync-atomic',
+      scoreCount: 1,
+      hasUnresolvedCharts: true,
+    });
+  });
+
+  it('throws EXECUTION_TOKEN_LOST inside afterCommitInTx when markCompletedInTx returns false (C-R2-02)', async () => {
+    const { service, syncs, proberExports } = setup();
+    const fakeTx = { tag: 'tx-2' } as never;
+    const lockExecutionInTx = jest.fn().mockResolvedValue(undefined);
+    const markCompletedInTx = jest.fn().mockResolvedValue(false);
+    syncs.createFromUserMusic.mockImplementation(
+      async (input: {
+        txHooks?: {
+          beforeCommit?: (tx: unknown) => Promise<void>;
+          afterCommitInTx?: (
+            tx: unknown,
+            res: {
+              sync: { id: string; scores: unknown[] } | null;
+              commitOutcome: string;
+              changedChartCount: number;
+            },
+          ) => Promise<void>;
+        };
+      }) => {
+        await input.txHooks?.beforeCommit?.(fakeTx);
+        await input.txHooks?.afterCommitInTx?.(fakeTx, {
+          sync: { id: 'sync-aborted', scores: [{ musicId: '834' }] },
+          commitOutcome: 'updated',
+          changedChartCount: 1,
+        });
+        return { id: 'sync-aborted', scores: [], changedChartCount: 1 };
+      },
+    );
+
+    const job = {
+      id: 'job-lost-token',
+      ownerUserId: 'owner-1',
+      ownerFriendCode: '123456789012345',
+      payload: { expectedCabinetUserId: 123 },
+    } as unknown as SdgbJobEntity;
+
+    await expect(
+      service.persistNatsMusicScoreResult(
+        job,
+        { cabinetUserId: 123, musicDetails: [] },
+        {
+          executionToken: 'tok-stale',
+          lockExecutionInTx,
+          markCompletedInTx,
+        },
+      ),
+    ).rejects.toMatchObject({
+      name: SdgbMusicScorePersistError.name,
+      code: 'EXECUTION_TOKEN_LOST',
+    });
+    expect(proberExports.ensureAutoExportWake).not.toHaveBeenCalled();
+  });
+});

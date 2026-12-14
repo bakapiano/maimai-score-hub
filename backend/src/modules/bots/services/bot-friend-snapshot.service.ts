@@ -19,8 +19,8 @@ export class BotFriendSnapshotService {
     botFriendCode: string,
     friends: BotFriendRow[],
     updatedAt = new Date(),
-  ): Promise<void> {
-    await this.pg.db
+  ): Promise<boolean> {
+    const applied = await this.pg.db
       .insert(botStatuses)
       .values({
         friendCode: botFriendCode,
@@ -29,15 +29,25 @@ export class BotFriendSnapshotService {
         friends,
         friendCount: friends.length,
         friendsUpdatedAt: updatedAt,
+        friendsSnapshotUpdatedAt: updatedAt,
       })
       .onConflictDoUpdate({
         target: botStatuses.friendCode,
         set: {
           friends,
-          friendCount: friends.length,
-          friendsUpdatedAt: updatedAt,
+          friendCount: sql`CASE
+            WHEN ${botStatuses.friendsUpdatedAt} IS NULL
+              OR excluded.friends_updated_at >= ${botStatuses.friendsUpdatedAt}
+            THEN excluded.friend_count
+            ELSE ${botStatuses.friendCount}
+          END`,
+          friendsUpdatedAt: sql`GREATEST(excluded.friends_updated_at, ${botStatuses.friendsUpdatedAt})`,
+          friendsSnapshotUpdatedAt: updatedAt,
         },
-      });
+        setWhere: sql`${botStatuses.friendsSnapshotUpdatedAt} IS NULL OR excluded.friends_snapshot_updated_at >= ${botStatuses.friendsSnapshotUpdatedAt}`,
+      })
+      .returning({ friendCode: botStatuses.friendCode });
+    return applied.length > 0;
   }
 
   async get(botFriendCode: string): Promise<{
@@ -49,7 +59,7 @@ export class BotFriendSnapshotService {
       .select({
         friendCode: botStatuses.friendCode,
         friends: botStatuses.friends,
-        friendsUpdatedAt: botStatuses.friendsUpdatedAt,
+        friendsSnapshotUpdatedAt: botStatuses.friendsSnapshotUpdatedAt,
       })
       .from(botStatuses)
       .where(eq(botStatuses.friendCode, botFriendCode))
@@ -60,7 +70,7 @@ export class BotFriendSnapshotService {
     return {
       botFriendCode: row.friendCode,
       friends: row.friends ?? [],
-      updatedAt: row.friendsUpdatedAt ?? null,
+      updatedAt: row.friendsSnapshotUpdatedAt ?? null,
     };
   }
 
@@ -115,7 +125,7 @@ export class BotFriendSnapshotService {
       .where(
         and(
           inArray(botStatuses.friendCode, botFriendCodes),
-          gte(botStatuses.friendsUpdatedAt, freshAfter),
+          gte(botStatuses.friendsSnapshotUpdatedAt, freshAfter),
           sql`${botStatuses.friends} @> ${JSON.stringify([{ friendCode }])}::jsonb`,
         ),
       );

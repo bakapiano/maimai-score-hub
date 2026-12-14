@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type {
   ScoreChange,
   ScoreChangeHistoryQuery,
@@ -10,10 +10,13 @@ import type {
   ScoreHistoryFeedResponse,
 } from '@maimai-score-hub/shared';
 
-import { PgService } from '../../../common/pg';
+import { isEntityId, PgService } from '../../../common/pg';
 import { scoreChanges, type ScoreChangeRow } from '../../../common/pg/schema';
 
-type HistoryCursor = { observedAt: Date; id: string };
+type HistoryCursor =
+  | { kind: 'pg'; observedAt: Date; id: string }
+  | { kind: 'legacy'; observedAt: Date; objectId: string }
+  | { kind: 'legacy_native_tail'; observedAt: Date; id: string };
 export type ChangedScoreChartsByFriend = {
   friendCode: string;
   musicIds: string[];
@@ -109,22 +112,23 @@ export class ScoreChangeHistoryService {
       // Include lte(observedAt, cursor.observedAt) so PG partition pruning skips
       // all monthly partitions strictly newer than the cursor timestamp.
       predicates.push(lte(scoreChanges.observedAt, cursor.observedAt));
-      predicates.push(
-        or(
-          lt(scoreChanges.observedAt, cursor.observedAt),
-          and(
-            eq(scoreChanges.observedAt, cursor.observedAt),
-            lt(scoreChanges.id, cursor.id),
-          ),
-        )!,
-      );
+      predicates.push(this.buildCursorPredicate(cursor));
     }
+
+    const orderByClauses =
+      cursor?.kind === 'legacy'
+        ? [
+            desc(scoreChanges.observedAt),
+            sql`CASE WHEN ${scoreChanges.observedAt} = ${cursor.observedAt} THEN ${scoreChanges.legacyObjectId} END DESC NULLS LAST`,
+            desc(scoreChanges.id),
+          ]
+        : [desc(scoreChanges.observedAt), desc(scoreChanges.id)];
 
     const rows = await this.pg.db
       .select()
       .from(scoreChanges)
       .where(and(...predicates))
-      .orderBy(desc(scoreChanges.observedAt), desc(scoreChanges.id))
+      .orderBy(...orderByClauses)
       .limit(query.limit + 1);
 
     const hasMore = rows.length > query.limit;
@@ -133,8 +137,58 @@ export class ScoreChangeHistoryService {
 
     return {
       items: page.map((row) => this.toResponse(row)),
-      nextCursor: hasMore && last ? this.encodeCursor(last) : null,
+      nextCursor: hasMore && last ? this.encodeNextCursor(cursor, last) : null,
     };
+  }
+
+  private buildCursorPredicate(cursor: HistoryCursor) {
+    if (cursor.kind === 'legacy') {
+      return or(
+        lt(scoreChanges.observedAt, cursor.observedAt),
+        and(
+          eq(scoreChanges.observedAt, cursor.observedAt),
+          or(
+            lt(scoreChanges.legacyObjectId, cursor.objectId),
+            isNull(scoreChanges.legacyObjectId),
+          ),
+        ),
+      )!;
+    }
+    if (cursor.kind === 'legacy_native_tail') {
+      return or(
+        lt(scoreChanges.observedAt, cursor.observedAt),
+        and(
+          eq(scoreChanges.observedAt, cursor.observedAt),
+          isNull(scoreChanges.legacyObjectId),
+          lt(scoreChanges.id, cursor.id),
+        ),
+      )!;
+    }
+    return or(
+      lt(scoreChanges.observedAt, cursor.observedAt),
+      and(
+        eq(scoreChanges.observedAt, cursor.observedAt),
+        lt(scoreChanges.id, cursor.id),
+      ),
+    )!;
+  }
+
+  private encodeNextCursor(
+    cursor: HistoryCursor | null,
+    last: ScoreChangeRow,
+  ): string {
+    const stillAtCursorMs =
+      cursor !== null &&
+      new Date(last.observedAt).getTime() === cursor.observedAt.getTime();
+    if (cursor?.kind === 'legacy' && stillAtCursorMs) {
+      return last.legacyObjectId
+        ? this.encodeLegacyCursor(last)
+        : this.encodeLegacyNativeTailCursor(last);
+    }
+    if (cursor?.kind === 'legacy_native_tail' && stillAtCursorMs) {
+      return this.encodeLegacyNativeTailCursor(last);
+    }
+    return this.encodeCursor(last);
   }
 
   async listFeedForUser(
@@ -234,6 +288,27 @@ export class ScoreChangeHistoryService {
     ).toString('base64url');
   }
 
+  private encodeLegacyCursor(row: ScoreChangeRow): string {
+    return Buffer.from(
+      JSON.stringify({
+        observedAt: new Date(row.observedAt).toISOString(),
+        objectId: row.legacyObjectId,
+      }),
+      'utf8',
+    ).toString('base64url');
+  }
+
+  private encodeLegacyNativeTailCursor(row: ScoreChangeRow): string {
+    return Buffer.from(
+      JSON.stringify({
+        observedAt: new Date(row.observedAt).toISOString(),
+        id: row.id,
+        phase: 'legacy_native_tail',
+      }),
+      'utf8',
+    ).toString('base64url');
+  }
+
   private decodeCursor(raw: string): HistoryCursor {
     let value: unknown;
     try {
@@ -246,10 +321,7 @@ export class ScoreChangeHistoryService {
       !value ||
       typeof value !== 'object' ||
       !('observedAt' in value) ||
-      !('id' in value) ||
-      typeof value.observedAt !== 'string' ||
-      typeof value.id !== 'string' ||
-      value.id.length === 0
+      typeof value.observedAt !== 'string'
     ) {
       throw this.invalidCursor();
     }
@@ -258,10 +330,34 @@ export class ScoreChangeHistoryService {
     if (!Number.isFinite(observedAt.getTime())) {
       throw this.invalidCursor();
     }
-    return {
-      observedAt,
-      id: value.id,
-    };
+
+    if ('id' in value && typeof value.id === 'string' && value.id.length > 0) {
+      if ('phase' in value && value.phase !== undefined) {
+        if (value.phase === 'legacy_native_tail') {
+          return {
+            kind: 'legacy_native_tail',
+            observedAt,
+            id: value.id,
+          };
+        }
+        throw this.invalidCursor();
+      }
+      return {
+        kind: 'pg',
+        observedAt,
+        id: value.id,
+      };
+    }
+
+    if ('objectId' in value && isEntityId(value.objectId)) {
+      return {
+        kind: 'legacy',
+        observedAt,
+        objectId: value.objectId,
+      };
+    }
+
+    throw this.invalidCursor();
   }
 
   private invalidCursor(): BadRequestException {

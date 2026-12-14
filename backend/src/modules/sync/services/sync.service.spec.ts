@@ -3,8 +3,10 @@ import { GetMusicScoreResultSchema } from '@maimai-score-hub/shared';
 
 import { newEntityId } from '../../../common/pg';
 import {
+  catalogMeta,
   musics,
   scoreChanges,
+  syncSourceReceipts,
   syncStates,
   users,
   userScores,
@@ -14,6 +16,7 @@ import {
   type SyncStateRow,
   type UserScoreRow,
 } from '../../../common/pg/schema';
+import { ProberExportSupersededError } from '../../../common/prober/prober-export.errors';
 import { getRating } from '../../../common/rating';
 import type { SyncScore } from '../sync.types';
 import { SyncService } from './sync.service';
@@ -162,15 +165,20 @@ function defaultMusicRows(): MusicRow[] {
 // In-memory PostgreSQL + Drizzle harness that enforces per-friendCode FOR UPDATE
 // serialization, atomic rollback on error, and captures exact upsert / score_change
 // / rating batches.
-// eslint-disable-next-line max-lines-per-function
+// eslint-disable-next-line max-lines-per-function, complexity
 function createHarness(input?: {
   state?: Partial<StoredState> | null;
   scores?: SyncScore[];
   musicRows?: MusicRow[];
   withRedis?: boolean;
   profileRatingScoreVersion?: number | null;
+  userExists?: boolean;
+  ownerUserId?: string;
+  initialProfileRating?: number | null;
 }) {
   const friendCode = input?.state?.friendCode ?? '634142510810999';
+  const ownerUserId = input?.ownerUserId ?? newEntityId();
+  let userExists = input?.userExists ?? true;
   let state: StoredState | null =
     input?.state === null
       ? null
@@ -196,6 +204,10 @@ function createHarness(input?: {
       : state
         ? state.scoreVersion
         : null;
+  let userProfileRating: number | null =
+    input?.initialProfileRating !== undefined
+      ? input.initialProfileRating
+      : null;
 
   let scoreMap = new Map<string, UserScoreRow>();
   for (const score of input?.scores ?? []) {
@@ -204,24 +216,34 @@ function createHarness(input?: {
       toUserScoreRow(friendCode, score),
     );
   }
+  let receipts = new Set<string>();
   let catalogRows: MusicRow[] = input?.musicRows ?? defaultMusicRows();
+  let catalogRevision = 0;
+  let catalogRevisionError: Error | null = null;
 
   const userScoreUpsertBatches: NewUserScoreRow[][] = [];
   const scoreChangeBatches: NewScoreChangeRow[][] = [];
+  const insertedReceipts: Array<Record<string, unknown>> = [];
   const ratingUpdates: Array<{ rating: number | null; scoreVersion: number }> =
     [];
+  const lockOrder: string[] = [];
+  const txIsolationLevels: Array<string | undefined> = [];
   let userScoresSelectCount = 0;
+  let musicsSelectCount = 0;
+  let musicCacheSelectCount = 0;
 
-  // Serialize transactions holding FOR UPDATE on sync_states (mirrors PG row lock).
+  // Serialize transactions holding FOR UPDATE (mirrors PG row locks).
   let txLockChain: Promise<void> = Promise.resolve();
-  let forceNextCreateDuplicate = false;
 
   // eslint-disable-next-line max-lines-per-function
   const makeExecutor = (
     txStateRef: {
       state: StoredState | null;
       scoreMap: Map<string, UserScoreRow>;
+      receipts: Set<string>;
+      userExists: boolean;
       userRatingVersion: number | null;
+      userProfileRating: number | null;
     },
     isTx: boolean,
   ) => {
@@ -233,15 +255,39 @@ function createHarness(input?: {
           }
           if (table === userScores) {
             userScoresSelectCount += 1;
-            return cloneScoreRows(txStateRef.scoreMap);
+            return cloneScoreRows(txStateRef.scoreMap).sort((a, b) =>
+              a.musicId !== b.musicId
+                ? a.musicId < b.musicId
+                  ? -1
+                  : 1
+                : a.chartIndex - b.chartIndex,
+            );
+          }
+          if (table === catalogMeta) {
+            if (catalogRevisionError) {
+              throw catalogRevisionError;
+            }
+            return [{ key: 'music', revision: catalogRevision }];
           }
           if (table === musics) {
+            musicsSelectCount += 1;
+            if (!isTx) {
+              musicCacheSelectCount += 1;
+            }
             return catalogRows.map((m) => ({ ...m }));
           }
           if (table === users) {
+            if (!txStateRef.userExists) {
+              return [];
+            }
             return [
               {
+                id: ownerUserId,
                 friendCode,
+                profile:
+                  txStateRef.userProfileRating !== null
+                    ? { rating: txStateRef.userProfileRating }
+                    : null,
                 profileRatingScoreVersion: txStateRef.userRatingVersion,
               },
             ];
@@ -251,6 +297,7 @@ function createHarness(input?: {
 
         const chain: {
           where: jest.Mock;
+          orderBy: jest.Mock;
           limit: jest.Mock;
           for: jest.Mock;
           then: (
@@ -259,12 +306,23 @@ function createHarness(input?: {
           ) => Promise<unknown>;
         } = {
           where: jest.fn(),
+          orderBy: jest.fn(),
           limit: jest.fn(),
-          for: jest.fn(() => Promise.resolve(resolveRows())),
+          for: jest.fn(() => {
+            if (table === users) {
+              lockOrder.push('users');
+            } else if (table === syncStates) {
+              lockOrder.push('sync_states');
+            }
+            return Promise.resolve(resolveRows());
+          }),
           then: (onFulfilled, onRejected) =>
-            Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
+            Promise.resolve()
+              .then(() => resolveRows())
+              .then(onFulfilled, onRejected),
         };
         chain.where.mockReturnValue(chain);
+        chain.orderBy.mockReturnValue(chain);
         chain.limit.mockReturnValue(chain);
         return chain;
       }),
@@ -273,11 +331,16 @@ function createHarness(input?: {
     const insert = jest.fn((table: unknown) => ({
       values: jest.fn((rows: unknown) => {
         const list: unknown[] = Array.isArray(rows) ? rows : [rows];
+        const executeDirect = () => {
+          if (table === scoreChanges) {
+            scoreChangeBatches.push(list as NewScoreChangeRow[]);
+          }
+          return list;
+        };
         return {
           returning: jest.fn(() => {
             if (table === syncStates) {
-              if (forceNextCreateDuplicate || txStateRef.state) {
-                forceNextCreateDuplicate = false;
+              if (txStateRef.state) {
                 const err = new Error('duplicate key') as Error & {
                   code: string;
                 };
@@ -319,11 +382,32 @@ function createHarness(input?: {
             return Promise.resolve();
           }),
           onConflictDoNothing: jest.fn(() => {
+            if (table === syncSourceReceipts) {
+              const row = list[0] as Record<string, unknown> & {
+                sourceType: string;
+                sourceId: string;
+              };
+              const receiptKey = `${row.sourceType}::${row.sourceId}`;
+              const claimed = !txStateRef.receipts.has(receiptKey);
+              if (claimed) {
+                txStateRef.receipts.add(receiptKey);
+                insertedReceipts.push({ ...row });
+              }
+              return {
+                returning: jest.fn(() =>
+                  Promise.resolve(claimed ? [{ sourceId: row.sourceId }] : []),
+                ),
+              };
+            }
             if (table === scoreChanges) {
               scoreChangeBatches.push(list as NewScoreChangeRow[]);
             }
             return Promise.resolve();
           }),
+          then: (
+            onFulfilled?: (value: unknown) => unknown,
+            onRejected?: (reason: unknown) => unknown,
+          ) => Promise.resolve(executeDirect()).then(onFulfilled, onRejected),
         };
       }),
     }));
@@ -341,9 +425,11 @@ function createHarness(input?: {
             }
             if (table === users) {
               const nextVersion = patch.profileRatingScoreVersion as number;
+              const nextRating = extractSqlRating(patch.profile);
               txStateRef.userRatingVersion = nextVersion;
+              txStateRef.userProfileRating = nextRating;
               ratingUpdates.push({
-                rating: extractSqlRating(patch.profile),
+                rating: nextRating,
                 scoreVersion: nextVersion,
               });
               return [];
@@ -377,11 +463,29 @@ function createHarness(input?: {
     set scoreMap(v: Map<string, UserScoreRow>) {
       scoreMap = v;
     },
+    get receipts() {
+      return receipts;
+    },
+    set receipts(v: Set<string>) {
+      receipts = v;
+    },
+    get userExists() {
+      return userExists;
+    },
+    set userExists(v: boolean) {
+      userExists = v;
+    },
     get userRatingVersion() {
       return userRatingVersion;
     },
     set userRatingVersion(v: number | null) {
       userRatingVersion = v;
+    },
+    get userProfileRating() {
+      return userProfileRating;
+    },
+    set userProfileRating(v: number | null) {
+      userProfileRating = v;
     },
   };
 
@@ -389,31 +493,43 @@ function createHarness(input?: {
 
   const pg = {
     db,
-    withTransaction: jest.fn(async <T>(fn: (tx: unknown) => Promise<T>) => {
-      let release!: () => void;
-      const previous = txLockChain;
-      txLockChain = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await previous;
-      try {
-        const snapshotRef = {
-          state: cloneState(state),
-          scoreMap: new Map(
-            [...scoreMap.entries()].map(([k, v]) => [k, { ...v }]),
-          ),
-          userRatingVersion,
-        };
-        const tx = makeExecutor(snapshotRef, true);
-        const result = await fn(tx);
-        state = snapshotRef.state;
-        scoreMap = snapshotRef.scoreMap;
-        userRatingVersion = snapshotRef.userRatingVersion;
-        return result;
-      } finally {
-        release();
-      }
-    }),
+    withTransaction: jest.fn(
+      async <T>(
+        fn: (tx: unknown) => Promise<T>,
+        options?: { isolationLevel?: string },
+      ) => {
+        txIsolationLevels.push(options?.isolationLevel);
+        let release!: () => void;
+        const previous = txLockChain;
+        txLockChain = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          const snapshotRef = {
+            state: cloneState(state),
+            scoreMap: new Map(
+              [...scoreMap.entries()].map(([k, v]) => [k, { ...v }]),
+            ),
+            receipts: new Set(receipts),
+            userExists,
+            userRatingVersion,
+            userProfileRating,
+          };
+          const tx = makeExecutor(snapshotRef, true);
+          const result = await fn(tx);
+          state = snapshotRef.state;
+          scoreMap = snapshotRef.scoreMap;
+          receipts = snapshotRef.receipts;
+          userExists = snapshotRef.userExists;
+          userRatingVersion = snapshotRef.userRatingVersion;
+          userProfileRating = snapshotRef.userProfileRating;
+          return result;
+        } finally {
+          release();
+        }
+      },
+    ),
   };
 
   const redis = input?.withRedis ? createFakeRedis() : undefined;
@@ -423,34 +539,54 @@ function createHarness(input?: {
     service,
     pg,
     redis,
+    ownerUserId,
     userScoreUpsertBatches,
     scoreChangeBatches,
+    insertedReceipts,
     ratingUpdates,
+    lockOrder,
+    txIsolationLevels,
     getUserScoresSelectCount: () => userScoresSelectCount,
+    getMusicsSelectCount: () => musicsSelectCount,
+    getMusicCacheSelectCount: () => musicCacheSelectCount,
     setCatalogRows: (rows: MusicRow[]) => {
       catalogRows = rows;
+    },
+    setCatalogRevision: (revision: number) => {
+      catalogRevision = revision;
+    },
+    setCatalogRevisionError: (err: Error | null) => {
+      catalogRevisionError = err;
+    },
+    setUserExists: (exists: boolean) => {
+      userExists = exists;
     },
     setUserRatingVersion: (version: number | null) => {
       userRatingVersion = version;
     },
-    triggerNextCreateDuplicate: () => {
-      forceNextCreateDuplicate = true;
-    },
     currentState: () => cloneState(state),
     currentScores: (): SyncScore[] =>
-      cloneScoreRows(scoreMap).map((row) => ({
-        musicId: row.musicId,
-        cid: row.cid,
-        chartIndex: row.chartIndex,
-        type: row.type,
-        dxScore: row.dxScore,
-        score: row.score,
-        fs: row.fs,
-        fc: row.fc,
-        rating: row.rating,
-        isNew: row.isNew,
-        ...(row.observedAt ? { observedAt: row.observedAt } : {}),
-      })),
+      cloneScoreRows(scoreMap)
+        .sort((a, b) =>
+          a.musicId !== b.musicId
+            ? a.musicId < b.musicId
+              ? -1
+              : 1
+            : a.chartIndex - b.chartIndex,
+        )
+        .map((row) => ({
+          musicId: row.musicId,
+          cid: row.cid,
+          chartIndex: row.chartIndex,
+          type: row.type,
+          dxScore: row.dxScore,
+          score: row.score,
+          fs: row.fs,
+          fc: row.fc,
+          rating: row.rating,
+          isNew: row.isNew,
+          ...(row.observedAt ? { observedAt: row.observedAt } : {}),
+        })),
   };
 }
 
@@ -858,7 +994,7 @@ describe('SyncService initial score commit & changed-only UPSERT', () => {
 
     await harness.service.createFromManualScores({
       friendCode: '634142510810999',
-      ownerUserId: newEntityId(),
+      ownerUserId: harness.ownerUserId,
       scores: [{ musicId: '17', chartIndex: 3, achievement: 100.75 }],
     });
 
@@ -915,8 +1051,8 @@ describe('SyncService initial score commit & changed-only UPSERT', () => {
 // eslint-disable-next-line max-lines-per-function
 describe('SyncService manual score updates', () => {
   it('creates multiple catalog-backed charts in one commit', async () => {
-    const harness = createHarness({ state: null });
     const ownerUserId = newEntityId();
+    const harness = createHarness({ state: null, ownerUserId });
 
     const result = await harness.service.createFromManualScores({
       friendCode: '634142510810999',
@@ -994,7 +1130,7 @@ describe('SyncService manual score updates', () => {
 
     const result = await harness.service.createFromManualScores({
       friendCode: '634142510810999',
-      ownerUserId: newEntityId(),
+      ownerUserId: harness.ownerUserId,
       scores: [
         {
           musicId: '17',
@@ -1036,7 +1172,7 @@ describe('SyncService manual score updates', () => {
     await expect(
       harness.service.createFromManualScores({
         friendCode: '634142510810999',
-        ownerUserId: newEntityId(),
+        ownerUserId: harness.ownerUserId,
         scores: [
           { musicId: '17', chartIndex: 3, achievement: 99 },
           { musicId: 'missing', chartIndex: 3, dxScore: 1000 },
@@ -1079,7 +1215,7 @@ describe('SyncService manual score updates', () => {
 
     const result = await harness.service.createFromManualScores({
       friendCode: '634142510810999',
-      ownerUserId: newEntityId(),
+      ownerUserId: harness.ownerUserId,
       scores: [
         {
           musicId: '17',
@@ -1200,6 +1336,7 @@ describe('SyncService targeted FC/FS update_score results', () => {
   });
 });
 
+// eslint-disable-next-line max-lines-per-function
 describe('SyncService transactional concurrency handling', () => {
   it('serializes concurrent deltas with FOR UPDATE and preserves both commits', async () => {
     const harness = createHarness({
@@ -1256,20 +1393,212 @@ describe('SyncService transactional concurrency handling', () => {
     expect(harness.scoreChangeBatches).toHaveLength(2);
   });
 
-  it('retries cleanly on concurrent first-sync unique violation (23505)', async () => {
-    const harness = createHarness({ state: null });
-    harness.triggerNextCreateDuplicate();
+  it('locks users FOR UPDATE before sync_states and aborts if account is deleted or ownerUserId mismatches (B1)', async () => {
+    const deletedHarness = createHarness({ state: null, userExists: false });
+    await expect(
+      deletedHarness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'after-deletion',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'User not found' });
+    expect(deletedHarness.currentState()).toBeNull();
+    expect(deletedHarness.currentScores()).toHaveLength(0);
+    expect(deletedHarness.lockOrder).toEqual(['users']);
 
-    const result = await harness.service.createFromUserMusic({
+    const mismatchHarness = createHarness({ state: null });
+    await expect(
+      mismatchHarness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        ownerUserId: newEntityId(),
+        sourceId: 'stale-owner',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 404, message: 'User not found' });
+    expect(mismatchHarness.currentState()).toBeNull();
+
+    const validHarness = createHarness({ state: null });
+    await validHarness.service.createFromUserMusic({
       friendCode: '634142510810999',
-      sourceId: 'first-sync-race',
+      ownerUserId: validHarness.ownerUserId,
+      sourceId: 'lock-order-check',
       musicDetails: [
         cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
       ],
     });
+    expect(validHarness.lockOrder).toEqual(['users', 'sync_states']);
+  });
 
-    expect(result?.commitOutcome).toBe('created');
-    expect(harness.pg.withTransaction).toHaveBeenCalledTimes(2);
+  it('ignores replayed (sourceType, sourceId) without regressing newer scores via sync_source_receipts (B2)', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+
+    await harness.service.createFromJob({
+      id: 'dxnet-job-A',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        舞萌: {
+          standard: {
+            'test-17': { 3: { score: '98.0000%', dxScore: '900' } },
+          },
+        },
+      },
+    });
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cabinet-upgrade-B',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+      ],
+    });
+    const versionAfterUpgrade = harness.currentState()!.scoreVersion;
+    const upsertsBeforeReplay = harness.userScoreUpsertBatches.length;
+    const changesBeforeReplay = harness.scoreChangeBatches.length;
+
+    // Replay dxnet-job-A with its older 98% payload -> must be an idempotent no_change!
+    const replayed = await harness.service.createFromJob({
+      id: 'dxnet-job-A',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        舞萌: {
+          standard: {
+            'test-17': { 3: { score: '98.0000%', dxScore: '900' } },
+          },
+        },
+      },
+    });
+
+    expect(replayed?.commitOutcome).toBe('no_change');
+    expect(replayed?.changedChartCount).toBe(0);
+    expect(harness.currentState()!.scoreVersion).toBe(versionAfterUpgrade);
+    expect(harness.currentScores()[0].score).toBe('100.0000%');
+    expect(harness.userScoreUpsertBatches).toHaveLength(upsertsBeforeReplay);
+    expect(harness.scoreChangeBatches).toHaveLength(changesBeforeReplay);
+  });
+
+  it('uses a repeatable-read transaction on cache miss so sync_states and user_scores match (B3) and orders scores deterministically (B7)', async () => {
+    const harness = createHarness({
+      state: {
+        friendCode: '634142510810999',
+        id: 'sync-rr',
+        scoreVersion: 2,
+        etag: '"sync-rr-v2"',
+      },
+      scores: [
+        { ...storedScore(), musicId: '18', cid: '18_3', chartIndex: 3 },
+        { ...storedScore(), musicId: '17', cid: '17_4', chartIndex: 4 },
+        { ...storedScore(), musicId: '17', cid: '17_3', chartIndex: 3 },
+      ],
+      withRedis: true,
+    });
+
+    const snapshot =
+      await harness.service.getCurrentExportSnapshot('634142510810999');
+    expect(harness.txIsolationLevels).toContain('repeatable read');
+    expect(snapshot.scoreVersion).toBe(2);
+    expect(snapshot.scores.map((s) => `${s.musicId}:${s.chartIndex}`)).toEqual([
+      '17:3',
+      '17:4',
+      '18:3',
+    ]);
+  });
+
+  it('reloads stale musicCache on Redis catalog revision bump or unresolved chart IDs (B4)', async () => {
+    const now = new Date('2026-07-01T00:00:00Z');
+    const initialCatalog = [defaultMusicRows()[0]];
+    const harness = createHarness({
+      state: null,
+      musicRows: initialCatalog,
+      withRedis: true,
+    });
+
+    // Warm local musicCache with only song 17
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'warm-cache',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 1000 }),
+      ],
+    });
+    const selectsAfterWarm = harness.getMusicsSelectCount();
+
+    // Add song 18 to PG catalog WITHOUT bumping Redis revision -> unresolved ID triggers forced reload!
+    harness.setCatalogRows([
+      ...initialCatalog,
+      {
+        ...defaultMusicRows()[1],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    const withNewSong = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'new-song-after-catalog-sync',
+      musicDetails: [
+        cabinetDetail({ musicId: 18, achievement: 1005000, dxScore: 1500 }),
+      ],
+    });
+    expect(withNewSong?.changedChartCount).toBe(1);
+    expect(harness.currentScores().map((s) => s.musicId)).toEqual(['17', '18']);
+    expect(harness.getMusicsSelectCount()).toBeGreaterThan(selectsAfterWarm);
+
+    // Bumping PG catalog_meta revision invalidates local cache even for known songs
+    const selectsBeforeBump = harness.getMusicsSelectCount();
+    harness.setCatalogRevision(2);
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'after-pg-rev-bump',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 995000, dxScore: 1100 }),
+      ],
+    });
+    expect(harness.getMusicsSelectCount()).toBeGreaterThan(selectsBeforeBump);
+  });
+
+  it('refreshes user profile rating on no_change when a B50 song is removed from catalog while keeping 0 user_scores upserts (B5)', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'b5-initial',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+        cabinetDetail({ musicId: 18, achievement: 1005000, dxScore: 200 }),
+      ],
+    });
+    expect(harness.ratingUpdates).toHaveLength(1);
+    const upsertsBefore = harness.userScoreUpsertBatches.length;
+
+    // Remove song 18 from catalog and run a 0-change re-sync of song 17
+    harness.setCatalogRows([defaultMusicRows()[0]]);
+    const res = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'b5-noop-after-removal',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+      ],
+    });
+    expect(res?.commitOutcome).toBe('no_change');
+    expect(harness.userScoreUpsertBatches).toHaveLength(upsertsBefore);
+    expect(harness.ratingUpdates).toHaveLength(2);
+    expect(harness.ratingUpdates.at(-1)).toEqual({
+      rating: getRating(13.5, 99),
+      scoreVersion: 0,
+    });
+
+    // Subsequent 0-change re-sync with same catalog performs 0 users rating writes
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'b5-noop-steady',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 990000, dxScore: 100 }),
+      ],
+    });
+    expect(harness.ratingUpdates).toHaveLength(2);
   });
 });
 
@@ -1517,7 +1846,7 @@ describe('SyncService last-submitted partial observations', () => {
     const harness = createHarness({ scores: [storedScore()] });
     await harness.service.createFromManualScores({
       friendCode: '634142510810999',
-      ownerUserId: newEntityId(),
+      ownerUserId: harness.ownerUserId,
       scores: [
         { musicId: '17', chartIndex: 3, achievement: 98 },
         { musicId: '17', chartIndex: 3, dxScore: 0 },
@@ -1532,7 +1861,7 @@ describe('SyncService last-submitted partial observations', () => {
     });
     await harness.service.createFromManualScores({
       friendCode: '634142510810999',
-      ownerUserId: newEntityId(),
+      ownerUserId: harness.ownerUserId,
       scores: [{ musicId: '17', chartIndex: 3, fc: 'fc' }],
     });
     expect(harness.currentScores()[0]).toMatchObject({
@@ -1551,6 +1880,7 @@ describe('SyncService last-submitted partial observations', () => {
     await harness.service.createFromRivalMusic({
       friendCode: '634142510810999',
       sourceId: 'lower-rival',
+      ownerUserId: harness.ownerUserId,
       music: [
         {
           musicId: 17,
@@ -1686,6 +2016,7 @@ describe('SyncService last-submitted partial observations', () => {
       harness.service.createFromRivalMusic({
         friendCode: '634142510810999',
         sourceId: 'concurrent-rival',
+        ownerUserId: harness.ownerUserId,
         music: [
           {
             musicId: 17,
@@ -1710,5 +2041,425 @@ describe('SyncService last-submitted partial observations', () => {
       fs: null,
       rating: getRating(13.5, 94),
     });
+  });
+});
+
+// eslint-disable-next-line max-lines-per-function
+describe('SyncService Red-Team Round 2 regressions (B-R2-01, B-R2-03, C-R2-02)', () => {
+  it('enforces ownerUserId on createFromJob via opts and job.context (B-R2-01)', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    const staleOwnerId = newEntityId();
+    const baseJob = {
+      id: 'job-owner-guard',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        targetedScores: [{ musicId: '17_3', score: '100.0000%' }],
+      },
+    };
+
+    await expect(
+      harness.service.createFromJob(baseJob, { ownerUserId: staleOwnerId }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      harness.service.createFromJob({
+        ...baseJob,
+        context: { ownerUserId: staleOwnerId },
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(harness.currentState()).toBeNull();
+    expect(harness.currentScores()).toHaveLength(0);
+
+    const committed = await harness.service.createFromJob(
+      { ...baseJob, context: { ownerUserId: harness.ownerUserId } },
+      undefined,
+    );
+    expect(committed?.commitOutcome).toBe('created');
+    expect(harness.currentScores()).toHaveLength(1);
+  });
+
+  it('enforces ownerUserId on createFromRivalMusic via input and opts (B-R2-01)', async () => {
+    const harness = createHarness({ state: null });
+    const staleOwnerId = newEntityId();
+    const rivalInput = {
+      friendCode: '634142510810999',
+      sourceId: 'rival-owner-guard',
+      ownerUserId: harness.ownerUserId,
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1000000, deluxscoreMax: 1200 },
+          ],
+        },
+      ],
+    };
+
+    await expect(
+      harness.service.createFromRivalMusic({
+        ...rivalInput,
+        ownerUserId: staleOwnerId,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      harness.service.createFromRivalMusic(rivalInput, {
+        ownerUserId: staleOwnerId,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(harness.currentState()).toBeNull();
+
+    const committed = await harness.service.createFromRivalMusic({
+      ...rivalInput,
+      ownerUserId: harness.ownerUserId,
+    });
+    expect(committed?.commitOutcome).toBe('created');
+    expect(harness.currentScores()).toHaveLength(1);
+  });
+
+  it('reports hasUnresolvedCharts across DXNet, Rival, and Cabinet paths (B-R2-03)', async () => {
+    const harness = createHarness({ state: null });
+
+    const jobRes = await harness.service.createFromJob({
+      id: 'job-unresolved',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        targetedScores: [
+          { musicId: '17_3', score: '100.0000%' },
+          { musicId: '99999_3', score: '99.0000%' },
+        ],
+      },
+    });
+    expect(jobRes?.hasUnresolvedCharts).toBe(true);
+    expect(harness.currentScores()).toHaveLength(1);
+
+    const rivalRes = await harness.service.createFromRivalMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rival-unresolved',
+      ownerUserId: harness.ownerUserId,
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1001000, deluxscoreMax: 1300 },
+          ],
+        },
+        {
+          musicId: 99999,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 980000, deluxscoreMax: 1000 },
+          ],
+        },
+      ],
+    });
+    expect(rivalRes?.hasUnresolvedCharts).toBe(true);
+
+    const cabinetUnresolved = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cab-unresolved',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1002000, dxScore: 1400 }),
+        cabinetDetail({ musicId: 99999, achievement: 980000, dxScore: 900 }),
+      ],
+    });
+    expect(cabinetUnresolved?.hasUnresolvedCharts).toBe(true);
+
+    const cabinetClean = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cab-clean',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1003000, dxScore: 1450 }),
+      ],
+    });
+    expect(cabinetClean?.hasUnresolvedCharts).toBe(false);
+  });
+
+  it('runs txHooks inside the score commit transaction and rolls back when either hook throws (C-R2-02)', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    const events: string[] = [];
+
+    // beforeCommit failure aborts before any state mutation
+    await expect(
+      harness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'cab-hook-before-fail',
+        ownerUserId: harness.ownerUserId,
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1001000, dxScore: 1400 }),
+        ],
+        txHooks: {
+          beforeCommit: () => {
+            events.push('before-fail');
+            return Promise.reject(new Error('token lost before commit'));
+          },
+          afterCommitInTx: () => {
+            events.push('after-should-not-run');
+            return Promise.resolve();
+          },
+        },
+      }),
+    ).rejects.toThrow('token lost before commit');
+    expect(harness.currentState()).toBeNull();
+    expect(harness.currentScores()).toHaveLength(0);
+    expect(harness.redis!.setJson).not.toHaveBeenCalled();
+
+    // afterCommitInTx failure rolls back the score write + skips Redis write
+    await expect(
+      harness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'cab-hook-after-fail',
+        ownerUserId: harness.ownerUserId,
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1001000, dxScore: 1400 }),
+        ],
+        txHooks: {
+          beforeCommit: () => {
+            events.push('before-ok');
+            return Promise.resolve();
+          },
+          afterCommitInTx: (_tx, committed) => {
+            events.push(`after-fail:${committed.commitOutcome}`);
+            return Promise.reject(
+              new Error('sdgb markCompleted returned false'),
+            );
+          },
+        },
+      }),
+    ).rejects.toThrow('sdgb markCompleted returned false');
+    expect(harness.currentState()).toBeNull();
+    expect(harness.currentScores()).toHaveLength(0);
+    expect(harness.redis!.setJson).not.toHaveBeenCalled();
+
+    // Happy path runs beforeCommit -> users/sync_states -> afterCommitInTx -> Redis refresh
+    const committed = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cab-hook-ok',
+      ownerUserId: harness.ownerUserId,
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1001000, dxScore: 1400 }),
+        cabinetDetail({ musicId: 99999, achievement: 980000, dxScore: 800 }),
+      ],
+      txHooks: {
+        beforeCommit: () => {
+          events.push('before-commit');
+          return Promise.resolve();
+        },
+        afterCommitInTx: (_tx, res) => {
+          events.push(
+            `after-commit:${res.commitOutcome}:${res.changedChartCount}:${String(res.hasUnresolvedCharts)}`,
+          );
+          return Promise.resolve();
+        },
+      },
+    });
+    expect(committed?.commitOutcome).toBe('created');
+    expect(events).toEqual([
+      'before-fail',
+      'before-ok',
+      'after-fail:created',
+      'before-commit',
+      'after-commit:created:1:true',
+    ]);
+    expect(harness.currentScores()).toHaveLength(1);
+    expect(harness.redis!.setJson).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SyncService Red-Team Round 3 regressions (B-R3-03, C-R3-02)', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('rejects missing or null ownerUserId on createFromRivalMusic (B-R3-03)', async () => {
+    const harness = createHarness({ state: null });
+    const baseInput = {
+      friendCode: '634142510810999',
+      sourceId: 'rival-missing-owner',
+      ownerUserId: '',
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1000000, deluxscoreMax: 1200 },
+          ],
+        },
+      ],
+    };
+
+    await expect(
+      harness.service.createFromRivalMusic(baseInput),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      harness.service.createFromRivalMusic(
+        { ...baseInput, ownerUserId: harness.ownerUserId },
+        { ownerUserId: null },
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(harness.currentState()).toBeNull();
+    expect(harness.currentScores()).toHaveLength(0);
+  });
+
+  it('propagates ProberExportSupersededError and beforeRequest errors verbatim from Diving-Fish and LXNS exports (C-R3-02)', async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const proberExportMap = {
+      getMap: jest.fn().mockResolvedValue({
+        toDivingFishId: new Map([['17', 17]]),
+        divingFishTitleByDbId: new Map([['17', 'test-17']]),
+        toLxnsId: new Map([['17', 17]]),
+      }),
+    };
+    const service = new SyncService({} as never, proberExportMap as never);
+    const snapshot = {
+      syncId: 'sync-1',
+      friendCode: '634142510810999',
+      scoreVersion: 1,
+      scores: [storedScore()],
+    };
+
+    await expect(
+      service.exportSnapshotToDivingFish(snapshot, 'df-token', undefined, {
+        beforeRequest: () =>
+          Promise.reject(new ProberExportSupersededError('df superseded')),
+      }),
+    ).rejects.toBeInstanceOf(ProberExportSupersededError);
+
+    await expect(
+      service.exportSnapshotToDivingFish(snapshot, 'df-token', undefined, {
+        beforeRequest: () => Promise.reject(new Error('export claim lost')),
+      }),
+    ).rejects.toThrow('export claim lost');
+
+    await expect(
+      service.exportSnapshotToLxns(snapshot, 'lxns-token', undefined, {
+        beforeRequest: () =>
+          Promise.reject(new ProberExportSupersededError('lxns superseded')),
+      }),
+    ).rejects.toBeInstanceOf(ProberExportSupersededError);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('persists hasUnresolvedCharts and changedChartCount on sync_source_receipts (B-R3-02)', async () => {
+    const harness = createHarness({ state: null });
+
+    await harness.service.createFromJob({
+      id: 'job-receipt-unresolved',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        targetedScores: [
+          { musicId: '17_3', score: '100.0000%' },
+          { musicId: '99999_3', score: '99.0000%' },
+        ],
+      },
+    });
+
+    await harness.service.createFromJob({
+      id: 'job-receipt-clean-noop',
+      friendCode: '634142510810999',
+      jobType: 'update_score',
+      result: {
+        targetedScores: [{ musicId: '17_3', score: '100.0000%' }],
+      },
+    });
+
+    expect(harness.insertedReceipts).toEqual([
+      expect.objectContaining({
+        sourceType: 'dxnet_update_score',
+        sourceId: 'job-receipt-unresolved',
+        friendCode: '634142510810999',
+        hasUnresolvedCharts: true,
+        changedChartCount: 1,
+      }),
+      expect.objectContaining({
+        sourceType: 'dxnet_update_score',
+        sourceId: 'job-receipt-clean-noop',
+        friendCode: '634142510810999',
+        hasUnresolvedCharts: false,
+        changedChartCount: 0,
+      }),
+    ]);
+  });
+});
+
+describe('SyncService Red-Team Round 4 regressions (B-R4-04)', () => {
+  it('invalidates SyncService music cache on PG catalog_meta revision bump and bypasses cache on revision lookup error (B-R4-04)', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    harness.setCatalogRevision(3);
+
+    // Warm music cache at revision 3 (chart 17_3 has detailLevel=13.5, isNew=false)
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rev3-initial',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+      ],
+    });
+    expect(harness.currentScores()[0]).toMatchObject({
+      rating: getRating(13.5, 100),
+      isNew: false,
+    });
+    expect(harness.getMusicCacheSelectCount()).toBe(1);
+
+    // Same revision reuses local cache (zero getMusicCache musics scans)
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rev3-cached',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1001000, dxScore: 1250 }),
+      ],
+    });
+    expect(harness.getMusicCacheSelectCount()).toBe(1);
+
+    // Another replica commits revision 4 in PG without updating Redis:
+    // chart 17_3 difficulty changes 13.5 -> 14.5 and isNew flips false -> true
+    harness.setCatalogRows(
+      defaultMusicRows().map((row) =>
+        row.id === '17'
+          ? {
+              ...row,
+              isNew: true,
+              charts: [
+                {},
+                {},
+                {},
+                { cid: '17_3', detailLevel: 14.5 },
+                { cid: '17_4', detailLevel: 14 },
+              ],
+            }
+          : row,
+      ),
+    );
+    harness.setCatalogRevision(4);
+
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rev4-updated-chart',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1002000, dxScore: 1300 }),
+      ],
+    });
+    expect(harness.getMusicCacheSelectCount()).toBe(2);
+    expect(harness.currentScores()[0]).toMatchObject({
+      rating: getRating(14.5, 100.2),
+      isNew: true,
+    });
+
+    // If catalog_meta lookup fails transiently, bypass local cache and reload from PG
+    harness.setCatalogRevisionError(new Error('pg catalog_meta timeout'));
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rev-err-bypass',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 1003000, dxScore: 1350 }),
+      ],
+    });
+    expect(harness.getMusicCacheSelectCount()).toBe(3);
+    harness.setCatalogRevisionError(null);
   });
 });

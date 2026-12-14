@@ -139,6 +139,8 @@ describe('DauService', () => {
     service.recordActiveUser('site', '10002', day1);
     service.recordActiveUser('site', '10003', dayPrev);
     service.recordActiveUser('sync', '10001', day1);
+    service.recordActiveUser('score', '10001', day1);
+    service.recordActiveUser('score', '10002', dayPrev);
 
     service.recordPageView('/scores', '10001', 'pwa', day1);
     service.recordPageView('/scores', '10001', 'pwa', day1);
@@ -159,6 +161,11 @@ describe('DauService', () => {
     expect(text).toContain('msh_wau_users{type="site"} 3');
     expect(text).toContain('msh_mau_users{type="site"} 3');
     expect(text).toContain('msh_dau_users{type="sync"} 1');
+    expect(text).toContain('msh_dau_users{type="score"} 1');
+    expect(text).toContain('msh_wau_users{type="score"} 2');
+    expect(text).toContain('msh_mau_users{type="score"} 2');
+    expect(text).toContain('msh_dxnet_bot_online{');
+    expect(text).toContain('msh_dxnet_bot_cookie_valid{');
     expect(text).toContain('msh_page_dau_users{route="/scores"} 2');
     expect(text).toContain(
       'msh_feature_dau_users{feature="score_sync_start"} 1',
@@ -175,7 +182,9 @@ describe('DauService', () => {
     const yesterday = new Date('2026-12-07T18:00:00+08:00');
 
     service.recordActiveUser('site', '10001', now);
+    service.recordActiveUser('score', '10001', now);
     service.recordActiveUser('site', '20002', yesterday);
+    service.recordActiveUser('score', '20002', yesterday);
     service.recordPageView('/sync', '10001', 'browser', now);
     await flushPromises();
 
@@ -187,12 +196,16 @@ describe('DauService', () => {
     expect(todayDoc).toBeDefined();
     expect(todayDoc?.finalized).toBe(false);
     expect(todayDoc?.dauSite).toBe(1);
+    expect(todayDoc?.dauScore).toBe(1);
     expect(todayDoc?.wauSite).toBe(2);
+    expect(todayDoc?.wauScore).toBe(2);
+    expect(todayDoc?.mauScore).toBe(2);
     expect(todayDoc?.pageViews).toEqual({ '/sync': 1 });
 
     expect(yesterdayDoc).toBeDefined();
     expect(yesterdayDoc?.finalized).toBe(true);
     expect(yesterdayDoc?.dauSite).toBe(1);
+    expect(yesterdayDoc?.dauScore).toBe(1);
     expect(yesterdayDoc?.source).toBe('live');
   });
 

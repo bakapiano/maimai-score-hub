@@ -3,9 +3,10 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { asc, inArray, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { URL } from 'node:url';
@@ -14,7 +15,8 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { ScoreFetchTarget } from '@maimai-score-hub/shared';
 
 import { PgService } from '../../../common/pg/pg.service';
-import { musics, type MusicRow } from '../../../common/pg/schema';
+import { catalogMeta, musics, type MusicRow } from '../../../common/pg/schema';
+import { RedisService } from '../../../common/redis/redis.service';
 import {
   getDivingFishSourceUrl,
   convertDivingFishItemToDocument,
@@ -25,6 +27,18 @@ import { observeFetch } from '../../../common/observability/external-call-record
 const MUSIC_DATA_SOURCE = 'diving-fish';
 const MUSIC_UPSERT_BATCH_SIZE = 500;
 const MUSIC_DELETE_BATCH_SIZE = 1000;
+const MUSIC_CATALOG_META_KEY = 'music';
+const CATALOG_REVISION_PUBLISH_ATTEMPTS = 2;
+const MONOTONIC_SET_REVISION_LUA = [
+  "local cur = tonumber(redis.call('GET', KEYS[1]))",
+  'local nextRev = tonumber(ARGV[1])',
+  'if (not cur) or nextRev > cur then',
+  "  redis.call('SET', KEYS[1], tostring(nextRev))",
+  '  return nextRev',
+  'end',
+  'return cur',
+].join('\n');
+export const MUSIC_CATALOG_REVISION_REDIS_KEY = 'music:catalog:revision';
 
 function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -130,7 +144,31 @@ export class MusicService {
     private readonly configService: ConfigService,
     @Inject(CACHE_MANAGER)
     private readonly cache: Cache,
+    @Optional()
+    private readonly redis?: RedisService,
   ) {}
+
+  async getCatalogRevision(): Promise<number | null> {
+    try {
+      const [row] = await this.pg.db
+        .select({ revision: catalogMeta.revision })
+        .from(catalogMeta)
+        .where(eq(catalogMeta.key, MUSIC_CATALOG_META_KEY))
+        .limit(1);
+      if (!row) {
+        return 0;
+      }
+      const parsed = Number(row.revision);
+      return Number.isFinite(parsed) ? parsed : null;
+    } catch (error) {
+      this.logger.warn(
+        `Failed to read authoritative catalog revision from PostgreSQL: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
 
   private async fetchJson(
     url: string,
@@ -191,10 +229,13 @@ export class MusicService {
   }
 
   async findAll(): Promise<MusicRow[]> {
-    const cacheKey = 'music:all';
-    const cached = await this.cache.get<MusicRow[]>(cacheKey);
-    if (cached) {
-      return cached;
+    const revision = await this.getCatalogRevision();
+    const cacheKey = revision !== null ? `music:all:v${revision}` : null;
+    if (cacheKey) {
+      const cached = await this.cache.get<MusicRow[]>(cacheKey);
+      if (cached) {
+        return cached;
+      }
     }
 
     this.logger.log('Fetching all music data from database...');
@@ -203,7 +244,9 @@ export class MusicService {
       .from(musics)
       .orderBy(asc(musics.id));
     this.logger.log(`Fetched ${result.length} music records.`);
-    await this.cache.set(cacheKey, result, 1000 * 60 * 60);
+    if (cacheKey) {
+      await this.cache.set(cacheKey, result, 1000 * 60 * 60);
+    }
     return result;
   }
 
@@ -371,29 +414,42 @@ export class MusicService {
         }
       }
 
-      const removedCount =
-        toUpsert.length || staleIds.length
-          ? await this.writeMusicChanges(
-              toUpsert,
-              staleIds,
-              existingSyncCreatedAtById,
-              now,
-              signal,
-            )
-          : 0;
+      const hasChanges = toUpsert.length > 0 || staleIds.length > 0;
+      const writeResult = hasChanges
+        ? await this.writeMusicChanges(
+            toUpsert,
+            staleIds,
+            existingSyncCreatedAtById,
+            now,
+            signal,
+          )
+        : { removedCount: 0, revision: null };
 
       const summary = {
         matchedCount,
         modifiedCount,
         upsertedCount,
-        removedCount,
+        removedCount: writeResult.removedCount,
         total,
       };
       this.logger.log(
         `Music data sync finished: total=${summary.total}, upserted=${summary.upsertedCount}, modified=${summary.modifiedCount}, removed=${summary.removedCount}.`,
       );
-      if (toUpsert.length || staleIds.length) {
-        await this.cache.del('music:all');
+      if (hasChanges) {
+        const committedRevision = writeResult.revision;
+        if (committedRevision !== null) {
+          await this.publishCatalogRevision(committedRevision);
+        }
+        await Promise.all([
+          committedRevision !== null && committedRevision > 0
+            ? this.cache
+                .del(`music:all:v${committedRevision - 1}`)
+                .catch(() => undefined)
+            : Promise.resolve(),
+          this.cache.del('music:all').catch(() => undefined),
+        ]);
+      } else {
+        await this.reconcileCatalogRevisionToRedis();
       }
       return summary;
     } catch (error) {
@@ -411,9 +467,10 @@ export class MusicService {
     existingSyncCreatedAtById: ReadonlyMap<string, string | Date | null>,
     now: Date,
     signal?: AbortSignal,
-  ): Promise<number> {
+  ): Promise<{ removedCount: number; revision: number }> {
     signal?.throwIfAborted();
     let removedCount = 0;
+    let revision = 0;
     await this.pg.withTransaction(async (tx) => {
       for (
         let offset = 0;
@@ -468,8 +525,62 @@ export class MusicService {
           .returning({ id: musics.id });
         removedCount += deleted.length;
       }
+
+      const [metaRow] = await tx
+        .insert(catalogMeta)
+        .values({ key: MUSIC_CATALOG_META_KEY, revision: 1, updatedAt: now })
+        .onConflictDoUpdate({
+          target: catalogMeta.key,
+          set: {
+            revision: sql`${catalogMeta.revision} + 1`,
+            updatedAt: now,
+          },
+        })
+        .returning({ revision: catalogMeta.revision });
+      revision = Number(metaRow?.revision ?? 0);
     });
-    return removedCount;
+    return { removedCount, revision };
+  }
+
+  private async reconcileCatalogRevisionToRedis(): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    const durableRevision = await this.getCatalogRevision();
+    if (durableRevision === null || durableRevision <= 0) {
+      return;
+    }
+    await this.publishCatalogRevision(durableRevision);
+  }
+
+  private async publishCatalogRevision(revision: number): Promise<boolean> {
+    if (!this.redis) {
+      return false;
+    }
+    const key = this.redis.key(MUSIC_CATALOG_REVISION_REDIS_KEY);
+    for (
+      let attempt = 1;
+      attempt <= CATALOG_REVISION_PUBLISH_ATTEMPTS;
+      attempt += 1
+    ) {
+      try {
+        await this.redis.evalScript<number>(
+          MONOTONIC_SET_REVISION_LUA,
+          [key],
+          [String(revision)],
+        );
+        return true;
+      } catch (error) {
+        if (attempt === CATALOG_REVISION_PUBLISH_ATTEMPTS) {
+          this.logger.warn(
+            `Failed to publish catalog revision ${revision} to Redis: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+    return false;
   }
 
   private abortError(signal?: AbortSignal): Error {
