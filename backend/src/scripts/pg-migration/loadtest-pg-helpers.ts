@@ -606,3 +606,104 @@ export function installExternalFetchMock(): () => void {
     globalThis.fetch = origFetch;
   };
 }
+
+export const LOADTEST_MARKER_KEY = 'pg-loadtest-target-allowed';
+
+/**
+ * Safety guard preventing `loadtest-pg.ts` from mutating production `maimai_web`
+ * or an unconfirmed target database (A18).
+ */
+export async function assertSafeLoadtestTarget(
+  pgUrl: string,
+  allowMutatingTarget: boolean,
+): Promise<string> {
+  const { Pool: PgPool } = await import('pg');
+  const pool = new PgPool({ connectionString: pgUrl, max: 1 });
+  try {
+    const { rows } = await pool.query<{ db: string }>(
+      `SELECT current_database() AS db`,
+    );
+    const dbName = rows[0]?.db ?? '';
+    let hasMarker = false;
+    try {
+      const marker = await pool.query<{ key: string }>(
+        `SELECT key FROM schema_migrations WHERE key = $1`,
+        [LOADTEST_MARKER_KEY],
+      );
+      hasMarker = marker.rows.length > 0;
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code !== '42P01') {
+        throw err;
+      }
+    }
+    if (dbName === 'maimai_web') {
+      if (!allowMutatingTarget || !hasMarker) {
+        throw new Error(
+          `Refusing to run mutating load test against database '${dbName}'. ` +
+            `Use an isolated benchmark database, or provide BOTH --allow-mutating-target AND schema_migrations marker '${LOADTEST_MARKER_KEY}'.`,
+        );
+      }
+    } else if (!allowMutatingTarget && !hasMarker) {
+      throw new Error(
+        `Refusing to run mutating load test against database '${dbName}' without explicit opt-in. ` +
+          `Pass --allow-mutating-target or provision schema_migrations marker '${LOADTEST_MARKER_KEY}'.`,
+      );
+    }
+    return dbName;
+  } finally {
+    await pool.end();
+  }
+}
+
+function readCliFlagMap(argv: string[]): {
+  flags: Map<string, string>;
+  allowMutatingTarget: boolean;
+} {
+  const flags = new Map<string, string>();
+  let allowMutatingTarget = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--allow-mutating-target') {
+      allowMutatingTarget = true;
+    } else if (arg.startsWith('--') && i + 1 < argv.length) {
+      flags.set(arg, (argv[++i] ?? '').trim());
+    }
+  }
+  return { flags, allowMutatingTarget };
+}
+
+export function parseLoadtestArgs(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const { flags, allowMutatingTarget } = readCliFlagMap(argv);
+  const pgUrl =
+    flags.get('--pg-url') || env.LOADTEST_DATABASE_URL?.trim() || '';
+  if (!pgUrl) {
+    throw new Error(
+      'loadtest-pg requires an explicit dedicated target via --pg-url <url> or LOADTEST_DATABASE_URL (refusing to inherit DATABASE_URL)',
+    );
+  }
+  const redisUrl =
+    flags.get('--redis-url') ||
+    env.LOADTEST_REDIS_URL?.trim() ||
+    'redis://127.0.0.1:6379';
+  const redisKeyPrefix =
+    flags.get('--redis-prefix') ||
+    env.LOADTEST_REDIS_KEY_PREFIX?.trim() ||
+    `loadtest:${process.pid}:${Date.now()}:`;
+  if (redisKeyPrefix === 'maimai:' || redisKeyPrefix === 'maimai') {
+    throw new Error(
+      `Refusing to run loadtest with production REDIS_KEY_PREFIX '${redisKeyPrefix}'`,
+    );
+  }
+  return {
+    pgUrl,
+    redisUrl,
+    redisKeyPrefix,
+    durationSec: Number(flags.get('--duration') ?? 25),
+    concurrency: Number(flags.get('--concurrency') ?? 24),
+    allowMutatingTarget,
+  };
+}

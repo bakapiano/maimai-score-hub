@@ -8,6 +8,16 @@ on:
         required: true
         type: boolean
         default: false
+      allow_fresh_pg_bootstrap:
+        description: Greenfield ONLY — allow starting PG without a verified mongo-to-pg-cutover marker
+        required: false
+        type: boolean
+        default: false
+      stop_legacy_mongo_replicas:
+        description: First Mongo->PG cutover ONLY — stop legacy Mongo replicas before starting PG replicas (disables rolling scale-to-3)
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy-backend
@@ -38,7 +48,7 @@ jobs:
             --exclude='backend/node_modules' \
             --exclude='shared/dist' \
             --exclude='shared/node_modules' \
-            backend shared package.json package-lock.json \
+            backend shared deploy/scripts/maimai-pg-backup.sh package.json package-lock.json \
             | tar -xf - -C "$STAGING_DIR"
           mkdir -p "$STAGING_DIR/backend/assets/mai/pic"
           cp backend/assets/mai/pic/UI_GAM_Gauge_DXScoreIcon_*.png \
@@ -65,6 +75,7 @@ jobs:
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           API_SHARED_SECRET: ${{ secrets.API_SHARED_SECRET }}
+          PG_PASSWORD: ${{ secrets.PG_PASSWORD }}
           REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
           CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_PASSWORD }}
           ARTIFACT_SHARED_SECRET: ${{ secrets.ARTIFACT_SHARED_SECRET }}
@@ -75,8 +86,9 @@ jobs:
           port: ${{ secrets.BACKEND_PORT }}
           key: ${{ secrets.SSH_KEY }}
           command_timeout: 30m
-          envs: ADMIN_PASSWORD,API_SHARED_SECRET,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,ARTIFACT_SHARED_SECRET,OCR_API_TOKEN
+          envs: ADMIN_PASSWORD,API_SHARED_SECRET,PG_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,ARTIFACT_SHARED_SECRET,OCR_API_TOKEN
           script: |
+            set -euo pipefail
             DEPLOY_PATH="${{ secrets.BACKEND_PATH }}"
             SOURCE_ARCHIVE="/tmp/maimai-score-hub-backend-${{ github.sha }}.tgz"
             if [ -z "$DEPLOY_PATH" ]; then
@@ -89,6 +101,10 @@ jobs:
             fi
             if [ -z "${OCR_API_TOKEN:-}" ]; then
               echo "❌ OCR_API_TOKEN secret is required"
+              exit 1
+            fi
+            if [ -z "${PG_PASSWORD:-}" ] && ! grep -qE '^PG_PASSWORD=.+' "$DEPLOY_PATH/backend/.env" 2>/dev/null; then
+              echo "❌ PG_PASSWORD secret (or existing PG_PASSWORD in backend/.env) is required"
               exit 1
             fi
 
@@ -137,6 +153,10 @@ jobs:
             fi
             rm -rf "$RUNTIME_DIR"
 
+            # Compose-compatible literal dotenv writer (A-R2-22, A-R3-04, A-R3-18):
+            # uses single quotes when safe (preserves $, \, #, spaces literally)
+            # and Compose double-quoted escaping (\\, \", \$, \n, \r) when value
+            # contains an apostrophe or newline so compose-go dotenv parses it intact.
             upsert_env() {
               local key="$1"
               local value="$2"
@@ -147,12 +167,39 @@ jobs:
               touch "$file"
               local tmp
               tmp="$(mktemp)"
-              awk -v key="$key" -v value="$value" '
-                BEGIN { done = 0 }
-                $0 ~ "^" key "=" { print key "=" value; done = 1; next }
-                { print }
-                END { if (!done) print key "=" value }
-              ' "$file" > "$tmp"
+              ENV_KEY="$key" ENV_VAL="$value" python3 - "$file" "$tmp" <<'PY'
+            import os, sys
+            src, dst = sys.argv[1], sys.argv[2]
+            key = os.environ["ENV_KEY"]
+            val = os.environ["ENV_VAL"]
+            if "'" not in val and "\n" not in val and "\r" not in val:
+                quoted = f"'{val}'"
+            else:
+                escaped = (
+                    val.replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("$", "\\$")
+                    .replace("\n", "\\n")
+                    .replace("\r", "\\r")
+                )
+                quoted = f'"{escaped}"'
+            line_out = f"{key}={quoted}\n"
+            with open(src, "r", encoding="utf-8") as fh:
+                lines = fh.readlines()
+            done = False
+            out = []
+            prefix = key + "="
+            for line in lines:
+                if line.startswith(prefix):
+                    out.append(line_out)
+                    done = True
+                else:
+                    out.append(line)
+            if not done:
+                out.append(line_out)
+            with open(dst, "w", encoding="utf-8") as fh:
+                fh.writelines(out)
+            PY
               mv "$tmp" "$file"
               chmod 600 "$file"
             }
@@ -161,6 +208,7 @@ jobs:
             upsert_env OBSERVABILITY_INSTANCE "backend-server-5"
             upsert_env ADMIN_PASSWORD "${ADMIN_PASSWORD:-}"
             upsert_env API_SHARED_SECRET "${API_SHARED_SECRET:-${ADMIN_PASSWORD:-}}"
+            upsert_env PG_PASSWORD "${PG_PASSWORD:-}"
             upsert_env REDIS_PASSWORD "${REDIS_PASSWORD:-${ADMIN_PASSWORD:-}}"
             upsert_env WEBAUTHN_RP_NAME "maimai Score Hub"
             upsert_env WEBAUTHN_RP_ID "maiscorehub.bakapiano.com"
@@ -178,6 +226,14 @@ jobs:
             upsert_env OCR_API_URL "http://host.docker.internal:19100"
             upsert_env OCR_API_TOKEN "${OCR_API_TOKEN}"
             upsert_env OCR_API_TIMEOUT_MS "180000"
+            if ! grep -qE '^PG_PASSWORD=.+' backend/.env; then
+              echo "❌ PG_PASSWORD is missing or empty in backend/.env; refusing to start PostgreSQL stack"
+              exit 1
+            fi
+            if [ -f deploy/scripts/maimai-pg-backup.sh ]; then
+              sudo install -m 700 -o root -g root deploy/scripts/maimai-pg-backup.sh \
+                /usr/local/sbin/maimai-pg-backup.sh
+            fi
             printf '%s\n' "${{ github.sha }}" > "$DEPLOY_PATH/.deploy-revision"
 
             cd backend
@@ -233,11 +289,16 @@ jobs:
               exit 1
             fi
 
-            # Build v2 routing/idempotency indexes before any new backend
-            # replica can produce routing-v2 jobs. The migration is idempotent.
+            # Verify PG schema, mongo->pg cutover fence, and routing-v2 readiness
+            # before any new backend replica starts. Fails deploy on non-zero exit.
             sudo $COMPOSE_CMD run --rm --no-deps \
-              -e DXNET_V2_CUTOVER_CONFIRMED="${{ inputs.confirm_dxnet_v2_cutover }}" backend \
-              npm run migrate:dxnet-routing-indexes
+              -e DXNET_V2_CUTOVER_CONFIRMED="${{ inputs.confirm_dxnet_v2_cutover }}" \
+              -e ALLOW_FRESH_PG_BOOTSTRAP="${{ inputs.allow_fresh_pg_bootstrap }}" \
+              backend \
+              npm run migrate:dxnet-routing-indexes || {
+                echo "❌ PG cutover / routing readiness hook failed"
+                exit 1
+              }
 
             wait_until_all_healthy() {
               local target_n="$1"
@@ -260,12 +321,32 @@ jobs:
               return 1
             }
 
-            # Clean up any unhealthy containers from previous failed deployments
-            UNHEALTHY_IDS=$(sudo $COMPOSE_CMD ps -q backend | xargs -r sudo docker inspect --format '{{if eq .State.Health.Status "unhealthy"}}{{.Id}}{{end}}' | grep -v '^$' || true)
-            if [ -n "$UNHEALTHY_IDS" ]; then
-              echo "Removing leftover unhealthy containers: $UNHEALTHY_IDS"
-              echo "$UNHEALTHY_IDS" | xargs -r sudo docker rm -f
-            fi
+            # A-R2-13 / A-R3-03: Enumerate ALL backend containers (running AND stopped)
+            # before any cleanup or `up` command so stopped legacy MongoDB containers
+            # can never be restarted alongside PostgreSQL by `up --no-recreate`.
+            ALL_BACKEND_IDS=$(sudo $COMPOSE_CMD ps -aq backend) || {
+              echo "❌ Failed to enumerate backend containers via '$COMPOSE_CMD ps -aq backend'"
+              exit 1
+            }
+            LEGACY_MONGO_IDS=""
+            PG_RUNNING_COUNT=0
+            for cid in $ALL_BACKEND_IDS; do
+              ENV_OUT=$(sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid") || {
+                echo "❌ Failed to inspect backend container $cid"
+                exit 1
+              }
+              if ! printf '%s\n' "$ENV_OUT" | grep -qE '^(PG_HOST|PG_DB|DATABASE_URL)=.+'; then
+                LEGACY_MONGO_IDS="$LEGACY_MONGO_IDS $cid"
+              else
+                STATE_OUT=$(sudo docker inspect --format '{{.State.Running}}' "$cid") || {
+                  echo "❌ Failed to inspect running state for backend container $cid"
+                  exit 1
+                }
+                if [ "$STATE_OUT" = "true" ]; then
+                  PG_RUNNING_COUNT=$((PG_RUNNING_COUNT + 1))
+                fi
+              fi
+            done
 
             roll_one_replica() {
               echo "── rolling one replica ──"
@@ -301,15 +382,54 @@ jobs:
               fi
             }
 
-            roll_one_replica
-            roll_one_replica
+            if [ -n "$(echo "$LEGACY_MONGO_IDS" | tr -d ' ')" ]; then
+              if [ "${{ inputs.stop_legacy_mongo_replicas }}" != "true" ]; then
+                echo "❌ Refusing rollout: legacy MongoDB backend container(s) exist (running or stopped: $LEGACY_MONGO_IDS)."
+                echo "   Remove legacy containers first or re-run with stop_legacy_mongo_replicas=true after fenced cutover."
+                exit 1
+              fi
+              echo "Stopping and removing legacy MongoDB backend container(s) before starting PG replicas: $LEGACY_MONGO_IDS"
+              for cid in $LEGACY_MONGO_IDS; do
+                sudo docker stop --time=60 "$cid" || true
+                sudo docker rm -f "$cid"
+              done
+              sudo $COMPOSE_CMD up -d --no-deps --force-recreate --scale backend=2 backend
+              if ! wait_until_all_healthy 2; then
+                echo "❌ New PostgreSQL backend replicas did not become healthy within 150s"
+                sudo $COMPOSE_CMD logs --tail=100 backend
+                exit 1
+              fi
+            else
+              # Clean up any unhealthy or stopped PG containers from previous failed deployments
+              STALE_PG_IDS=$(sudo $COMPOSE_CMD ps -aq backend | xargs -r sudo docker inspect --format '{{if or (not .State.Running) (eq .State.Health.Status "unhealthy")}}{{.Id}}{{end}}' | grep -v '^$' || true)
+              if [ -n "$STALE_PG_IDS" ]; then
+                echo "Removing leftover stopped/unhealthy PG containers: $STALE_PG_IDS"
+                echo "$STALE_PG_IDS" | xargs -r sudo docker rm -f
+              fi
+              if [ "$PG_RUNNING_COUNT" -lt 2 ]; then
+                sudo $COMPOSE_CMD up -d --no-deps --force-recreate --scale backend=2 backend
+                if ! wait_until_all_healthy 2; then
+                  echo "❌ New PostgreSQL backend replicas did not become healthy within 150s"
+                  sudo $COMPOSE_CMD logs --tail=100 backend
+                  exit 1
+                fi
+              else
+                roll_one_replica
+                roll_one_replica
+              fi
+            fi
 
             # Old replicas can still create pre-v2 jobs while the rolling
             # replacement is in progress. Once both are gone, sweep that
             # cutover window before DXNet workers are started again.
             sudo $COMPOSE_CMD run --rm --no-deps \
-              -e DXNET_V2_CUTOVER_CONFIRMED="${{ inputs.confirm_dxnet_v2_cutover }}" backend \
-              npm run migrate:dxnet-routing-indexes
+              -e DXNET_V2_CUTOVER_CONFIRMED="${{ inputs.confirm_dxnet_v2_cutover }}" \
+              -e ALLOW_FRESH_PG_BOOTSTRAP="${{ inputs.allow_fresh_pg_bootstrap }}" \
+              backend \
+              npm run migrate:dxnet-routing-indexes || {
+                echo "❌ Post-rollout PG routing readiness hook failed"
+                exit 1
+              }
 
             sudo $COMPOSE_CMD up -d nginx
 

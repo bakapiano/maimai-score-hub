@@ -50,6 +50,8 @@ export const users = pgTable(
     profile: jsonb('profile').$type<UserNetProfile | null>(),
     /** Sync score_version fence for profile.rating materialization writes. */
     profileRatingScoreVersion: integer('profile_rating_score_version'),
+    /** Monotonic observation timestamp for bot friend-list profile patches (B-R3-08). */
+    friendProfileUpdatedAt: tsz('friend_profile_updated_at'),
     lastActiveAt: tsz('last_active_at'),
     cabinetUserId: bigint('cabinet_user_id', { mode: 'number' }),
     autoUpdate: boolean('auto_update').notNull().default(false),
@@ -250,6 +252,12 @@ export const musicAliases = pgTable(
   ],
 );
 
+export const catalogMeta = pgTable('catalog_meta', {
+  key: text('key').primaryKey().default('music'),
+  revision: bigint('revision', { mode: 'number' }).notNull().default(0),
+  updatedAt: updatedAt(),
+});
+
 // ---------------------------------------------------------------------------
 // bot_statuses
 // ---------------------------------------------------------------------------
@@ -266,6 +274,7 @@ export const botStatuses = pgTable('bot_statuses', {
   lastReportedAt: tsz('last_reported_at').notNull(),
   friendCount: integer('friend_count'),
   friendsUpdatedAt: tsz('friends_updated_at'),
+  friendsSnapshotUpdatedAt: tsz('friends_snapshot_updated_at'),
   friends: jsonb('friends')
     .$type<BotFriendEntry[]>()
     .notNull()
@@ -345,14 +354,17 @@ export const dailyProductMetrics = pgTable('daily_product_metrics', {
   /** Calendar date in Asia/Shanghai (UTC+8), format YYYY-MM-DD. */
   date: text('date').primaryKey(),
   dauSite: integer('dau_site').notNull().default(0),
+  dauScore: integer('dau_score').notNull().default(0),
   dauSync: integer('dau_sync').notNull().default(0),
   dauLogin: integer('dau_login').notNull().default(0),
   dauAutoUpdate: integer('dau_auto_update').notNull().default(0),
   wauSite: integer('wau_site').notNull().default(0),
+  wauScore: integer('wau_score').notNull().default(0),
   wauSync: integer('wau_sync').notNull().default(0),
   wauLogin: integer('wau_login').notNull().default(0),
   wauAutoUpdate: integer('wau_auto_update').notNull().default(0),
   mauSite: integer('mau_site').notNull().default(0),
+  mauScore: integer('mau_score').notNull().default(0),
   mauSync: integer('mau_sync').notNull().default(0),
   mauLogin: integer('mau_login').notNull().default(0),
   mauAutoUpdate: integer('mau_auto_update').notNull().default(0),
@@ -398,7 +410,7 @@ export const dxnetRoutingControl = pgTable('dxnet_routing_control', {
     .array()
     .$type<DxnetClaimFlow[]>()
     .notNull()
-    .default(sql`'{}'::text[]`),
+    .default(sql`ARRAY['manual_update','qr_identity']::text[]`),
   claimCanaryByFlow: jsonb('claim_canary_by_flow')
     .$type<{ manual_update?: string[] | null }>()
     .notNull()

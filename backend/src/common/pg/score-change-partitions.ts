@@ -1,6 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 
+const SCHEMA = 'public';
 const PARENT = 'score_changes';
+const QUALIFIED_PARENT = `${SCHEMA}.${PARENT}`;
+const QUALIFIED_DEFAULT = `${SCHEMA}.${PARENT}_default`;
 
 function monthStartUtc(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
@@ -27,6 +30,12 @@ export interface EnsurePartitionsOptions {
   /** Months after the current month to pre-create (default 3). */
   monthsAhead?: number;
   now?: Date;
+  /** Per-attempt DDL lock timeout in milliseconds (default 2000ms). */
+  lockTimeoutMs?: number;
+  /** Max retries on lock timeout (55P03) / deadlock (40P01) (default 5). */
+  maxRetries?: number;
+  /** Base backoff delay in ms between retries (default 200ms). */
+  retryDelayMs?: number;
 }
 
 export interface EnsurePartitionsResult {
@@ -74,72 +83,151 @@ export async function ensureScoreChangePartitions(
   }
 }
 
+function isRetryableLockError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === '55P03' || code === '40P01';
+}
+
+async function drainStrayDefaultRows(
+  db: PoolClient,
+  name: string,
+  lower: string,
+  upper: string,
+): Promise<number> {
+  const { rows: stray } = await db.query<{ found: number }>(
+    `SELECT 1 AS found FROM ${QUALIFIED_DEFAULT}
+      WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
+      LIMIT 1`,
+    [lower, upper],
+  );
+  if (stray.length === 0) {
+    return 0;
+  }
+  await db.query(
+    `CREATE TEMP TABLE _sc_default_drain (LIKE ${QUALIFIED_PARENT}) ON COMMIT DROP`,
+  );
+  const moved = await db.query(
+    `WITH moved AS (
+       DELETE FROM ${QUALIFIED_DEFAULT}
+        WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
+        RETURNING *
+     )
+     INSERT INTO _sc_default_drain SELECT * FROM moved`,
+    [lower, upper],
+  );
+  const drained = moved.rowCount ?? 0;
+  if (drained > 0) {
+    const { rows: conflicts } = await db.query<{
+      source_type: string;
+      source_id: string;
+      music_id: string;
+      chart_index: number;
+      cnt: string;
+    }>(
+      `SELECT source_type, source_id, music_id, chart_index, count(*)::text AS cnt
+         FROM _sc_default_drain
+        GROUP BY source_type, source_id, music_id, chart_index
+       HAVING count(*) > 1
+        LIMIT 10`,
+    );
+    if (conflicts.length > 0) {
+      const summary = conflicts
+        .map(
+          (c) =>
+            `${c.source_type}/${c.source_id}/${c.music_id}:${c.chart_index} (x${c.cnt})`,
+        )
+        .join(', ');
+      throw new Error(
+        `Refusing to drop conflicting score_changes_default rows while creating ${name}: ${summary}`,
+      );
+    }
+  }
+  return drained;
+}
+
 async function createPartitionWithDrain(
   db: PoolClient,
   name: string,
   lower: string,
   upper: string,
+  lockTimeoutMs: number,
   markDestroy: () => void,
 ): Promise<{ created: boolean; drained: number }> {
+  const safeLockTimeoutMs = Math.max(100, Math.floor(lockTimeoutMs));
+  const qualifiedName = `${SCHEMA}.${name}`;
+  const checkConstraint = `${name}_observed_at_check`;
   await db.query('BEGIN');
   try {
     await db.query('SET LOCAL statement_timeout = 0');
+    await db.query(`SET LOCAL lock_timeout = '${safeLockTimeoutMs}ms'`);
     await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
       `${PARENT}:partitions`,
     ]);
 
-    const { rows: already } = await db.query<{ oid: string | null }>(
-      `SELECT to_regclass($1)::text AS oid`,
+    const { rows: attached } = await db.query<{ oid: string | null }>(
+      `SELECT c.oid::text AS oid
+         FROM pg_inherits i
+         JOIN pg_class c ON c.oid = i.inhrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE i.inhparent = '${QUALIFIED_PARENT}'::regclass
+          AND n.nspname = '${SCHEMA}'
+          AND c.relname = $1`,
       [name],
     );
-    if (already[0]?.oid) {
+    if (attached[0]?.oid) {
       await db.query('COMMIT');
       return { created: false, drained: 0 };
     }
 
-    // Acquire ACCESS EXCLUSIVE on default partition BEFORE checking/draining so
-    // no concurrent INSERT into [lower, upper) can land between DELETE and
-    // CREATE TABLE ... PARTITION OF (which needs the same lock milliseconds later).
-    await db.query(`LOCK TABLE ${PARENT}_default IN ACCESS EXCLUSIVE MODE`);
-
-    const { rows: stray } = await db.query<{ found: number }>(
-      `SELECT 1 AS found FROM ${PARENT}_default
-        WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
-        LIMIT 1`,
-      [lower, upper],
+    const { rows: detached } = await db.query<{ oid: string | null }>(
+      `SELECT to_regclass($1)::text AS oid`,
+      [qualifiedName],
     );
-    let drained = 0;
-    if (stray.length > 0) {
-      await db.query(
-        `CREATE TEMP TABLE _sc_default_drain (LIKE ${PARENT}) ON COMMIT DROP`,
+    if (detached[0]?.oid) {
+      throw new Error(
+        `Detached relation ${qualifiedName} already exists and is not attached to ${QUALIFIED_PARENT}; inspect and attach or drop it before retrying`,
       );
-      const moved = await db.query(
-        `WITH moved AS (
-           DELETE FROM ${PARENT}_default
-            WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
-            RETURNING *
-         )
-         INSERT INTO _sc_default_drain SELECT * FROM moved`,
-        [lower, upper],
-      );
-      drained = moved.rowCount ?? 0;
     }
 
     await db.query(
-      `CREATE TABLE IF NOT EXISTS ${name} PARTITION OF ${PARENT}
-         FOR VALUES FROM ('${lower}') TO ('${upper}')`,
+      `LOCK TABLE ONLY ${QUALIFIED_PARENT} IN SHARE UPDATE EXCLUSIVE MODE`,
+    );
+    await db.query(`LOCK TABLE ${QUALIFIED_DEFAULT} IN ACCESS EXCLUSIVE MODE`);
+
+    const drained = await drainStrayDefaultRows(db, name, lower, upper);
+
+    await db.query(
+      `CREATE TABLE ${qualifiedName} (LIKE ${QUALIFIED_PARENT} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`,
     );
     await db.query(
-      `CREATE UNIQUE INDEX IF NOT EXISTS ${name}_source_chart_key
-         ON ${name} (source_type, source_id, music_id, chart_index)`,
+      `ALTER TABLE ${qualifiedName}
+         ADD CONSTRAINT ${checkConstraint}
+         CHECK (observed_at >= '${lower}'::timestamptz AND observed_at < '${upper}'::timestamptz)`,
+    );
+    await db.query(
+      `CREATE UNIQUE INDEX ${name}_source_chart_key
+         ON ${qualifiedName} (source_type, source_id, music_id, chart_index)`,
     );
 
     if (drained > 0) {
-      await db.query(
-        `INSERT INTO ${PARENT} SELECT * FROM _sc_default_drain ON CONFLICT DO NOTHING`,
+      const reinserted = await db.query(
+        `INSERT INTO ${qualifiedName} SELECT * FROM _sc_default_drain`,
       );
+      if ((reinserted.rowCount ?? 0) !== drained) {
+        throw new Error(
+          `Drain row-count mismatch while creating ${qualifiedName}: drained=${drained}, reinserted=${reinserted.rowCount ?? 0}`,
+        );
+      }
       await db.query(`DROP TABLE _sc_default_drain`);
     }
+
+    await db.query(
+      `ALTER TABLE ${QUALIFIED_PARENT} ATTACH PARTITION ${qualifiedName}
+         FOR VALUES FROM ('${lower}') TO ('${upper}')`,
+    );
+    await db.query(
+      `ALTER TABLE ${qualifiedName} DROP CONSTRAINT ${checkConstraint}`,
+    );
 
     await db.query('COMMIT');
     return { created: true, drained };
@@ -150,6 +238,36 @@ async function createPartitionWithDrain(
       markDestroy();
     }
     throw error;
+  }
+}
+
+async function createPartitionWithRetry(
+  db: PoolClient,
+  name: string,
+  lower: string,
+  upper: string,
+  options: { lockTimeoutMs: number; maxRetries: number; retryDelayMs: number },
+  markDestroy: () => void,
+): Promise<{ created: boolean; drained: number }> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await createPartitionWithDrain(
+        db,
+        name,
+        lower,
+        upper,
+        options.lockTimeoutMs,
+        markDestroy,
+      );
+    } catch (error) {
+      if (!isRetryableLockError(error) || attempt >= options.maxRetries) {
+        throw error;
+      }
+      const backoff =
+        options.retryDelayMs * 2 ** (attempt - 1) +
+        Math.floor(Math.random() * Math.max(1, options.retryDelayMs));
+      await new Promise((resolve) => setTimeout(resolve, backoff));
+    }
   }
 }
 
@@ -172,9 +290,9 @@ async function ensurePartitionsOnClient(
     `SELECT c.relname
        FROM pg_inherits i
        JOIN pg_class c ON c.oid = i.inhrelid
-       JOIN pg_class p ON p.oid = i.inhparent
-      WHERE p.relname = $1`,
-    [PARENT],
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE i.inhparent = '${QUALIFIED_PARENT}'::regclass
+        AND n.nspname = '${SCHEMA}'`,
   );
   const existingSet = new Set(rows.map((r) => r.relname));
 
@@ -189,11 +307,16 @@ async function ensurePartitionsOnClient(
     }
     const lower = month.toISOString();
     const upper = addMonthsUtc(month, 1).toISOString();
-    const res = await createPartitionWithDrain(
+    const res = await createPartitionWithRetry(
       db,
       name,
       lower,
       upper,
+      {
+        lockTimeoutMs: options.lockTimeoutMs ?? 2000,
+        maxRetries: options.maxRetries ?? 5,
+        retryDelayMs: options.retryDelayMs ?? 200,
+      },
       markDestroy,
     );
     if (res.created) {
@@ -215,10 +338,10 @@ export async function listScoreChangePartitions(
     `SELECT c.relname, c.reltuples
        FROM pg_inherits i
        JOIN pg_class c ON c.oid = i.inhrelid
-       JOIN pg_class p ON p.oid = i.inhparent
-      WHERE p.relname = $1
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE i.inhparent = '${QUALIFIED_PARENT}'::regclass
+        AND n.nspname = '${SCHEMA}'
       ORDER BY c.relname`,
-    [PARENT],
   );
   return rows.map((r) => ({
     name: r.relname,

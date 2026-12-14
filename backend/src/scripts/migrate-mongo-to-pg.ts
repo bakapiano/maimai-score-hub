@@ -4,88 +4,121 @@
  * Constant-memory across 13.85M+ `user_scores` and 9.11M+ `score_changes`:
  *   - Streams collections one-by-one into bounded PG batches (or delegates
  *     `--from-mongo-archive` to `psql COPY` bulk streaming).
- *   - Verifies `user_scores` integrity via an O(1)-memory order-independent
- *     128-bit MD5 XOR digest matched against PostgreSQL's native `bit_xor`
- *     aggregate (never materializing 13.85M strings in V8 heap).
- *   - Verifies row counts across every migrated table (accounting for known
- *     duplicate-chart collapses and orphan FK skips on sessions/passkeys).
+ *   - Enforces full preflight before any destructive `TRUNCATE`, clears stale
+ *     cutover markers atomically, tracks actual `RETURNING` insert counts,
+ *     backfills `sync_source_receipts`, verifies `user_scores` 128-bit MD5 XOR
+ *     digest + per-table `COUNT(*)`, and writes the verified `mongo-to-pg-cutover`
+ *     marker ONLY when explicitly requested (`--record-cutover`) on eligible
+ *     non-scrubbed production sources (`archive-copy` | `live-mongo`).
  *
  * Modes:
- *   1. Sample JSONL(.gz):   --from-sample <path.jsonl.gz> [--pg-url ...] [--truncate]
- *   2. Mongodump archive:   --from-mongo-archive <path.archive.gz> [--pg-url ...] [--truncate] [--scrub-pii]
- *   3. Live MongoDB cursor: --mongo-uri mongodb://... [--pg-url ...] [--truncate]
+ *   1. Sample JSONL(.gz):   --from-sample <path.jsonl.gz> [--pg-url ...] [--truncate --confirm-truncate]
+ *   2. Mongodump archive:   --from-mongo-archive <path.archive.gz> [--mongo-db <db>] [--pg-url ...] [--truncate --confirm-truncate] [--record-cutover]
+ *   3. Live MongoDB cursor: --mongo-uri mongodb://host/db [--mongo-db <db>] [--pg-url ...] [--truncate --confirm-truncate] [--record-cutover]
  */
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { createInterface } from 'node:readline';
-import { createGunzip } from 'node:zlib';
-
-import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 
+import { resolvePgConnectionUrl } from '../common/pg/pg.config';
 import { runPgMigrations } from '../common/pg/pg-migrator';
-import { pgSchema, type PgSchema } from '../common/pg/schema';
+import { pgSchema } from '../common/pg/schema';
 import { ensureScoreChangePartitions } from '../common/pg/score-change-partitions';
 import {
   applyWinningSyncOverrides,
   runBulkArchiveLoad,
 } from './pg-migration/bulk-copy-loader';
 import {
+  type DocSource,
+  openJsonlSource,
+  openMongoSource,
+  validateJsonlSource,
+} from './pg-migration/doc-sources';
+import {
+  clampBatchSizeForTable,
+  loadCoreAndCatalog,
+  loadOpsTables,
+  loadUsersAndAuth,
+  type MigrationDb,
+  streamInsertBatches,
+} from './pg-migration/drizzle-loaders';
+import {
+  acquireMigrationLifecycleLock,
+  ALL_APP_PG_TABLES,
+  assertEmptyDestinationTables,
+  backfillSyncSourceReceipts,
+  beginDestructiveReload,
+  finalizeMigrationMarkers,
+  isSafeTestDatabaseName,
+  markMigrationInProgress,
+  type MigrationLifecycleLock,
+  MONGO_TO_PG_CUTOVER_KEY,
+  parseStrictCliFlags,
+  scrubMongoDoc,
+  validateCompletePgUrl,
+  verifyConfirmedDestDatabase,
+} from './pg-migration/migration-safety';
+import {
   date,
-  jsonClean,
-  type MongoDoc,
+  getSanitizationStats,
+  parseScoreChange,
+  resetSanitizationStats,
+  shouldDuplicateSyncWin,
   splitSync,
   StreamingUserScoresDigest,
-  toAndroidAppRelease,
-  toAndroidAppReleasePolicy,
-  toAuthSession,
-  toAutoUpdateProbeState,
-  toAutoUpdateRun,
-  toAutoUpdateTask,
-  toBotStatus,
-  toDailyProductMetrics,
-  toJob,
-  toMusic,
-  toMusicAlias,
-  toPasskey,
-  toProberExportJob,
-  toProberExportState,
-  toQrLoginAttempt,
-  toScoreChange,
-  toSdgbJob,
-  toStatsCardArtifact,
-  toStatsCardShare,
-  toUser,
+  type SyncWinnerMeta,
 } from './pg-migration/transform';
+import { computePgUserScoresDigest } from './pg-migration/transform-helpers';
+
+export { computePgUserScoresDigest, MONGO_TO_PG_CUTOVER_KEY };
+
+export const MAX_MIGRATE_BATCH_SIZE = 1000;
 
 export interface MigrateOptions {
   fromSample?: string;
   fromMongoArchive?: string;
   mongoUri?: string;
+  /** Explicit MongoDB database name (A-R2-05, A-R2-11). */
+  sourceDatabase?: string;
   pgUrl: string;
+  /** Optional explicit DB name verified against `current_database()` (A-R2-03). */
+  confirmDb?: string;
   truncate?: boolean;
+  /** Explicit confirmation required whenever `truncate` is true (A02). */
+  confirmTruncate?: boolean;
+  /** Explicit opt-in to record verified `mongo-to-pg-cutover` marker (A-R2-01). */
+  recordCutover?: boolean;
+  /** Allow recording cutover even if required tables are empty (tests only). */
+  allowEmptyCutover?: boolean;
+  /** Record `e2e-disposable-db` marker when targeting an allowlisted disposable E2E DB (A-R4-04). */
+  markDisposableE2eDb?: boolean;
+  /** Allow partial or empty test fixtures during preflight (tests only, A-R3-06). */
+  allowEmptySource?: boolean;
   scrubPii?: boolean;
   batchSize?: number;
+  /** Opt-in exclusion of the 4 ephemeral queue collections (A08). */
+  skipEphemeralQueues?: boolean;
+  /** Allow rejected malformed charts instead of failing verification (A10). */
+  allowRejectedCharts?: boolean;
 }
 
 export interface MigrateReport {
   sourceCounts: Record<string, number>;
   pgCounts: Record<string, number>;
+  receiptsCount: number;
   skippedOrphans: { auth_sessions: number; passkey_credentials: number };
+  skippedEphemeralQueues: Record<string, number>;
   duplicateUserScoresDropped: number;
+  rejectedCharts: number;
+  rejectedScoreChanges: number;
   scoreChangesPartitions: string[];
   sourceUserScoresMd5: string;
   pgUserScoresMd5: string;
   checksumMatch: boolean;
+  cutoverMarkerWritten: boolean;
   durationMs: number;
 }
 
-type Db = NodePgDatabase<PgSchema>;
-
-interface DocSource {
-  streamCollection(name: string): AsyncIterable<MongoDoc>;
-  close(): Promise<void>;
-}
+type Db = MigrationDb;
 
 const PG_TABLES = [
   'users',
@@ -113,331 +146,35 @@ const PG_TABLES = [
   'auto_update_runs',
 ] as const;
 
-function unwrapSingleEjsonKey(
-  key: string,
-  val: unknown,
-): { matched: true; value: unknown } | { matched: false } {
-  if (key === '$oid' && typeof val === 'string') {
-    return { matched: true, value: val };
-  }
-  if (key === '$date') {
-    if (typeof val === 'string' || typeof val === 'number') {
-      return { matched: true, value: new Date(val) };
-    }
-    if (val && typeof val === 'object' && '$numberLong' in val) {
-      return {
-        matched: true,
-        value: new Date(Number((val as { $numberLong: string }).$numberLong)),
-      };
-    }
-  }
-  if (
-    key === '$numberLong' ||
-    key === '$numberInt' ||
-    key === '$numberDouble'
-  ) {
-    return { matched: true, value: Number(val) };
-  }
-  if (key === '$binary' && val && typeof val === 'object') {
-    const b64 = (val as { base64?: string }).base64;
-    if (typeof b64 === 'string') {
-      return { matched: true, value: Buffer.from(b64, 'base64') };
-    }
-  }
-  return { matched: false };
-}
-
-function unwrapEjson(val: unknown): unknown {
-  if (val === null || val === undefined || typeof val !== 'object') {
-    return val;
-  }
-  if (Array.isArray(val)) {
-    return val.map(unwrapEjson);
-  }
-  const obj = val as Record<string, unknown>;
-  const keys = Object.keys(obj);
-  if (keys.length === 1) {
-    const unwrapped = unwrapSingleEjsonKey(keys[0], obj[keys[0]]);
-    if (unwrapped.matched) {
-      return unwrapped.value;
-    }
-  }
-  const out: Record<string, unknown> = {};
-  for (const k of keys) {
-    out[k] = unwrapEjson(obj[k]);
-  }
-  return out;
-}
-
-function resolveSampleFile(pathArg: string): string {
-  if (!existsSync(pathArg)) {
-    throw new Error(`Sample path not found: ${pathArg}`);
-  }
-  if (statSync(pathArg).isDirectory()) {
-    const match = readdirSync(pathArg).find(
-      (f) => f.endsWith('.jsonl.gz') || f.endsWith('.jsonl'),
-    );
-    if (!match) {
-      throw new Error(`No .jsonl or .jsonl.gz sample found in ${pathArg}`);
-    }
-    return join(pathArg, match);
-  }
-  return pathArg;
-}
-
-function openJsonlSource(samplePath: string): DocSource {
-  const file = resolveSampleFile(samplePath);
-  return {
-    async *streamCollection(target: string): AsyncGenerator<MongoDoc> {
-      const raw = createReadStream(file);
-      const stream = file.endsWith('.gz') ? raw.pipe(createGunzip()) : raw;
-      const rl = createInterface({ input: stream, crlfDelay: Infinity });
-      for await (const line of rl) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) {
-          continue;
-        }
-        const parsed = JSON.parse(trimmed) as { c?: string; d?: unknown };
-        if (parsed.c === target && parsed.d) {
-          yield unwrapEjson(parsed.d) as MongoDoc;
-        }
-      }
-    },
-    async close() {
-      // Nothing to close for file streams
-    },
-  };
-}
-
-async function openMongoSource(mongoUri: string): Promise<DocSource> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { MongoClient } = require('mongodb') as {
-    MongoClient: new (uri: string) => {
-      connect: () => Promise<void>;
-      db: () => {
-        collection: (name: string) => {
-          find: (q: object) => AsyncIterable<MongoDoc>;
-        };
-        listCollections: () => {
-          toArray: () => Promise<Array<{ name: string }>>;
-        };
-      };
-      close: () => Promise<void>;
-    };
-  };
-  const client = new MongoClient(mongoUri);
-  await client.connect();
-  const db = client.db();
-  const existing = new Set(
-    (await db.listCollections().toArray()).map((c) => c.name),
-  );
-  return {
-    async *streamCollection(target: string): AsyncGenerator<MongoDoc> {
-      if (!existing.has(target)) {
-        return;
-      }
-      for await (const doc of db.collection(target).find({})) {
-        yield doc;
-      }
-    },
-    async close() {
-      await client.close();
-    },
-  };
-}
-
-async function streamInsertBatches<T>(
-  source: AsyncIterable<MongoDoc>,
-  batchSize: number,
-  mapFn: (doc: MongoDoc) => T | null,
-  insertFn: (chunk: T[]) => Promise<void>,
-): Promise<{ seen: number; inserted: number; skipped: number }> {
-  let seen = 0;
-  let inserted = 0;
-  let skipped = 0;
-  let buf: T[] = [];
-  for await (const doc of source) {
-    seen += 1;
-    const mapped = mapFn(doc);
-    if (mapped === null) {
-      skipped += 1;
-      continue;
-    }
-    buf.push(mapped);
-    if (buf.length >= batchSize) {
-      await insertFn(buf);
-      inserted += buf.length;
-      buf = [];
-    }
-  }
-  if (buf.length > 0) {
-    await insertFn(buf);
-    inserted += buf.length;
-  }
-  return { seen, inserted, skipped };
-}
-
-async function loadUsersAndAuth(
-  pool: Pool,
+async function flushStrictSyncBuffers(
   db: Db,
-  src: DocSource,
-  sourceCounts: Record<string, number>,
-  batchSize: number,
-): Promise<{ auth_sessions: number; passkey_credentials: number }> {
-  const uRes = await streamInsertBatches(
-    src.streamCollection('userentities'),
-    batchSize,
-    toUser,
-    async (chunk) => {
-      await db.insert(pgSchema.users).values(chunk).onConflictDoNothing();
-    },
-  );
-  sourceCounts.userentities = uRes.seen;
-
-  // Populate knownUserIds strictly from rows actually committed in PG `users`
-  const { rows: committedUsers } = await pool.query<{ id: string }>(
-    `SELECT id FROM users`,
-  );
-  if (committedUsers.length !== uRes.seen) {
-    throw new Error(
-      `Unexpected user drops during migration: source=${uRes.seen} pg=${committedUsers.length}`,
-    );
-  }
-  const knownUserIds = new Set(committedUsers.map((r) => r.id));
-
-  const sessRes = await streamInsertBatches(
-    src.streamCollection('auth_sessions'),
-    batchSize,
-    (doc) => {
-      const r = toAuthSession(doc);
-      return knownUserIds.has(r.userId) ? r : null;
-    },
-    async (chunk) => {
-      await db
-        .insert(pgSchema.authSessions)
-        .values(chunk)
-        .onConflictDoNothing();
-    },
-  );
-  sourceCounts.auth_sessions = sessRes.seen;
-
-  const pkRes = await streamInsertBatches(
-    src.streamCollection('passkey_credentials'),
-    batchSize,
-    (doc) => {
-      const r = toPasskey(doc);
-      return knownUserIds.has(r.userId) ? r : null;
-    },
-    async (chunk) => {
-      await db
-        .insert(pgSchema.passkeyCredentials)
-        .values(chunk)
-        .onConflictDoNothing();
-    },
-  );
-  sourceCounts.passkey_credentials = pkRes.seen;
-
-  return { auth_sessions: sessRes.skipped, passkey_credentials: pkRes.skipped };
-}
-
-async function loadCoreAndCatalog(
-  db: Db,
-  src: DocSource,
-  sourceCounts: Record<string, number>,
-  batchSize: number,
+  stateBuf: ReturnType<typeof splitSync>['state'][],
+  scoreBuf: ReturnType<typeof splitSync>['scores'],
 ): Promise<void> {
-  const load = async <T>(
-    coll: string,
-    mapFn: (d: MongoDoc) => T,
-    insertFn: (c: T[]) => Promise<void>,
-  ) => {
-    const res = await streamInsertBatches(
-      src.streamCollection(coll),
-      batchSize,
-      mapFn,
-      insertFn,
-    );
-    sourceCounts[coll] = res.seen;
-  };
-
-  await load('qr_login_attempts', toQrLoginAttempt, async (c) => {
-    await db.insert(pgSchema.qrLoginAttempts).values(c).onConflictDoNothing();
-  });
-  await load('musics', toMusic, async (c) => {
-    await db.insert(pgSchema.musics).values(c).onConflictDoNothing();
-  });
-  await load('music_aliases', toMusicAlias, async (c) => {
-    await db.insert(pgSchema.musicAliases).values(c).onConflictDoNothing();
-  });
-  await load('bot_statuses', toBotStatus, async (c) => {
-    await db.insert(pgSchema.botStatuses).values(c).onConflictDoNothing();
-  });
-  await load('android_app_releases', toAndroidAppRelease, async (c) => {
-    await db
-      .insert(pgSchema.androidAppReleases)
-      .values(c)
-      .onConflictDoNothing();
-  });
-  await load(
-    'android_app_release_policies',
-    toAndroidAppReleasePolicy,
-    async (c) => {
-      await db
-        .insert(pgSchema.androidAppReleasePolicies)
-        .values(c)
-        .onConflictDoNothing();
-    },
-  );
-  await load('daily_product_metrics', toDailyProductMetrics, async (c) => {
-    await db
-      .insert(pgSchema.dailyProductMetrics)
-      .values(c)
-      .onConflictDoNothing();
-  });
-  await load('stats_card_shares', toStatsCardShare, async (c) => {
-    await db.insert(pgSchema.statsCardShares).values(c).onConflictDoNothing();
-  });
-  await load('stats_card_artifacts', toStatsCardArtifact, async (c) => {
-    await db
-      .insert(pgSchema.statsCardArtifacts)
-      .values(c)
-      .onConflictDoNothing();
-  });
-
-  type RoutingInsert = typeof pgSchema.dxnetRoutingControl.$inferInsert;
-  let routingSeen = 0;
-  for await (const r of src.streamCollection('dxnet_routing_control')) {
-    routingSeen += 1;
-    const enabledFlows = (
-      Array.isArray(r.enabledClaimFlows)
-        ? (r.enabledClaimFlows as unknown[]).map(String)
-        : []
-    ) as RoutingInsert['enabledClaimFlows'];
-    const row: RoutingInsert = {
-      key: 'singleton',
-      epoch: Number(r.epoch ?? 0),
-      botAllowlist: Array.isArray(r.botAllowlist)
-        ? (r.botAllowlist as unknown[]).map(String)
-        : null,
-      enabledClaimFlows: enabledFlows,
-      claimCanaryByFlow: jsonClean<{ manual_update?: string[] | null }>(
-        r.claimCanaryByFlow ?? {},
-      ),
-    };
-    await db
-      .insert(pgSchema.dxnetRoutingControl)
-      .values(row)
-      .onConflictDoUpdate({
-        target: pgSchema.dxnetRoutingControl.key,
-        set: {
-          epoch: row.epoch,
-          botAllowlist: row.botAllowlist,
-          enabledClaimFlows: row.enabledClaimFlows,
-          claimCanaryByFlow: row.claimCanaryByFlow,
-        },
-      });
+  if (stateBuf.length > 0) {
+    const ins = await db
+      .insert(pgSchema.syncStates)
+      .values(stateBuf)
+      .onConflictDoNothing()
+      .returning({ fc: pgSchema.syncStates.friendCode });
+    if (ins.length !== stateBuf.length) {
+      throw new Error(
+        `Unexpected conflict drop inserting sync_states: attempted=${stateBuf.length} inserted=${ins.length}`,
+      );
+    }
   }
-  sourceCounts.dxnet_routing_control = routingSeen;
+  if (scoreBuf.length > 0) {
+    const ins = await db
+      .insert(pgSchema.userScores)
+      .values(scoreBuf)
+      .onConflictDoNothing()
+      .returning({ fc: pgSchema.userScores.friendCode });
+    if (ins.length !== scoreBuf.length) {
+      throw new Error(
+        `Unexpected conflict drop inserting user_scores: attempted=${scoreBuf.length} inserted=${ins.length}`,
+      );
+    }
+  }
 }
 
 async function loadSyncAndScoreChanges(
@@ -446,8 +183,11 @@ async function loadSyncAndScoreChanges(
   src: DocSource,
   sourceCounts: Record<string, number>,
   batchSize: number,
+  options: { allowRejectedCharts: boolean; scrubPii: boolean },
 ): Promise<{
   duplicateUserScoresDropped: number;
+  rejectedCharts: number;
+  rejectedScoreChanges: number;
   sourceUserScoresMd5: string;
   scoreChangesPartitions: string[];
 }> {
@@ -455,78 +195,81 @@ async function loadSyncAndScoreChanges(
   let syncsSeen = 0;
   let duplicateSyncDocsDropped = 0;
   let duplicateUserScoresDropped = 0;
-  const seenByFc = new Map<
-    string,
-    { scoreVersion: number; updatedAtMs: number }
-  >();
+  let rejectedCharts = 0;
+  const rejectedChartSamples: string[] = [];
+  const seenByFc = new Map<string, SyncWinnerMeta>();
   const winningOverrides = new Map<string, ReturnType<typeof splitSync>>();
+  const stateBatchLimit = clampBatchSizeForTable(
+    batchSize,
+    pgSchema.syncStates,
+  );
+  const scoreBatchLimit = clampBatchSizeForTable(
+    batchSize,
+    pgSchema.userScores,
+  );
   let stateBuf: ReturnType<typeof splitSync>['state'][] = [];
   let scoreBuf: ReturnType<typeof splitSync>['scores'] = [];
 
-  for await (const doc of src.streamCollection('syncs')) {
+  for await (const rawDoc of src.streamCollection('syncs')) {
+    const doc = scrubMongoDoc('syncs', rawDoc, options.scrubPii);
     syncsSeen += 1;
     const split = splitSync(doc);
     duplicateUserScoresDropped += split.duplicateCharts;
+    rejectedCharts += split.rejectedCharts;
+    for (const sample of split.rejectedChartSamples) {
+      if (rejectedChartSamples.length < 20) {
+        rejectedChartSamples.push(sample);
+      }
+    }
     const fc = split.state.friendCode;
-    const meta = {
-      scoreVersion: split.state.scoreVersion ?? 0,
-      updatedAtMs: split.state.updatedAt?.getTime() ?? 0,
-    };
     const prev = seenByFc.get(fc);
     if (prev) {
       duplicateSyncDocsDropped += 1;
-      if (
-        meta.updatedAtMs > prev.updatedAtMs ||
-        (meta.updatedAtMs === prev.updatedAtMs &&
-          meta.scoreVersion > prev.scoreVersion)
-      ) {
-        seenByFc.set(fc, meta);
+      if (shouldDuplicateSyncWin(split.sourceMeta, prev)) {
+        seenByFc.set(fc, split.sourceMeta);
         winningOverrides.set(fc, split);
       }
       continue;
     }
-    seenByFc.set(fc, meta);
+    seenByFc.set(fc, split.sourceMeta);
     stateBuf.push(split.state);
     for (const sc of split.scores) {
       digest.add(sc);
       scoreBuf.push(sc);
-      if (scoreBuf.length >= batchSize) {
-        await db
-          .insert(pgSchema.userScores)
-          .values(scoreBuf)
-          .onConflictDoNothing();
+      if (scoreBuf.length >= scoreBatchLimit) {
+        await flushStrictSyncBuffers(db, [], scoreBuf);
         scoreBuf = [];
       }
     }
-    if (stateBuf.length >= batchSize) {
-      await db
-        .insert(pgSchema.syncStates)
-        .values(stateBuf)
-        .onConflictDoNothing();
+    if (stateBuf.length >= stateBatchLimit) {
+      await flushStrictSyncBuffers(db, stateBuf, []);
       stateBuf = [];
     }
   }
-  if (stateBuf.length > 0) {
-    await db.insert(pgSchema.syncStates).values(stateBuf).onConflictDoNothing();
-  }
-  if (scoreBuf.length > 0) {
-    await db.insert(pgSchema.userScores).values(scoreBuf).onConflictDoNothing();
-  }
+  await flushStrictSyncBuffers(db, stateBuf, scoreBuf);
   await applyWinningSyncOverrides(pool, winningOverrides, digest);
+  if (rejectedCharts > 0 && !options.allowRejectedCharts) {
+    throw new Error(
+      `Migration rejected ${rejectedCharts} malformed chart(s): ${rejectedChartSamples.join('; ')}`,
+    );
+  }
   sourceCounts.syncs = syncsSeen - duplicateSyncDocsDropped;
   sourceCounts.user_scores = digest.count;
 
-  const scoreChangesPartitions = await loadScoreChanges(
+  const scoreChangesRes = await loadScoreChanges(
     pool,
     db,
     src,
     sourceCounts,
     batchSize,
+    options,
   );
   return {
     duplicateUserScoresDropped,
+    rejectedCharts,
+    rejectedScoreChanges: scoreChangesRes.rejectedScoreChanges,
     sourceUserScoresMd5: digest.digest(),
-    scoreChangesPartitions,
+    scoreChangesPartitions: scoreChangesRes.partitions,
   };
 }
 
@@ -536,8 +279,8 @@ async function loadScoreChanges(
   src: DocSource,
   sourceCounts: Record<string, number>,
   batchSize: number,
-): Promise<string[]> {
-  // Ensure score_changes partitions span minObs .. max(maxObs, now + 3 months)
+  options: { allowRejectedCharts: boolean; scrubPii: boolean },
+): Promise<{ partitions: string[]; rejectedScoreChanges: number }> {
   let minObs: Date | undefined;
   let maxObs: Date | undefined;
   for await (const d of src.streamCollection('score_changes')) {
@@ -564,87 +307,41 @@ async function loadScoreChanges(
     now,
   });
 
+  const rejectedSamples: string[] = [];
   const scRes = await streamInsertBatches(
+    'score_changes',
     src.streamCollection('score_changes'),
-    batchSize,
-    toScoreChange,
+    clampBatchSizeForTable(batchSize, pgSchema.scoreChanges),
+    options.scrubPii,
+    (doc) => {
+      const parsed = parseScoreChange(doc);
+      if (!parsed.ok) {
+        if (rejectedSamples.length < 20) {
+          rejectedSamples.push(parsed.reason);
+        }
+        return null;
+      }
+      return parsed.row;
+    },
     async (c) => {
-      await db.insert(pgSchema.scoreChanges).values(c).onConflictDoNothing();
+      const r = await db
+        .insert(pgSchema.scoreChanges)
+        .values(c)
+        .onConflictDoNothing()
+        .returning({ id: pgSchema.scoreChanges.id });
+      return r.length;
     },
   );
   sourceCounts.score_changes = scRes.seen;
-  return [...partRes.existing, ...partRes.created].sort();
-}
-
-async function loadOpsTables(
-  db: Db,
-  src: DocSource,
-  sourceCounts: Record<string, number>,
-  batchSize: number,
-): Promise<void> {
-  const load = async <T>(
-    coll: string,
-    mapFn: (d: MongoDoc) => T,
-    insertFn: (c: T[]) => Promise<void>,
-  ) => {
-    const res = await streamInsertBatches(
-      src.streamCollection(coll),
-      batchSize,
-      mapFn,
-      insertFn,
+  if (scRes.skipped > 0 && !options.allowRejectedCharts) {
+    throw new Error(
+      `Migration rejected ${scRes.skipped} malformed score_changes entry(ies): ${rejectedSamples.join('; ')}`,
     );
-    sourceCounts[coll] = res.seen;
+  }
+  return {
+    partitions: [...partRes.existing, ...partRes.created].sort(),
+    rejectedScoreChanges: scRes.skipped,
   };
-  await load('jobs', toJob, async (c) => {
-    await db.insert(pgSchema.jobs).values(c).onConflictDoNothing();
-  });
-  await load('sdgb_jobs', toSdgbJob, async (c) => {
-    await db.insert(pgSchema.sdgbJobs).values(c).onConflictDoNothing();
-  });
-  await load('prober_export_jobs', toProberExportJob, async (c) => {
-    await db.insert(pgSchema.proberExportJobs).values(c).onConflictDoNothing();
-  });
-  await load('prober_export_states', toProberExportState, async (c) => {
-    await db
-      .insert(pgSchema.proberExportStates)
-      .values(c)
-      .onConflictDoNothing();
-  });
-  await load('auto_update_tasks', toAutoUpdateTask, async (c) => {
-    await db.insert(pgSchema.autoUpdateTasks).values(c).onConflictDoNothing();
-  });
-  await load('auto_update_probe_states', toAutoUpdateProbeState, async (c) => {
-    await db
-      .insert(pgSchema.autoUpdateProbeStates)
-      .values(c)
-      .onConflictDoNothing();
-  });
-  await load('auto_update_runs', toAutoUpdateRun, async (c) => {
-    await db.insert(pgSchema.autoUpdateRuns).values(c).onConflictDoNothing();
-  });
-}
-
-/** O(1)-memory single-pass PostgreSQL digest matching `StreamingUserScoresDigest`. */
-export async function computePgUserScoresDigest(pool: Pool): Promise<string> {
-  const { rows } = await pool.query<{
-    cnt: string;
-    hi: string;
-    lo: string;
-  }>(`
-    SELECT count(*)::text AS cnt,
-           lpad(to_hex(COALESCE(bit_xor(('x' || substr(h, 1, 16))::bit(64)::bigint), 0)), 16, '0') AS hi,
-           lpad(to_hex(COALESCE(bit_xor(('x' || substr(h, 17, 16))::bit(64)::bigint), 0)), 16, '0') AS lo
-      FROM (
-        SELECT md5(
-          friend_code || '|' || music_id || '|' || chart_index::text || '|' ||
-          coalesce(score, '') || '|' || coalesce(dx_score, '') || '|' ||
-          coalesce(fc, '') || '|' || coalesce(fs, '')
-        ) AS h
-        FROM user_scores
-      ) t
-  `);
-  const r = rows[0];
-  return `${r.cnt}:${r.hi}${r.lo}`;
 }
 
 const SOURCE_KEY_OVERRIDES: Record<string, string> = {
@@ -655,18 +352,25 @@ const SOURCE_KEY_OVERRIDES: Record<string, string> = {
 function buildExpectedTableCounts(
   sourceCounts: Record<string, number>,
   skippedOrphans: { auth_sessions: number; passkey_credentials: number },
+  skippedEphemeralQueues: Record<string, number>,
+  rejectedScoreChanges: number,
 ): Record<string, number> {
   const expected: Record<string, number> = {};
   for (const table of PG_TABLES) {
     if (table === 'dxnet_routing_control') {
+      expected[table] = 1;
       continue;
     }
     const srcKey = SOURCE_KEY_OVERRIDES[table] ?? table;
     let exp = sourceCounts[srcKey] ?? 0;
-    if (table === 'auth_sessions') {
+    if (table === 'score_changes') {
+      exp -= rejectedScoreChanges;
+    } else if (table === 'auth_sessions') {
       exp -= skippedOrphans.auth_sessions;
     } else if (table === 'passkey_credentials') {
       exp -= skippedOrphans.passkey_credentials;
+    } else if (skippedEphemeralQueues[table]) {
+      exp -= skippedEphemeralQueues[table];
     }
     expected[table] = exp;
   }
@@ -677,6 +381,8 @@ async function verifyLoadedData(
   pool: Pool,
   sourceCounts: Record<string, number>,
   skippedOrphans: { auth_sessions: number; passkey_credentials: number },
+  skippedEphemeralQueues: Record<string, number>,
+  rejectedScoreChanges: number,
 ): Promise<{
   pgCounts: Record<string, number>;
   pgUserScoresMd5: string;
@@ -692,6 +398,8 @@ async function verifyLoadedData(
   const expectedByTable = buildExpectedTableCounts(
     sourceCounts,
     skippedOrphans,
+    skippedEphemeralQueues,
+    rejectedScoreChanges,
   );
   const mismatches = Object.entries(expectedByTable)
     .filter(([t, exp]) => pgCounts[t] !== exp)
@@ -704,55 +412,199 @@ async function verifyLoadedData(
   return { pgCounts, pgUserScoresMd5 };
 }
 
-export async function runMongoToPgMigration(
+async function runArchiveMigrationMode(
   options: MigrateOptions,
 ): Promise<MigrateReport> {
-  if (options.fromMongoArchive) {
-    const bulk = await runBulkArchiveLoad({
-      archivePath: options.fromMongoArchive,
-      pgUrl: options.pgUrl,
-      scrubPii: options.scrubPii,
-      truncate: options.truncate,
-    });
-    if (!bulk.checksumMatch) {
-      throw new Error(
-        `user_scores checksum mismatch: source=${bulk.sourceUserScoresDigest} pg=${bulk.pgUserScoresDigest}`,
-      );
-    }
-    return {
-      sourceCounts: bulk.loadedRows,
-      pgCounts: bulk.loadedRows,
-      skippedOrphans: bulk.skippedOrphans,
-      duplicateUserScoresDropped: bulk.duplicateUserScoresDropped,
-      scoreChangesPartitions: [],
-      sourceUserScoresMd5: bulk.sourceUserScoresDigest,
-      pgUserScoresMd5: bulk.pgUserScoresDigest,
-      checksumMatch: bulk.checksumMatch,
-      durationMs: bulk.totalMs,
-    };
-  }
+  const bulk = await runBulkArchiveLoad({
+    archivePath: options.fromMongoArchive!,
+    sourceDatabase: options.sourceDatabase,
+    pgUrl: options.pgUrl,
+    confirmDb: options.confirmDb,
+    scrubPii: options.scrubPii,
+    truncate: options.truncate,
+    confirmTruncate: options.confirmTruncate,
+    recordCutover: options.recordCutover,
+    allowEmptyCutover: options.allowEmptyCutover,
+    markDisposableE2eDb: options.markDisposableE2eDb,
+    allowEmptySource: options.allowEmptySource,
+    skipEphemeralQueues: options.skipEphemeralQueues,
+    allowRejectedCharts: options.allowRejectedCharts,
+  });
+  return {
+    sourceCounts: bulk.sourceCounts,
+    pgCounts: bulk.pgCounts,
+    receiptsCount: bulk.receiptsCount,
+    skippedOrphans: bulk.skippedOrphans,
+    skippedEphemeralQueues: bulk.skippedEphemeralQueues,
+    duplicateUserScoresDropped: bulk.duplicateUserScoresDropped,
+    rejectedCharts: bulk.rejectedCharts,
+    rejectedScoreChanges: bulk.rejectedScoreChanges,
+    scoreChangesPartitions: bulk.scoreChangesPartitions,
+    sourceUserScoresMd5: bulk.sourceUserScoresDigest,
+    pgUserScoresMd5: bulk.pgUserScoresDigest,
+    checksumMatch: bulk.checksumMatch,
+    cutoverMarkerWritten: bulk.cutoverMarkerWritten,
+    durationMs: bulk.totalMs,
+  };
+}
 
-  const started = Date.now();
-  const batchSize = options.batchSize ?? 500;
-  if (!options.fromSample && !options.mongoUri) {
+function assertAllowedDisposableTarget(
+  mode: 'archive-copy' | 'sample-jsonl' | 'live-mongo',
+  markDisposableE2eDb: boolean | undefined,
+  dbName: string,
+): void {
+  if (
+    (mode === 'sample-jsonl' || markDisposableE2eDb) &&
+    !isSafeTestDatabaseName(dbName)
+  ) {
+    throw new Error(
+      `Refusing ${mode === 'sample-jsonl' ? 'sample-jsonl import' : '--mark-disposable-e2e'} against non-test database '${dbName}'. Target an allowlisted test/e2e/sample database (e.g. maimai_migration_e2e, maimai_sample, maimai_test).`,
+    );
+  }
+}
+
+export function validateMigrationOptions(
+  options: MigrateOptions,
+): 'archive-copy' | 'sample-jsonl' | 'live-mongo' {
+  validateCompletePgUrl(options.pgUrl, '--pg-url');
+  const sources = [
+    options.fromSample ? '--from-sample' : null,
+    options.fromMongoArchive ? '--from-mongo-archive' : null,
+    options.mongoUri ? '--mongo-uri' : null,
+  ].filter((s): s is string => s !== null);
+  if (sources.length === 0) {
     throw new Error(
       'Specify --from-sample <path>, --from-mongo-archive <path>, or --mongo-uri <uri>',
     );
   }
+  if (sources.length > 1) {
+    throw new Error(
+      `Contradictory source options (${sources.join(', ')}): specify only one migration source`,
+    );
+  }
+  if (
+    options.batchSize !== undefined &&
+    (!Number.isInteger(options.batchSize) ||
+      options.batchSize < 1 ||
+      options.batchSize > MAX_MIGRATE_BATCH_SIZE)
+  ) {
+    throw new Error(
+      `Invalid --batch-size value: ${String(options.batchSize)} (expected integer between 1 and ${MAX_MIGRATE_BATCH_SIZE})`,
+    );
+  }
+  const mode = options.fromMongoArchive
+    ? 'archive-copy'
+    : options.fromSample
+      ? 'sample-jsonl'
+      : 'live-mongo';
+  const urlDb = decodeURIComponent(
+    new URL(options.pgUrl).pathname.replace(/^\/+/, ''),
+  );
+  assertAllowedDisposableTarget(mode, options.markDisposableE2eDb, urlDb);
+  if (options.recordCutover && options.markDisposableE2eDb) {
+    throw new Error(
+      'Refusing to combine --record-cutover with --mark-disposable-e2e',
+    );
+  }
+  if (options.recordCutover && mode === 'sample-jsonl') {
+    throw new Error(
+      'Refusing --record-cutover: sample-jsonl mode is permanently ineligible for production cutover certification',
+    );
+  }
+  if (options.recordCutover && options.scrubPii) {
+    throw new Error(
+      'Refusing --record-cutover: --scrub-pii imports cannot certify production cutover',
+    );
+  }
+  if (options.truncate && !options.confirmTruncate) {
+    throw new Error(
+      'Refusing destructive --truncate without explicit confirmation (--confirm-truncate / confirmTruncate: true)',
+    );
+  }
+  return mode;
+}
 
-  const src = options.fromSample
-    ? openJsonlSource(options.fromSample)
-    : await openMongoSource(options.mongoUri!);
+async function prepareNonArchiveDestination(
+  pool: Pool,
+  lifecycleLock: MigrationLifecycleLock,
+  mode: 'sample-jsonl' | 'live-mongo',
+  options: MigrateOptions,
+): Promise<void> {
+  if (options.truncate) {
+    await beginDestructiveReload(
+      lifecycleLock.client,
+      ALL_APP_PG_TABLES,
+      mode,
+      lifecycleLock.runId,
+    );
+    return;
+  }
+  await assertEmptyDestinationTables(lifecycleLock.client);
+  await markMigrationInProgress(
+    lifecycleLock.client,
+    mode,
+    lifecycleLock.runId,
+  );
+}
+
+function logSanitizationIfAny(): void {
+  const sanitization = getSanitizationStats();
+  if (sanitization.stringsSanitized > 0 || sanitization.keysSanitized > 0) {
+    console.log(
+      `[migrate] sanitized invalid UTF-8/NUL values: ${JSON.stringify(sanitization)}`,
+    );
+  }
+}
+
+async function openValidatedNonArchiveSource(
+  options: MigrateOptions,
+): Promise<DocSource> {
+  if (options.fromSample) {
+    await validateJsonlSource(options.fromSample, {
+      allowEmptySource: options.allowEmptySource,
+    });
+    return openJsonlSource(options.fromSample);
+  }
+  return openMongoSource(options.mongoUri!, {
+    sourceDatabase: options.sourceDatabase,
+    allowMissingCollections:
+      options.allowEmptyCutover || options.allowEmptySource,
+  });
+}
+
+export async function runMongoToPgMigration(
+  options: MigrateOptions,
+): Promise<MigrateReport> {
+  // A-R3-10: Validate ALL option & cutover eligibility rules upfront BEFORE
+  // opening pools, dispatching to archive mode, or truncating anything.
+  const mode = validateMigrationOptions(options);
+  if (mode === 'archive-copy') {
+    return runArchiveMigrationMode(options);
+  }
+
+  const started = Date.now();
+  resetSanitizationStats();
+  const batchSize = options.batchSize ?? 500;
+  const scrubPii = options.scrubPii ?? false;
+  const src = await openValidatedNonArchiveSource(options);
   const pool = new Pool({ connectionString: options.pgUrl, max: 10 });
   const db = drizzle(pool, { schema: pgSchema });
+  let lifecycleLock: MigrationLifecycleLock | null = null;
 
   try {
+    const targetDatabase = await verifyConfirmedDestDatabase(
+      pool,
+      options.pgUrl,
+      options.confirmDb,
+    );
+    assertAllowedDisposableTarget(
+      mode,
+      options.markDisposableE2eDb,
+      targetDatabase,
+    );
     await runPgMigrations(pool);
-    if (options.truncate) {
-      await pool.query(
-        `TRUNCATE TABLE ${PG_TABLES.join(', ')} RESTART IDENTITY CASCADE`,
-      );
-    }
+    lifecycleLock = await acquireMigrationLifecycleLock(pool);
+    await prepareNonArchiveDestination(pool, lifecycleLock, mode, options);
 
     const sourceCounts: Record<string, number> = {};
     const skippedOrphans = await loadUsersAndAuth(
@@ -761,84 +613,171 @@ export async function runMongoToPgMigration(
       src,
       sourceCounts,
       batchSize,
+      scrubPii,
     );
-    await loadCoreAndCatalog(db, src, sourceCounts, batchSize);
+    await loadCoreAndCatalog(db, src, sourceCounts, batchSize, scrubPii);
     const syncRes = await loadSyncAndScoreChanges(
       pool,
       db,
       src,
       sourceCounts,
       batchSize,
+      { allowRejectedCharts: options.allowRejectedCharts ?? false, scrubPii },
     );
-    await loadOpsTables(db, src, sourceCounts, batchSize);
-    const verify = await verifyLoadedData(pool, sourceCounts, skippedOrphans);
+    const skippedEphemeralQueues = await loadOpsTables(
+      db,
+      src,
+      sourceCounts,
+      batchSize,
+      { skipEphemeralQueues: options.skipEphemeralQueues ?? false, scrubPii },
+    );
+    const receiptsCount = await backfillSyncSourceReceipts(pool);
+    const verify = await verifyLoadedData(
+      pool,
+      sourceCounts,
+      skippedOrphans,
+      skippedEphemeralQueues,
+      syncRes.rejectedScoreChanges,
+    );
+    verify.pgCounts.sync_source_receipts = receiptsCount;
+    logSanitizationIfAny();
+    const checksumMatch =
+      syncRes.sourceUserScoresMd5 === verify.pgUserScoresMd5;
+    if (!checksumMatch) {
+      throw new Error(
+        `user_scores checksum mismatch: source=${syncRes.sourceUserScoresMd5} pg=${verify.pgUserScoresMd5}`,
+      );
+    }
 
-    const report: MigrateReport = {
+    const markDisposableE2eDb =
+      options.markDisposableE2eDb ||
+      (mode === 'sample-jsonl' && isSafeTestDatabaseName(targetDatabase));
+    const cutoverMarkerWritten = await finalizeMigrationMarkers(
+      lifecycleLock.client,
+      {
+        runId: lifecycleLock.runId,
+        mode,
+        recordCutover: options.recordCutover ?? false,
+        scrubPii,
+        allowEmptyCutover: options.allowEmptyCutover ?? false,
+        sourceCounts,
+        pgCounts: verify.pgCounts,
+        userScoresDigest: verify.pgUserScoresMd5,
+        receiptsCount,
+        sourceDatabase: src.sourceDatabase,
+        markDisposableE2eDb,
+        targetDatabase,
+      },
+    );
+
+    return {
       sourceCounts,
       pgCounts: verify.pgCounts,
+      receiptsCount,
       skippedOrphans,
+      skippedEphemeralQueues,
       duplicateUserScoresDropped: syncRes.duplicateUserScoresDropped,
+      rejectedCharts: syncRes.rejectedCharts,
+      rejectedScoreChanges: syncRes.rejectedScoreChanges,
       scoreChangesPartitions: syncRes.scoreChangesPartitions,
       sourceUserScoresMd5: syncRes.sourceUserScoresMd5,
       pgUserScoresMd5: verify.pgUserScoresMd5,
-      checksumMatch: syncRes.sourceUserScoresMd5 === verify.pgUserScoresMd5,
+      checksumMatch,
+      cutoverMarkerWritten,
       durationMs: Date.now() - started,
     };
-    if (!report.checksumMatch) {
-      throw new Error(
-        `user_scores checksum mismatch: source=${report.sourceUserScoresMd5} pg=${report.pgUserScoresMd5}`,
-      );
-    }
-    return report;
   } finally {
+    if (lifecycleLock) {
+      await lifecycleLock.release();
+    }
     await src.close();
     await pool.end();
   }
 }
 
-function parseArgs(argv: string[]): MigrateOptions {
-  let fromSample: string | undefined;
-  let fromMongoArchive: string | undefined;
-  let mongoUri: string | undefined;
-  let pgUrl =
-    process.env.DATABASE_URL ??
-    process.env.PG_URL ??
-    `postgres://${process.env.PG_USER ?? 'maimai'}:${encodeURIComponent(process.env.PG_PASSWORD ?? 'maimai-local-dev')}@${process.env.PG_HOST ?? '127.0.0.1'}:${process.env.PG_PORT ?? '55432'}/${process.env.PG_DB ?? 'maimai_web'}`;
-  let truncate = false;
-  let scrubPii = false;
-  let batchSize = 500;
+const MIGRATE_VALUE_FLAGS = new Set([
+  '--from-sample',
+  '--from-mongo-archive',
+  '--mongo-uri',
+  '--mongo-db',
+  '--pg-url',
+  '--confirm-db',
+  '--batch-size',
+]);
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--from-sample' || arg === '--from-sample-dir') {
-      fromSample = argv[++i];
-    } else if (arg === '--from-mongo-archive') {
-      fromMongoArchive = argv[++i];
-    } else if (arg === '--mongo-uri') {
-      mongoUri = argv[++i];
-    } else if (arg === '--pg-url') {
-      pgUrl = argv[++i];
-    } else if (arg === '--truncate') {
-      truncate = true;
-    } else if (arg === '--scrub-pii') {
-      scrubPii = true;
-    } else if (arg === '--batch-size') {
-      batchSize = Number(argv[++i]);
-    }
+const MIGRATE_BOOL_FLAGS = new Set([
+  '--truncate',
+  '--confirm-truncate',
+  '--record-cutover',
+  '--allow-empty-cutover',
+  '--mark-disposable-e2e',
+  '--allow-empty-source',
+  '--scrub-pii',
+  '--skip-ephemeral-queues',
+  '--allow-rejected-charts',
+]);
+
+export function parseMigrateArgs(argv: string[]): MigrateOptions {
+  const parsed = parseStrictCliFlags(
+    argv,
+    MIGRATE_VALUE_FLAGS,
+    MIGRATE_BOOL_FLAGS,
+    { '--from-sample-dir': '--from-sample' },
+  );
+  const pgUrl =
+    parsed.values.get('--pg-url') ??
+    resolvePgConnectionUrl(process.env, {
+      host: '127.0.0.1',
+      port: 55432,
+      database: 'maimai_web',
+      user: 'maimai',
+      password: 'maimai-local-dev',
+    });
+  const rawBatch = parsed.values.get('--batch-size');
+  const batchSize = rawBatch !== undefined ? Number(rawBatch) : 500;
+  if (
+    !Number.isInteger(batchSize) ||
+    batchSize < 1 ||
+    batchSize > MAX_MIGRATE_BATCH_SIZE
+  ) {
+    throw new Error(
+      `Invalid --batch-size value: '${rawBatch}' (expected integer between 1 and ${MAX_MIGRATE_BATCH_SIZE})`,
+    );
   }
-  return {
-    fromSample,
-    fromMongoArchive,
-    mongoUri,
+  const options: MigrateOptions = {
+    fromSample: parsed.values.get('--from-sample'),
+    fromMongoArchive: parsed.values.get('--from-mongo-archive'),
+    mongoUri: parsed.values.get('--mongo-uri'),
+    sourceDatabase: parsed.values.get('--mongo-db'),
     pgUrl,
-    truncate,
-    scrubPii,
+    confirmDb: parsed.values.get('--confirm-db'),
+    truncate: parsed.booleans.has('--truncate'),
+    confirmTruncate: parsed.booleans.has('--confirm-truncate'),
+    recordCutover: parsed.booleans.has('--record-cutover'),
+    allowEmptyCutover: parsed.booleans.has('--allow-empty-cutover'),
+    markDisposableE2eDb: parsed.booleans.has('--mark-disposable-e2e'),
+    allowEmptySource: parsed.booleans.has('--allow-empty-source'),
+    scrubPii: parsed.booleans.has('--scrub-pii'),
+    skipEphemeralQueues: parsed.booleans.has('--skip-ephemeral-queues'),
+    allowRejectedCharts: parsed.booleans.has('--allow-rejected-charts'),
     batchSize,
   };
+  validateCompletePgUrl(options.pgUrl, '--pg-url');
+  const sourceCount = [
+    options.fromSample,
+    options.fromMongoArchive,
+    options.mongoUri,
+  ].filter(Boolean).length;
+  if (sourceCount > 1) {
+    throw new Error(
+      'Contradictory source CLI flags: specify only one of --from-sample, --from-mongo-archive, or --mongo-uri',
+    );
+  }
+  return options;
 }
 
 if (require.main === module) {
-  runMongoToPgMigration(parseArgs(process.argv.slice(2)))
+  runMongoToPgMigration(parseMigrateArgs(process.argv.slice(2)))
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
     })

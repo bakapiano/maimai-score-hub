@@ -28,23 +28,32 @@ export const PG_RETENTION_RULES: readonly PgRetentionRule[] = [
   {
     table: 'sdgb_jobs',
     key: 'id',
-    where: `created_at < now() - interval '1 day'`,
+    where: `created_at < now() - interval '1 day' AND status IN ('completed', 'failed') AND executing = false AND cleanup_status IN ('not_required', 'succeeded')`,
   },
   {
     table: 'auto_update_tasks',
     key: 'id',
-    where: `created_at < now() - interval '3 days'`,
+    where: `created_at < now() - interval '3 days' AND status IN ('completed', 'failed', 'canceled')`,
   },
-  { table: 'jobs', key: 'id', where: `created_at < now() - interval '7 days'` },
+  {
+    table: 'jobs',
+    key: 'id',
+    where: `created_at < now() - interval '7 days' AND status IN ('completed', 'failed', 'canceled') AND completion_pending = false`,
+  },
   {
     table: 'prober_export_jobs',
     key: 'id',
+    where: `created_at < now() - interval '7 days' AND status IN ('completed', 'partial_failed', 'failed', 'skipped')`,
+  },
+  {
+    table: 'auto_update_fcfs_staged',
+    key: 'bucket_key,friend_code',
     where: `created_at < now() - interval '7 days'`,
   },
   {
     table: 'auto_update_runs',
     key: 'bucket_key',
-    where: `triggered_at < now() - interval '30 days'`,
+    where: `triggered_at < now() - interval '30 days' AND status IN ('completed', 'failed')`,
   },
 ];
 

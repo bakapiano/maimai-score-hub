@@ -205,7 +205,13 @@ function copyBackendStaging(stagingDir) {
     }
   };
 
-  for (const top of ["backend", "shared", "package.json", "package-lock.json"]) {
+  for (const top of [
+    "backend",
+    "shared",
+    "deploy/scripts/maimai-pg-backup.sh",
+    "package.json",
+    "package-lock.json",
+  ]) {
     if (fs.existsSync(path.join(REPO_ROOT, top))) {
       copyFiltered(top);
     }

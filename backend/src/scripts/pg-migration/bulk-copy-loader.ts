@@ -7,10 +7,10 @@
  *   2. Local `maimai_bench` staging with `--scrub-pii` so passwords/tokens are
  *      stripped on the fly before any row touches PostgreSQL.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 
@@ -27,160 +27,59 @@ import {
   mapUserLine,
   SMALL_COLLECTION_MAPPERS,
 } from './bulk-copy-mappers';
-import { streamMongoArchive } from './mongo-archive-reader';
 import {
+  assertNoUnappliedOplogMutations,
+  type BulkLoadOptions,
+  parseBulkCliArgs,
+  preflightBulkArchiveLoad,
+  resolveArchiveDatabase,
+} from './bulk-copy-preflight';
+import {
+  collectBulkFootprint,
+  computeBulkPgDigest,
+  verifyBulkPgCounts,
+} from './bulk-copy-verify';
+import {
+  acquireMigrationLifecycleLock,
+  ALL_APP_PG_TABLES,
+  assertEmptyDestinationTables,
+  backfillSyncSourceReceipts,
+  beginDestructiveReload,
+  finalizeMigrationMarkers,
+  markMigrationInProgress,
+  type MigrationLifecycleLock,
+  scrubMongoDoc,
+  validateCompletePgUrl,
+} from './migration-safety';
+import {
+  type ArchiveCompletionSummary,
+  streamMongoArchive,
+} from './mongo-archive-reader';
+import { PsqlCopyPipe } from './psql-copy-pipe';
+import {
+  getSanitizationStats,
   jsonClean,
   type MongoDoc,
+  resetSanitizationStats,
+  shouldDuplicateSyncWin,
   StreamingUserScoresDigest,
+  type SyncWinnerMeta,
 } from './transform';
 
-export interface BulkLoadOptions {
-  archivePath: string;
-  pgUrl: string;
-  psqlBin?: string;
-  scrubPii?: boolean;
-  truncate?: boolean;
-  deferIndexes?: boolean;
-}
+export {
+  type BulkLoadOptions,
+  parseBulkCliArgs,
+  preflightBulkArchiveLoad,
+  PsqlCopyPipe,
+  resolveArchiveDatabase,
+};
 
-export class PsqlCopyPipe {
-  private proc: ChildProcessWithoutNullStreams | null = null;
-  private stderr = '';
-  private exitPromise: Promise<void> | null = null;
-  private exitError: Error | null = null;
-  private exited = false;
-  private buf = '';
-  rows = 0;
-
-  constructor(
-    private readonly psqlBin: string,
-    private readonly pgUrl: string,
-    readonly table: string,
-    private readonly columns: readonly string[],
-  ) {}
-
-  private ensureStarted(): void {
-    if (this.proc) {
-      return;
-    }
-    const cols = this.columns.map((c) => `"${c}"`).join(',');
-    const sql = `COPY "${this.table}" (${cols}) FROM STDIN`;
-    this.proc = spawn(
-      this.psqlBin,
-      [this.pgUrl, '-v', 'ON_ERROR_STOP=1', '-q', '-c', sql],
-      { stdio: ['pipe', 'pipe', 'pipe'] },
-    );
-    this.proc.stdin.on('error', (err: NodeJS.ErrnoException) => {
-      // Ignore EPIPE / destroyed-stream errors caused by early psql exit;
-      // exitPromise surfaces the underlying psql stderr diagnostics.
-      if (err.code !== 'EPIPE' && err.code !== 'ERR_STREAM_DESTROYED') {
-        this.exitError = this.exitError ?? err;
-      }
-    });
-    this.proc.stderr.on('data', (d: Buffer) => {
-      this.stderr += d.toString('utf8');
-    });
-    this.exitPromise = new Promise<void>((resolveExit, rejectExit) => {
-      this.proc!.on('error', (err) => {
-        this.exited = true;
-        this.exitError = err;
-        rejectExit(err);
-      });
-      this.proc!.on('close', (code) => {
-        this.exited = true;
-        if (code === 0) {
-          resolveExit();
-        } else {
-          const err = new Error(
-            `psql COPY ${this.table} failed (exit ${code}): ${this.stderr.trim()}`,
-          );
-          this.exitError = err;
-          rejectExit(err);
-        }
-      });
-    });
-    // Prevent unhandledRejection if psql exits before close() is awaited
-    this.exitPromise.catch(() => undefined);
-  }
-
-  async writeLine(fields: string[]): Promise<void> {
-    if (this.exitError) {
-      throw this.exitError;
-    }
-    this.ensureStarted();
-    this.buf += `${fields.join('\t')}\n`;
-    this.rows += 1;
-    if (this.buf.length >= 262_144) {
-      await this.flush();
-    }
-  }
-
-  async flush(): Promise<void> {
-    if (!this.proc || this.buf.length === 0) {
-      return;
-    }
-    if (this.exited || this.proc.stdin.destroyed) {
-      await this.exitPromise;
-      throw (
-        this.exitError ??
-        new Error(`psql COPY ${this.table} exited unexpectedly during flush`)
-      );
-    }
-    const chunk = this.buf;
-    this.buf = '';
-    if (!this.proc.stdin.write(chunk)) {
-      await Promise.race([
-        new Promise<void>((r) => {
-          const onDone = () => {
-            this.proc?.stdin.off('drain', onDone);
-            this.proc?.stdin.off('close', onDone);
-            r();
-          };
-          this.proc!.stdin.once('drain', onDone);
-          this.proc!.stdin.once('close', onDone);
-        }),
-        this.exitPromise!,
-      ]);
-      if (this.exitError) {
-        throw this.exitError;
-      }
-    }
-  }
-
-  async close(): Promise<void> {
-    if (!this.proc) {
-      return;
-    }
-    try {
-      await this.flush();
-      if (!this.proc.stdin.destroyed) {
-        this.proc.stdin.end();
-      }
-      await this.exitPromise;
-    } finally {
-      this.proc = null;
-    }
-  }
-
-  abort(): void {
-    if (!this.proc) {
-      return;
-    }
-    try {
-      this.proc.stdin.destroy();
-    } catch {
-      // ignore
-    }
-    try {
-      if (!this.exited) {
-        this.proc.kill('SIGTERM');
-      }
-    } catch {
-      // ignore
-    }
-    this.proc = null;
-  }
-}
+const EPHEMERAL_QUEUE_COLLECTIONS = new Set([
+  'jobs',
+  'sdgb_jobs',
+  'prober_export_jobs',
+  'auto_update_tasks',
+]);
 
 type Pipes = Record<BulkTableName, PsqlCopyPipe>;
 
@@ -212,35 +111,75 @@ function makePipes(psqlBin: string, pgUrl: string): Pipes {
   return Object.fromEntries(entries) as Pipes;
 }
 
+async function dropDeferredIndexesAtomically(pool: Pool): Promise<void> {
+  // Drop all deferred indexes inside ONE transaction so a mid-drop error can
+  // never leave a silently missing index outside recovery tracking (A-R2-18).
+  const client = await pool.connect();
+  let destroyClient = false;
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `DROP INDEX IF EXISTS user_scores_chart_achievement_idx`,
+    );
+    await client.query(
+      `DROP INDEX IF EXISTS score_changes_friend_timeline_idx`,
+    );
+    await client.query(
+      `DROP INDEX IF EXISTS score_changes_friend_legacy_timeline_idx`,
+    );
+    await client.query(`DROP INDEX IF EXISTS score_changes_friend_chart_idx`);
+    await client.query(
+      `DROP INDEX IF EXISTS score_changes_daily_changed_users_idx`,
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      destroyClient = true;
+    }
+    throw error;
+  } finally {
+    client.release(destroyClient);
+  }
+}
+
 async function prepareDatabase(
   pool: Pool,
-  truncate: boolean,
-  deferIndexes: boolean,
-): Promise<void> {
+  lifecycleLock: MigrationLifecycleLock,
+  options: { truncate: boolean; deferIndexes: boolean },
+): Promise<{ scoreChangesPartitions: string[]; indexesDropped: boolean }> {
   await runPgMigrations(pool);
-  await ensureScoreChangePartitions(pool, {
+  const partRes = await ensureScoreChangePartitions(pool, {
     from: new Date('2025-11-01T00:00:00Z'),
     to: new Date('2027-06-01T00:00:00Z'),
   });
-  if (truncate) {
-    await pool.query(`
-      TRUNCATE TABLE auth_sessions, passkey_credentials, qr_login_attempts,
-        stats_card_artifacts, stats_card_shares, score_changes, user_scores,
-        sync_states, jobs, sdgb_jobs, prober_export_jobs, prober_export_states,
-        auto_update_tasks, auto_update_probe_states, auto_update_runs,
-        music_aliases, musics, bot_statuses, android_app_releases,
-        android_app_release_policies, daily_product_metrics, users
-      RESTART IDENTITY CASCADE
-    `);
-  }
-  if (deferIndexes) {
-    await pool.query(`DROP INDEX IF EXISTS user_scores_chart_achievement_idx`);
-    await pool.query(`DROP INDEX IF EXISTS score_changes_friend_timeline_idx`);
-    await pool.query(`DROP INDEX IF EXISTS score_changes_friend_chart_idx`);
-    await pool.query(
-      `DROP INDEX IF EXISTS score_changes_daily_changed_users_idx`,
+  if (options.truncate) {
+    // Atomically clear stale cutover/bootstrap markers, set runId-owned in-progress fence, and TRUNCATE.
+    await beginDestructiveReload(
+      lifecycleLock.client,
+      ALL_APP_PG_TABLES,
+      'archive-copy',
+      lifecycleLock.runId,
+    );
+  } else {
+    // A-R3-07 / A-R4-06: Always enforce empty destination under lock before marker or index drops.
+    await assertEmptyDestinationTables(lifecycleLock.client);
+    await markMigrationInProgress(
+      lifecycleLock.client,
+      'archive-copy',
+      lifecycleLock.runId,
     );
   }
+  let indexesDropped = false;
+  if (options.deferIndexes) {
+    await dropDeferredIndexesAtomically(pool);
+    indexesDropped = true;
+  }
+  return {
+    scoreChangesPartitions: [...partRes.existing, ...partRes.created].sort(),
+    indexesDropped,
+  };
 }
 
 async function rebuildDeferredIndexes(pool: Pool): Promise<void> {
@@ -254,6 +193,11 @@ async function rebuildDeferredIndexes(pool: Pool): Promise<void> {
       ON "score_changes" USING btree ("friend_code", "observed_at" DESC NULLS LAST, "id" DESC NULLS LAST)
   `);
   await pool.query(`
+    CREATE INDEX IF NOT EXISTS "score_changes_friend_legacy_timeline_idx"
+      ON "score_changes" USING btree ("friend_code", "observed_at" DESC NULLS LAST, "legacy_object_id" DESC NULLS LAST)
+      WHERE legacy_object_id IS NOT NULL
+  `);
+  await pool.query(`
     CREATE INDEX IF NOT EXISTS "score_changes_friend_chart_idx"
       ON "score_changes" USING btree ("friend_code", "music_id", "chart_index", "observed_at" DESC NULLS LAST)
   `);
@@ -263,60 +207,69 @@ async function rebuildDeferredIndexes(pool: Pool): Promise<void> {
   `);
 }
 
-type SyncMeta = { scoreVersion: number; updatedAtMs: number };
 type MappedSync = ReturnType<typeof mapSyncLines>;
 
 interface SyncDedupState {
-  seenByFc: Map<string, SyncMeta>;
+  seenByFc: Map<string, SyncWinnerMeta>;
   winningOverrides: Map<string, MappedSync>;
   duplicateCharts: number;
   duplicateSyncDocs: number;
+  rejectedCharts: number;
+  rejectedChartSamples: string[];
+  rejectedScoreChanges: number;
+  rejectedScoreChangeSamples: string[];
 }
 
 async function dispatchDoc(
   coll: string,
   doc: MongoDoc,
   pipes: Pipes,
-  scrubPii: boolean,
+  options: { scrubPii: boolean; skipEphemeralQueues: boolean },
   deferredAuth: DeferredAuthItem[],
   routingDocs: MongoDoc[],
   scoreDigest: StreamingUserScoresDigest,
   syncDedup: SyncDedupState,
+  sourceCounts: Record<string, number>,
+  skippedEphemeralQueues: Record<string, number>,
 ): Promise<void> {
+  sourceCounts[coll] = (sourceCounts[coll] ?? 0) + 1;
+  if (options.skipEphemeralQueues && EPHEMERAL_QUEUE_COLLECTIONS.has(coll)) {
+    skippedEphemeralQueues[coll] = (skippedEphemeralQueues[coll] ?? 0) + 1;
+    return;
+  }
+  const safeDoc = scrubMongoDoc(coll, doc, options.scrubPii);
   if (coll === 'userentities') {
-    await pipes.users.writeLine(mapUserLine(doc, scrubPii));
+    await pipes.users.writeLine(mapUserLine(safeDoc, options.scrubPii));
     return;
   }
   if (coll === 'auth_sessions' || coll === 'passkey_credentials') {
-    deferredAuth.push({ coll, doc });
+    deferredAuth.push({ coll, doc: safeDoc });
     return;
   }
   if (coll === 'dxnet_routing_control') {
-    routingDocs.push(doc);
+    routingDocs.push(safeDoc);
     return;
   }
   if (coll === 'syncs') {
-    const mapped = mapSyncLines(doc);
+    const mapped = mapSyncLines(safeDoc);
     syncDedup.duplicateCharts += mapped.duplicateCharts;
+    syncDedup.rejectedCharts += mapped.rejectedCharts;
+    for (const sample of mapped.rejectedChartSamples) {
+      if (syncDedup.rejectedChartSamples.length < 20) {
+        syncDedup.rejectedChartSamples.push(sample);
+      }
+    }
     const fc = mapped.state.friendCode;
-    const meta: SyncMeta = {
-      scoreVersion: mapped.state.scoreVersion ?? 0,
-      updatedAtMs: mapped.state.updatedAt?.getTime() ?? 0,
-    };
     const prev = syncDedup.seenByFc.get(fc);
     if (prev) {
       syncDedup.duplicateSyncDocs += 1;
-      if (
-        meta.updatedAtMs > prev.updatedAtMs ||
-        (meta.updatedAtMs === prev.updatedAtMs &&
-          meta.scoreVersion > prev.scoreVersion)
-      ) {
-        syncDedup.seenByFc.set(fc, meta);
+      if (shouldDuplicateSyncWin(mapped.sourceMeta, prev)) {
+        syncDedup.seenByFc.set(fc, mapped.sourceMeta);
         syncDedup.winningOverrides.set(fc, mapped);
       }
       return;
     }
-    syncDedup.seenByFc.set(fc, meta);
+    syncDedup.seenByFc.set(fc, mapped.sourceMeta);
     await pipes.sync_states.writeLine(mapped.stateLine);
     for (const sc of mapped.scores) {
       scoreDigest.add(sc);
@@ -327,12 +280,20 @@ async function dispatchDoc(
     return;
   }
   if (coll === 'score_changes') {
-    await pipes.score_changes.writeLine(mapScoreChangeLine(doc));
+    const mapped = mapScoreChangeLine(safeDoc);
+    if (!mapped.ok) {
+      syncDedup.rejectedScoreChanges += 1;
+      if (syncDedup.rejectedScoreChangeSamples.length < 20) {
+        syncDedup.rejectedScoreChangeSamples.push(mapped.reason);
+      }
+      return;
+    }
+    await pipes.score_changes.writeLine(mapped.line);
     return;
   }
   const mapper = SMALL_COLLECTION_MAPPERS[coll];
   if (mapper) {
-    const { table, line } = mapper(doc, scrubPii);
+    const { table, line } = mapper(safeDoc, options.scrubPii);
     await pipes[table].writeLine(line);
   }
 }
@@ -351,39 +312,71 @@ export async function applyWinningSyncOverrides(
   if (overrides.size === 0) {
     return;
   }
-  const db = drizzle(pool, { schema: pgSchema });
   for (const [fc, winner] of overrides.entries()) {
-    const { rows: oldScores } = await pool.query<{
-      friend_code: string;
-      music_id: string;
-      chart_index: number;
+    // Wrap per-friendCode replacement in a single ACID transaction on a
+    // dedicated client and mutate `scoreDigest` ONLY after COMMIT (A07).
+    const client = await pool.connect();
+    let destroyClient = false;
+    let oldScores: Array<{
+      friendCode: string;
+      musicId: string;
+      chartIndex: number;
       score: string | null;
-      dx_score: string | null;
+      dxScore: string | null;
       fc: string | null;
       fs: string | null;
-    }>(
-      `SELECT friend_code, music_id, chart_index, score, dx_score, fc, fs
-         FROM user_scores WHERE friend_code = $1`,
-      [fc],
-    );
-    for (const old of oldScores) {
-      scoreDigest.remove({
-        friendCode: old.friend_code,
-        musicId: old.music_id,
-        chartIndex: old.chart_index,
-        score: old.score,
-        dxScore: old.dx_score,
-        fc: old.fc,
-        fs: old.fs,
-      });
+    }> = [];
+    try {
+      await client.query('BEGIN');
+      const tx = drizzle(client, { schema: pgSchema });
+      const { rows } = await client.query<{
+        friend_code: string;
+        music_id: string;
+        chart_index: number;
+        score: string | null;
+        dx_score: string | null;
+        fc: string | null;
+        fs: string | null;
+      }>(
+        `SELECT friend_code, music_id, chart_index, score, dx_score, fc, fs
+           FROM user_scores WHERE friend_code = $1`,
+        [fc],
+      );
+      oldScores = rows.map((r) => ({
+        friendCode: r.friend_code,
+        musicId: r.music_id,
+        chartIndex: r.chart_index,
+        score: r.score,
+        dxScore: r.dx_score,
+        fc: r.fc,
+        fs: r.fs,
+      }));
+      await tx
+        .delete(pgSchema.userScores)
+        .where(eq(pgSchema.userScores.friendCode, fc));
+      await tx
+        .delete(pgSchema.syncStates)
+        .where(eq(pgSchema.syncStates.friendCode, fc));
+      await tx.insert(pgSchema.syncStates).values(winner.state);
+      for (let i = 0; i < winner.scores.length; i += 500) {
+        await tx
+          .insert(pgSchema.userScores)
+          .values(winner.scores.slice(i, i + 500));
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        destroyClient = true;
+      }
+      throw error;
+    } finally {
+      client.release(destroyClient);
     }
-    await pool.query(`DELETE FROM user_scores WHERE friend_code = $1`, [fc]);
-    await pool.query(`DELETE FROM sync_states WHERE friend_code = $1`, [fc]);
-    await db.insert(pgSchema.syncStates).values(winner.state);
-    for (let i = 0; i < winner.scores.length; i += 500) {
-      await db
-        .insert(pgSchema.userScores)
-        .values(winner.scores.slice(i, i + 500));
+
+    for (const old of oldScores) {
+      scoreDigest.remove(old);
     }
     for (const sc of winner.scores) {
       scoreDigest.add(sc);
@@ -440,7 +433,7 @@ async function flushDeferredAuthAndRouting(
           : null,
         Array.isArray(r.enabledClaimFlows)
           ? (r.enabledClaimFlows as unknown[]).map(String)
-          : [],
+          : ['manual_update', 'qr_identity'],
         JSON.stringify(jsonClean(r.claimCanaryByFlow ?? {})),
       ],
     );
@@ -448,103 +441,268 @@ async function flushDeferredAuthAndRouting(
   return skippedOrphans;
 }
 
-async function computePgDigest(pool: Pool): Promise<string> {
-  const { rows } = await pool.query<{ cnt: string; hi: string; lo: string }>(`
-    SELECT count(*)::text AS cnt,
-           lpad(to_hex(COALESCE(bit_xor(('x' || substr(h, 1, 16))::bit(64)::bigint), 0)), 16, '0') AS hi,
-           lpad(to_hex(COALESCE(bit_xor(('x' || substr(h, 17, 16))::bit(64)::bigint), 0)), 16, '0') AS lo
-      FROM (
-        SELECT md5(
-          friend_code || '|' || music_id || '|' || chart_index::text || '|' ||
-          coalesce(score, '') || '|' || coalesce(dx_score, '') || '|' ||
-          coalesce(fc, '') || '|' || coalesce(fs, '')
-        ) AS h
-        FROM user_scores
-      ) t
-  `);
-  return `${rows[0].cnt}:${rows[0].hi}${rows[0].lo}`;
+function assertNoUnexpectedRejections(
+  syncDedup: SyncDedupState,
+  allowRejectedCharts: boolean,
+): void {
+  const totalRejected =
+    syncDedup.rejectedCharts + syncDedup.rejectedScoreChanges;
+  if (totalRejected > 0 && !allowRejectedCharts) {
+    const samples = [
+      ...syncDedup.rejectedChartSamples,
+      ...syncDedup.rejectedScoreChangeSamples,
+    ].slice(0, 20);
+    throw new Error(
+      `Archive migration rejected ${totalRejected} malformed chart/history entry(ies): ${samples.join('; ')}`,
+    );
+  }
 }
 
-async function collectFootprint(pool: Pool) {
-  const { rows: dbSizeRows } = await pool.query<{
-    size_pretty: string;
-    size_mb: string;
-  }>(`
-    SELECT pg_size_pretty(pg_database_size(current_database())) AS size_pretty,
-           round(pg_database_size(current_database()) / 1048576.0, 1)::text AS size_mb
-  `);
-  const { rows: topTables } = await pool.query<{
-    table_name: string;
-    total_mb: string;
-    table_mb: string;
-    index_mb: string;
-    est_rows: string;
-  }>(`
-    SELECT c.relname AS table_name,
-           round(pg_total_relation_size(c.oid) / 1048576.0, 1)::text AS total_mb,
-           round(pg_relation_size(c.oid) / 1048576.0, 1)::text AS table_mb,
-           round(pg_indexes_size(c.oid) / 1048576.0, 1)::text AS index_mb,
-           c.reltuples::bigint::text AS est_rows
-      FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relkind = 'r'
-     ORDER BY pg_total_relation_size(c.oid) DESC
-     LIMIT 15
-  `);
+function summarizePipeRows(pipes: Pipes): {
+  loadedRows: Record<string, number>;
+  totalRows: number;
+} {
+  const loadedRows: Record<string, number> = {};
+  let totalRows = 0;
+  for (const [k, pipe] of Object.entries(pipes)) {
+    loadedRows[k] = pipe.rows;
+    totalRows += pipe.rows;
+  }
+  return { loadedRows, totalRows };
+}
+
+async function finalizeBulkArchiveLoad(params: {
+  pool: Pool;
+  lifecycleLock: MigrationLifecycleLock;
+  pipes: Pipes;
+  options: BulkLoadOptions;
+  targetDatabase: string;
+  sourceDatabase: string;
+  started: number;
+  copyMs: number;
+  indexBuildMs: number;
+  scoreChangesPartitions: string[];
+  sourceCounts: Record<string, number>;
+  skippedOrphans: { auth_sessions: number; passkey_credentials: number };
+  skippedEphemeralQueues: Record<string, number>;
+  syncDedup: SyncDedupState;
+  scoreDigest: StreamingUserScoresDigest;
+}) {
+  const {
+    pool,
+    lifecycleLock,
+    pipes,
+    options,
+    targetDatabase,
+    sourceDatabase,
+    started,
+    copyMs,
+    indexBuildMs,
+    scoreChangesPartitions,
+    sourceCounts,
+    skippedOrphans,
+    skippedEphemeralQueues,
+    syncDedup,
+    scoreDigest,
+  } = params;
+
+  assertNoUnexpectedRejections(syncDedup, options.allowRejectedCharts ?? false);
+  if (Object.keys(skippedEphemeralQueues).length > 0) {
+    console.log(
+      `[bulk-load] skipped ephemeral queues (--skip-ephemeral-queues): ${JSON.stringify(skippedEphemeralQueues)}`,
+    );
+  }
+  const sanitization = getSanitizationStats();
+  if (sanitization.stringsSanitized > 0 || sanitization.keysSanitized > 0) {
+    console.log(
+      `[bulk-load] sanitized invalid UTF-8/NUL values: ${JSON.stringify(sanitization)}`,
+    );
+  }
+
+  console.log(
+    '[bulk-load] backfilling sync_source_receipts, running ANALYZE, PG COUNT(*), and bit_xor digest...',
+  );
+  const receiptsCount = await backfillSyncSourceReceipts(pool);
+  await pool.query('ANALYZE');
+  const pgCounts = await verifyBulkPgCounts(
+    pool,
+    sourceCounts,
+    skippedOrphans,
+    skippedEphemeralQueues,
+    syncDedup.duplicateSyncDocs,
+    syncDedup.rejectedScoreChanges,
+    scoreDigest.count,
+  );
+  pgCounts.sync_source_receipts = receiptsCount;
+  const sourceUserScoresDigest = scoreDigest.digest();
+  const pgUserScoresDigest = await computeBulkPgDigest(pool);
+  const checksumMatch = sourceUserScoresDigest === pgUserScoresDigest;
+  if (!checksumMatch) {
+    throw new Error(
+      `user_scores checksum mismatch: source=${sourceUserScoresDigest} pg=${pgUserScoresDigest}`,
+    );
+  }
+  const cutoverMarkerWritten = await finalizeMigrationMarkers(
+    lifecycleLock.client,
+    {
+      runId: lifecycleLock.runId,
+      mode: 'archive-copy',
+      recordCutover: options.recordCutover ?? false,
+      scrubPii: options.scrubPii ?? false,
+      allowEmptyCutover: options.allowEmptyCutover ?? false,
+      sourceCounts,
+      pgCounts,
+      userScoresDigest: pgUserScoresDigest,
+      receiptsCount,
+      sourceDatabase,
+      markDisposableE2eDb: options.markDisposableE2eDb ?? false,
+      targetDatabase,
+    },
+  );
+  const footprint = await collectBulkFootprint(pool);
+  const { loadedRows, totalRows } = summarizePipeRows(pipes);
+  sourceCounts.user_scores = scoreDigest.count;
+  const totalMs = Date.now() - started;
   return {
-    dbSizePretty: dbSizeRows[0]?.size_pretty,
-    dbSizeMB: Number(dbSizeRows[0]?.size_mb ?? 0),
-    topTables,
+    totalMs,
+    copyMs,
+    indexBuildMs,
+    totalRows,
+    sourceDatabase,
+    receiptsCount,
+    sourceCounts,
+    pgCounts,
+    scoreChangesPartitions,
+    skippedOrphans,
+    skippedEphemeralQueues,
+    sanitization,
+    duplicateSyncDocsDropped: syncDedup.duplicateSyncDocs,
+    duplicateUserScoresDropped: syncDedup.duplicateCharts,
+    rejectedCharts: syncDedup.rejectedCharts,
+    rejectedScoreChanges: syncDedup.rejectedScoreChanges,
+    sourceUserScoresDigest,
+    pgUserScoresDigest,
+    checksumMatch,
+    cutoverMarkerWritten,
+    copyRowsPerSec: Math.round(totalRows / Math.max(copyMs / 1000, 0.1)),
+    endToEndRowsPerSec: Math.round(totalRows / Math.max(totalMs / 1000, 0.1)),
+    loadedRows,
+    ...footprint,
   };
+}
+
+async function streamArchiveIntoPipes(params: {
+  options: BulkLoadOptions;
+  sourceDatabase: string;
+  pipes: Pipes;
+  scrubPii: boolean;
+  skipEphemeralQueues: boolean;
+  deferredAuth: DeferredAuthItem[];
+  routingDocs: MongoDoc[];
+  scoreDigest: StreamingUserScoresDigest;
+  syncDedup: SyncDedupState;
+  sourceCounts: Record<string, number>;
+  skippedEphemeralQueues: Record<string, number>;
+}): Promise<number> {
+  const copyStart = Date.now();
+  let seenDocs = 0;
+  let completionSummary: ArchiveCompletionSummary | null = null;
+  for await (const { db, collection, doc } of streamMongoArchive(
+    params.options.archivePath,
+    {
+      gzip: params.options.gzip,
+      onComplete: (summary) => {
+        completionSummary = summary;
+      },
+    },
+  )) {
+    if (db !== params.sourceDatabase) {
+      continue;
+    }
+    await dispatchDoc(
+      collection,
+      doc,
+      params.pipes,
+      {
+        scrubPii: params.scrubPii,
+        skipEphemeralQueues: params.skipEphemeralQueues,
+      },
+      params.deferredAuth,
+      params.routingDocs,
+      params.scoreDigest,
+      params.syncDedup,
+      params.sourceCounts,
+      params.skippedEphemeralQueues,
+    );
+    seenDocs += 1;
+    if (seenDocs % 500_000 === 0) {
+      const sec = ((Date.now() - copyStart) / 1000).toFixed(1);
+      console.log(
+        `[bulk-load] ${seenDocs} mongo docs (${sec}s) | user_scores=${params.pipes.user_scores.rows} score_changes=${params.pipes.score_changes.rows}`,
+      );
+    }
+  }
+  if (completionSummary) {
+    assertNoUnappliedOplogMutations(completionSummary, params.sourceDatabase);
+  }
+  return Date.now() - copyStart;
 }
 
 export async function runBulkArchiveLoad(options: BulkLoadOptions) {
   const started = Date.now();
+  resetSanitizationStats();
+  validateCompletePgUrl(options.pgUrl, '--pg-url');
   const psqlBin = resolvePsqlBin(options.psqlBin);
   const scrubPii = options.scrubPii ?? false;
   const deferIndexes = options.deferIndexes ?? true;
+  const skipEphemeralQueues = options.skipEphemeralQueues ?? false;
   const pool = new Pool({ connectionString: options.pgUrl, max: 6 });
   const pipes = makePipes(psqlBin, options.pgUrl);
+  let lifecycleLock: MigrationLifecycleLock | null = null;
   let indexesDropped = false;
   let indexesRebuilt = false;
+  let primaryError: Error | null = null;
+  let restoreError: Error | null = null;
+  let result: Awaited<ReturnType<typeof finalizeBulkArchiveLoad>> | undefined;
 
   try {
-    await prepareDatabase(pool, options.truncate ?? false, deferIndexes);
-    indexesDropped = deferIndexes;
+    const preflight = await preflightBulkArchiveLoad(options, psqlBin, pool);
+    lifecycleLock = await acquireMigrationLifecycleLock(pool);
+    const prep = await prepareDatabase(pool, lifecycleLock, {
+      truncate: options.truncate ?? false,
+      deferIndexes,
+    });
+    indexesDropped = prep.indexesDropped;
+
     const deferredAuth: DeferredAuthItem[] = [];
     const routingDocs: MongoDoc[] = [];
     const scoreDigest = new StreamingUserScoresDigest();
+    const sourceCounts: Record<string, number> = {};
+    const skippedEphemeralQueues: Record<string, number> = {};
     const syncDedup: SyncDedupState = {
       seenByFc: new Map(),
       winningOverrides: new Map(),
       duplicateCharts: 0,
       duplicateSyncDocs: 0,
+      rejectedCharts: 0,
+      rejectedChartSamples: [],
+      rejectedScoreChanges: 0,
+      rejectedScoreChangeSamples: [],
     };
 
-    const copyStart = Date.now();
-    let seenDocs = 0;
-    for await (const { collection, doc } of streamMongoArchive(
-      options.archivePath,
-    )) {
-      await dispatchDoc(
-        collection,
-        doc,
-        pipes,
-        scrubPii,
-        deferredAuth,
-        routingDocs,
-        scoreDigest,
-        syncDedup,
-      );
-      seenDocs += 1;
-      if (seenDocs % 500_000 === 0) {
-        const sec = ((Date.now() - copyStart) / 1000).toFixed(1);
-        console.log(
-          `[bulk-load] ${seenDocs} mongo docs (${sec}s) | user_scores=${pipes.user_scores.rows} score_changes=${pipes.score_changes.rows}`,
-        );
-      }
-    }
-
+    const copyMs = await streamArchiveIntoPipes({
+      options,
+      sourceDatabase: preflight.sourceDatabase,
+      pipes,
+      scrubPii,
+      skipEphemeralQueues,
+      deferredAuth,
+      routingDocs,
+      scoreDigest,
+      syncDedup,
+      sourceCounts,
+      skippedEphemeralQueues,
+    });
     const skippedOrphans = await flushDeferredAuthAndRouting(
       pool,
       pipes,
@@ -558,7 +716,6 @@ export async function runBulkArchiveLoad(options: BulkLoadOptions) {
       scoreDigest,
     );
 
-    const copyMs = Date.now() - copyStart;
     const idxStart = Date.now();
     if (deferIndexes) {
       await rebuildDeferredIndexes(pool);
@@ -566,37 +723,25 @@ export async function runBulkArchiveLoad(options: BulkLoadOptions) {
     }
     const indexBuildMs = Date.now() - idxStart;
 
-    console.log('[bulk-load] running ANALYZE & computing PG bit_xor digest...');
-    await pool.query('ANALYZE');
-    const sourceUserScoresDigest = scoreDigest.digest();
-    const pgUserScoresDigest = await computePgDigest(pool);
-    const checksumMatch = sourceUserScoresDigest === pgUserScoresDigest;
-    const footprint = await collectFootprint(pool);
-
-    const loadedRows: Record<string, number> = {};
-    let totalRows = 0;
-    for (const [k, pipe] of Object.entries(pipes)) {
-      loadedRows[k] = pipe.rows;
-      totalRows += pipe.rows;
-    }
-
-    const totalMs = Date.now() - started;
-    return {
-      totalMs,
+    result = await finalizeBulkArchiveLoad({
+      pool,
+      lifecycleLock,
+      pipes,
+      options,
+      targetDatabase: preflight.database,
+      sourceDatabase: preflight.sourceDatabase,
+      started,
       copyMs,
       indexBuildMs,
-      totalRows,
+      scoreChangesPartitions: prep.scoreChangesPartitions,
+      sourceCounts,
       skippedOrphans,
-      duplicateSyncDocsDropped: syncDedup.duplicateSyncDocs,
-      duplicateUserScoresDropped: syncDedup.duplicateCharts,
-      sourceUserScoresDigest,
-      pgUserScoresDigest,
-      checksumMatch,
-      copyRowsPerSec: Math.round(totalRows / Math.max(copyMs / 1000, 0.1)),
-      endToEndRowsPerSec: Math.round(totalRows / Math.max(totalMs / 1000, 0.1)),
-      loadedRows,
-      ...footprint,
-    };
+      skippedEphemeralQueues,
+      syncDedup,
+      scoreDigest,
+    });
+  } catch (err) {
+    primaryError = err instanceof Error ? err : new Error(String(err));
   } finally {
     for (const pipe of Object.values(pipes)) {
       pipe.abort();
@@ -605,46 +750,32 @@ export async function runBulkArchiveLoad(options: BulkLoadOptions) {
       try {
         await rebuildDeferredIndexes(pool);
       } catch (err) {
+        restoreError = err instanceof Error ? err : new Error(String(err));
         console.error('[bulk-load] failed to restore deferred indexes:', err);
       }
     }
+    if (lifecycleLock) {
+      await lifecycleLock.release();
+    }
     await pool.end();
   }
-}
 
-function parseCliArgs(argv: string[]): BulkLoadOptions {
-  let archivePath = '';
-  let pgUrl =
-    process.env.DATABASE_URL ??
-    'postgres://maimai:maimai-local-dev@127.0.0.1:55432/maimai_bench';
-  let scrubPii = false;
-  let truncate = false;
-  let deferIndexes = true;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--archive') {
-      archivePath = argv[++i];
-    } else if (argv[i] === '--pg-url') {
-      pgUrl = argv[++i];
-    } else if (argv[i] === '--scrub-pii') {
-      scrubPii = true;
-    } else if (argv[i] === '--truncate') {
-      truncate = true;
-    } else if (argv[i] === '--no-defer-indexes') {
-      deferIndexes = false;
-    }
+  if (restoreError) {
+    throw primaryError
+      ? new AggregateError(
+          [primaryError, restoreError],
+          'Bulk load failed and deferred index restoration also failed',
+        )
+      : restoreError;
   }
-  if (!archivePath) {
-    console.error(
-      'Usage: --archive <path.archive.gz> [--pg-url ...] [--scrub-pii] [--truncate]',
-    );
-    process.exit(1);
+  if (primaryError) {
+    throw primaryError;
   }
-  return { archivePath, pgUrl, scrubPii, truncate, deferIndexes };
+  return result!;
 }
 
 if (require.main === module) {
-  runBulkArchiveLoad(parseCliArgs(process.argv.slice(2)))
+  runBulkArchiveLoad(parseBulkCliArgs(process.argv.slice(2)))
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
       if (!report.checksumMatch) {

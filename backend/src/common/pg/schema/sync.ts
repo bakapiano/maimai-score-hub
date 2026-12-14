@@ -179,6 +179,8 @@ export const scoreChanges = pgTable(
     ratingDelta: doublePrecision('rating_delta'),
     fcRankDelta: integer('fc_rank_delta'),
     fsRankDelta: integer('fs_rank_delta'),
+    /** Preserves pre-cutover Mongo ObjectId for legacy cursor pagination (B6). */
+    legacyObjectId: text('legacy_object_id'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -188,6 +190,9 @@ export const scoreChanges = pgTable(
       t.observedAt.desc(),
       t.id.desc(),
     ),
+    index('score_changes_friend_legacy_timeline_idx')
+      .on(t.friendCode, t.observedAt.desc(), t.legacyObjectId.desc())
+      .where(sql`legacy_object_id IS NOT NULL`),
     index('score_changes_friend_chart_idx').on(
       t.friendCode,
       t.musicId,
@@ -198,5 +203,28 @@ export const scoreChanges = pgTable(
       t.observedAt,
       t.friendCode,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// sync_source_receipts  (global source idempotency ledger)
+// ---------------------------------------------------------------------------
+
+export const syncSourceReceipts = pgTable(
+  'sync_source_receipts',
+  {
+    sourceType: text('source_type').notNull(),
+    sourceId: text('source_id').notNull(),
+    friendCode: text('friend_code').notNull(),
+    committedAt: tsz('committed_at').notNull().defaultNow(),
+    hasUnresolvedCharts: boolean('has_unresolved_charts'),
+    changedChartCount: integer('changed_chart_count'),
+  },
+  (t) => [
+    primaryKey({
+      name: 'sync_source_receipts_pkey',
+      columns: [t.sourceType, t.sourceId],
+    }),
+    index('sync_source_receipts_friend_code_idx').on(t.friendCode),
   ],
 );

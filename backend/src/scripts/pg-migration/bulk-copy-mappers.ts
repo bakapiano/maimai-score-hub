@@ -3,71 +3,33 @@
  * mappers for `bulk-copy-loader.ts`.
  */
 import {
+  copyEsc,
+  copyIntArray,
+  copyJson,
+  copyTextArray,
+  copyVal,
+  QUEUE_COLLECTION_MAPPERS,
+  QUEUE_COPY_TABLES,
+} from './bulk-copy-ops-mappers';
+import {
   type MongoDoc,
+  parseScoreChange,
   splitSync,
   toAndroidAppRelease,
   toAndroidAppReleasePolicy,
   toAuthSession,
-  toAutoUpdateProbeState,
-  toAutoUpdateRun,
   toBotStatus,
   toDailyProductMetrics,
   toMusic,
   toMusicAlias,
   toPasskey,
-  toProberExportState,
   toQrLoginAttempt,
-  toScoreChange,
   toStatsCardArtifact,
   toStatsCardShare,
   toUser,
 } from './transform';
 
-/** Escapes a string value for PostgreSQL `COPY ... FROM STDIN` text format. */
-export function copyEsc(s: string): string {
-  return s
-    .replace(/\\/g, '\\\\')
-    .replace(/\t/g, '\\t')
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\0/g, '');
-}
-
-export function copyVal(v: unknown): string {
-  if (v === null || v === undefined) {
-    return '\\N';
-  }
-  if (v instanceof Date) {
-    return Number.isNaN(v.getTime()) ? '\\N' : v.toISOString();
-  }
-  if (typeof v === 'boolean') {
-    return v ? 't' : 'f';
-  }
-  if (typeof v === 'number') {
-    return Number.isFinite(v) ? String(v) : '\\N';
-  }
-  if (Buffer.isBuffer(v)) {
-    return `\\\\x${v.toString('hex')}`;
-  }
-  return copyEsc(String(v as string));
-}
-
-export function copyJson(v: unknown): string {
-  if (v === null || v === undefined) {
-    return '\\N';
-  }
-  return copyEsc(JSON.stringify(v));
-}
-
-export function copyTextArray(arr: string[] | null | undefined): string {
-  if (arr === null || arr === undefined) {
-    return '\\N';
-  }
-  const inner = arr
-    .map((el) => `"${String(el).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
-    .join(',');
-  return copyEsc(`{${inner}}`);
-}
+export { copyEsc, copyIntArray, copyJson, copyTextArray, copyVal };
 
 export const BULK_COPY_TABLES = {
   users: [
@@ -80,6 +42,7 @@ export const BULK_COPY_TABLES = {
     'lxns_import_token',
     'profile',
     'profile_rating_score_version',
+    'friend_profile_updated_at',
     'last_active_at',
     'cabinet_user_id',
     'auto_update',
@@ -163,6 +126,7 @@ export const BULK_COPY_TABLES = {
     'last_reported_at',
     'friend_count',
     'friends_updated_at',
+    'friends_snapshot_updated_at',
     'friends',
     'remark',
     'cabinet_user_id',
@@ -208,14 +172,17 @@ export const BULK_COPY_TABLES = {
   daily_product_metrics: [
     'date',
     'dau_site',
+    'dau_score',
     'dau_sync',
     'dau_login',
     'dau_auto_update',
     'wau_site',
+    'wau_score',
     'wau_sync',
     'wau_login',
     'wau_auto_update',
     'mau_site',
+    'mau_score',
     'mau_sync',
     'mau_login',
     'mau_auto_update',
@@ -310,65 +277,10 @@ export const BULK_COPY_TABLES = {
     'rating_delta',
     'fc_rank_delta',
     'fs_rank_delta',
+    'legacy_object_id',
     'created_at',
   ],
-  prober_export_states: [
-    'friend_code',
-    'owner_user_id',
-    'providers',
-    'claim_token',
-    'claim_until',
-    'claimed_by',
-    'heartbeat_at',
-    'next_reconcile_at',
-    'created_at',
-    'updated_at',
-  ],
-  auto_update_probe_states: [
-    'friend_code',
-    'cabinet_user_id',
-    'enabled',
-    'tier',
-    'last_rival_hash',
-    'last_rival_probe_at',
-    'next_rival_probe_at',
-    'last_score_changed_at',
-    'map_fingerprint',
-    'map_distance_sum',
-    'last_map_probe_at',
-    'last_map_delta_at',
-    'next_map_probe_at',
-    'last_auto_update_activity_at',
-    'pending_full_update_at',
-    'rival_error_count',
-    'map_error_count',
-    'last_fcfs_update_at',
-    'next_fcfs_update_at',
-    'pending_fcfs_music_ids',
-    'pending_fcfs_window_start',
-    'pending_fcfs_window_end',
-    'pending_fcfs_requested_at',
-    'pending_fcfs_count',
-    'fcfs_error_count',
-    'backoff_until',
-    'habit_multiplier',
-    'load_multiplier',
-    'scheduler_version',
-    'created_at',
-    'updated_at',
-  ],
-  auto_update_runs: [
-    'bucket_key',
-    'triggered_at',
-    'ran_on',
-    'status',
-    'finished_at',
-    'last_error',
-    'total_users',
-    'triggered',
-    'skipped_no_change',
-    'failed',
-  ],
+  ...QUEUE_COPY_TABLES,
 } as const;
 
 export type BulkTableName = keyof typeof BULK_COPY_TABLES;
@@ -392,6 +304,7 @@ export function mapUserLine(doc: MongoDoc, scrubPii: boolean): string[] {
     copyVal(r.lxnsImportToken),
     copyJson(r.profile),
     copyVal(r.profileRatingScoreVersion),
+    copyVal(r.friendProfileUpdatedAt),
     copyVal(r.lastActiveAt),
     copyVal(r.cabinetUserId),
     copyVal(r.autoUpdate),
@@ -460,9 +373,21 @@ export function mapSyncLines(doc: MongoDoc): {
   stateLine: string[];
   scoreLines: string[][];
   scores: ReturnType<typeof splitSync>['scores'];
+  rawScoreCount: number;
   duplicateCharts: number;
+  rejectedCharts: number;
+  rejectedChartSamples: string[];
+  sourceMeta: ReturnType<typeof splitSync>['sourceMeta'];
 } {
-  const { state: s, scores, duplicateCharts } = splitSync(doc);
+  const {
+    state: s,
+    scores,
+    rawScoreCount,
+    duplicateCharts,
+    rejectedCharts,
+    rejectedChartSamples,
+    sourceMeta,
+  } = splitSync(doc);
   const stateLine = [
     copyVal(s.friendCode),
     copyVal(s.id),
@@ -494,35 +419,57 @@ export function mapSyncLines(doc: MongoDoc): {
     copyVal(sc.observedAt),
     copyVal(sc.updatedAt),
   ]);
-  return { state: s, stateLine, scoreLines, scores, duplicateCharts };
+  return {
+    state: s,
+    stateLine,
+    scoreLines,
+    scores,
+    rawScoreCount,
+    duplicateCharts,
+    rejectedCharts,
+    rejectedChartSamples,
+    sourceMeta,
+  };
 }
 
-export function mapScoreChangeLine(doc: MongoDoc): string[] {
-  const c = toScoreChange(doc);
-  return [
-    copyVal(c.id),
-    copyVal(c.changeSetId),
-    copyVal(c.friendCode),
-    copyVal(c.ownerUserId),
-    copyVal(c.observedAt),
-    copyVal(c.sourceType),
-    copyVal(c.sourceId),
-    copyVal(c.syncId),
-    copyVal(c.beforeScoreVersion),
-    copyVal(c.afterScoreVersion),
-    copyVal(c.musicId),
-    copyVal(c.chartIndex),
-    copyVal(c.type),
-    copyJson(c.before),
-    copyJson(c.after),
-    copyTextArray(c.changedFields),
-    copyVal(c.achievementDelta),
-    copyVal(c.dxScoreDelta),
-    copyVal(c.ratingDelta),
-    copyVal(c.fcRankDelta),
-    copyVal(c.fsRankDelta),
-    copyVal(c.createdAt),
-  ];
+export type MappedScoreChangeLineResult =
+  | { ok: true; line: string[] }
+  | { ok: false; reason: string };
+
+export function mapScoreChangeLine(doc: MongoDoc): MappedScoreChangeLineResult {
+  const parsed = parseScoreChange(doc);
+  if (!parsed.ok) {
+    return parsed;
+  }
+  const c = parsed.row;
+  return {
+    ok: true,
+    line: [
+      copyVal(c.id),
+      copyVal(c.changeSetId),
+      copyVal(c.friendCode),
+      copyVal(c.ownerUserId),
+      copyVal(c.observedAt),
+      copyVal(c.sourceType),
+      copyVal(c.sourceId),
+      copyVal(c.syncId),
+      copyVal(c.beforeScoreVersion),
+      copyVal(c.afterScoreVersion),
+      copyVal(c.musicId),
+      copyVal(c.chartIndex),
+      copyVal(c.type),
+      copyJson(c.before),
+      copyJson(c.after),
+      copyTextArray(c.changedFields),
+      copyVal(c.achievementDelta),
+      copyVal(c.dxScoreDelta),
+      copyVal(c.ratingDelta),
+      copyVal(c.fcRankDelta),
+      copyVal(c.fsRankDelta),
+      copyVal(c.legacyObjectId),
+      copyVal(c.createdAt),
+    ],
+  };
 }
 
 type SmallRowMapper = (
@@ -578,6 +525,7 @@ export const SMALL_COLLECTION_MAPPERS: Record<string, SmallRowMapper> = {
         copyVal(r.lastReportedAt),
         copyVal(r.friendCount),
         copyVal(r.friendsUpdatedAt),
+        copyVal(r.friendsSnapshotUpdatedAt),
         copyJson(r.friends),
         copyVal(r.remark),
         copyVal(r.cabinetUserId),
@@ -641,14 +589,17 @@ export const SMALL_COLLECTION_MAPPERS: Record<string, SmallRowMapper> = {
       line: [
         copyVal(r.date),
         copyVal(r.dauSite),
+        copyVal(r.dauScore),
         copyVal(r.dauSync),
         copyVal(r.dauLogin),
         copyVal(r.dauAutoUpdate),
         copyVal(r.wauSite),
+        copyVal(r.wauScore),
         copyVal(r.wauSync),
         copyVal(r.wauLogin),
         copyVal(r.wauAutoUpdate),
         copyVal(r.mauSite),
+        copyVal(r.mauScore),
         copyVal(r.mauSync),
         copyVal(r.mauLogin),
         copyVal(r.mauAutoUpdate),
@@ -732,79 +683,5 @@ export const SMALL_COLLECTION_MAPPERS: Record<string, SmallRowMapper> = {
       ],
     };
   },
-  prober_export_states: (doc) => {
-    const r = toProberExportState(doc);
-    return {
-      table: 'prober_export_states',
-      line: [
-        copyVal(r.friendCode),
-        copyVal(r.ownerUserId),
-        copyJson(r.providers),
-        copyVal(r.claimToken),
-        copyVal(r.claimUntil),
-        copyVal(r.claimedBy),
-        copyVal(r.heartbeatAt),
-        copyVal(r.nextReconcileAt),
-        copyVal(r.createdAt),
-        copyVal(r.updatedAt),
-      ],
-    };
-  },
-  auto_update_probe_states: (doc) => {
-    const r = toAutoUpdateProbeState(doc);
-    return {
-      table: 'auto_update_probe_states',
-      line: [
-        copyVal(r.friendCode),
-        copyVal(r.cabinetUserId),
-        copyVal(r.enabled),
-        copyVal(r.tier),
-        copyVal(r.lastRivalHash),
-        copyVal(r.lastRivalProbeAt),
-        copyVal(r.nextRivalProbeAt),
-        copyVal(r.lastScoreChangedAt),
-        copyVal(r.mapFingerprint),
-        copyVal(r.mapDistanceSum),
-        copyVal(r.lastMapProbeAt),
-        copyVal(r.lastMapDeltaAt),
-        copyVal(r.nextMapProbeAt),
-        copyVal(r.lastAutoUpdateActivityAt),
-        copyVal(r.pendingFullUpdateAt),
-        copyVal(r.rivalErrorCount),
-        copyVal(r.mapErrorCount),
-        copyVal(r.lastFcfsUpdateAt),
-        copyVal(r.nextFcfsUpdateAt),
-        copyTextArray(r.pendingFcfsMusicIds),
-        copyVal(r.pendingFcfsWindowStart),
-        copyVal(r.pendingFcfsWindowEnd),
-        copyVal(r.pendingFcfsRequestedAt),
-        copyVal(r.pendingFcfsCount),
-        copyVal(r.fcfsErrorCount),
-        copyVal(r.backoffUntil),
-        copyVal(r.habitMultiplier),
-        copyVal(r.loadMultiplier),
-        copyVal(r.schedulerVersion),
-        copyVal(r.createdAt),
-        copyVal(r.updatedAt),
-      ],
-    };
-  },
-  auto_update_runs: (doc) => {
-    const r = toAutoUpdateRun(doc);
-    return {
-      table: 'auto_update_runs',
-      line: [
-        copyVal(r.bucketKey),
-        copyVal(r.triggeredAt),
-        copyVal(r.ranOn),
-        copyVal(r.status),
-        copyVal(r.finishedAt),
-        copyVal(r.lastError),
-        copyVal(r.totalUsers),
-        copyVal(r.triggered),
-        copyVal(r.skippedNoChange),
-        copyVal(r.failed),
-      ],
-    };
-  },
+  ...QUEUE_COLLECTION_MAPPERS,
 };

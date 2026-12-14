@@ -26,19 +26,20 @@ import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { eq } from 'drizzle-orm';
 import { connect, type NatsConnection } from 'nats';
+import { Pool } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 
 import { AppModule } from '../src/app.module';
 import { PgService } from '../src/common/pg/pg.service';
-import { ensureScoreChangePartitions } from '../src/common/pg/score-change-partitions';
+import {
+  ensureScoreChangePartitions,
+  scoreChangePartitionName,
+} from '../src/common/pg/score-change-partitions';
 import { computePgUserScoresDigest } from '../src/scripts/migrate-mongo-to-pg';
 import { StreamingUserScoresDigest } from '../src/scripts/pg-migration/transform';
 import {
   botStatuses,
-  jobs,
-  proberExportJobs,
-  proberExportStates,
   scoreChanges,
   syncStates,
   users,
@@ -47,6 +48,10 @@ import {
 import { RedisService } from '../src/common/redis/redis.service';
 import { AuthSessionService } from '../src/modules/auth/services/auth-session.service';
 import { SyncService } from '../src/modules/sync/services/sync.service';
+import {
+  assertSafeTestDatabase,
+  configureIsolatedE2ePgEnv,
+} from './e2e-db-guard';
 
 jest.setTimeout(120_000);
 
@@ -93,6 +98,7 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
   let sampleInitialLxnsToken: string | null = null;
   const syntheticFriendCode = '999999999999888';
   const syntheticBotCode = '899999999999888';
+  let expectedTestDatabase = '';
 
   beforeAll(async () => {
     // 1. Start mock Diving-Fish & LXNS HTTP server
@@ -179,13 +185,27 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
       }
     })();
 
-    // 3. Configure env pointing at real local PG 17 (maimai_web sample) + Redis + NATS
+    // 3. Configure isolated disposable E2E PostgreSQL target (A-R3-11):
+    //    never inherit ambient DATABASE_URL / PG_URL, reject non-test DB names,
+    //    and verify current_database() + disposable marker BEFORE Nest boot.
+    const isolatedPg = configureIsolatedE2ePgEnv('maimai_migration_e2e', {
+      urlEnvKey: 'PG_MIGRATION_E2E_URL',
+      dbEnvKey: 'PG_SAMPLE_DB',
+    });
+    expectedTestDatabase = isolatedPg.expectedDatabase;
+    const preflightPool = new Pool({
+      connectionString: isolatedPg.connectionUrl,
+      max: 1,
+    });
+    try {
+      await assertSafeTestDatabase(preflightPool, expectedTestDatabase, {
+        requireDisposableMarker: true,
+      });
+    } finally {
+      await preflightPool.end();
+    }
+
     Object.assign(process.env, {
-      PG_HOST: process.env.PG_HOST ?? '127.0.0.1',
-      PG_PORT: process.env.PG_PORT ?? '55432',
-      PG_DB: process.env.PG_SAMPLE_DB ?? 'maimai_web',
-      PG_USER: process.env.PG_USER ?? 'maimai',
-      PG_PASSWORD: process.env.PG_PASSWORD ?? 'maimai-local-dev',
       PG_RETENTION_ENABLED: 'false',
       REDIS_HOST: '127.0.0.1',
       REDIS_PORT: '6379',
@@ -215,6 +235,9 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
     await app.init();
 
     pg = moduleRef.get(PgService);
+    await assertSafeTestDatabase(pg.pool, expectedTestDatabase, {
+      requireDisposableMarker: true,
+    });
     redis = moduleRef.get(RedisService);
     authSessionService = moduleRef.get(AuthSessionService);
     syncService = moduleRef.get(SyncService);
@@ -251,54 +274,57 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
 
   afterAll(async () => {
     global.fetch = originalFetch;
-    // Clean up ONLY synthetic test artifacts; preserve loaded Server 5 sample cleanly.
-    if (pg) {
-      await pg.db
-        .delete(proberExportJobs)
-        .where(eq(proberExportJobs.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(proberExportStates)
-        .where(eq(proberExportStates.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(scoreChanges)
-        .where(eq(scoreChanges.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(userScores)
-        .where(eq(userScores.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(syncStates)
-        .where(eq(syncStates.friendCode, syntheticFriendCode));
-      await pg.db.delete(jobs).where(eq(jobs.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(users)
-        .where(eq(users.friendCode, syntheticFriendCode));
-      await pg.db
-        .delete(botStatuses)
-        .where(eq(botStatuses.friendCode, syntheticBotCode));
-      if (sampleUserId) {
+    try {
+      // Clean up ONLY synthetic test artifacts; preserve loaded Server 5 sample cleanly.
+      if (pg) {
+        await assertSafeTestDatabase(pg.pool, expectedTestDatabase, {
+          requireDisposableMarker: true,
+        });
+        for (const table of [
+          'prober_export_jobs',
+          'prober_export_states',
+          'sync_source_receipts',
+          'score_changes',
+          'user_scores',
+          'sync_states',
+          'jobs',
+          'users',
+        ]) {
+          await pg.pool.query(`DELETE FROM ${table} WHERE friend_code = $1`, [
+            syntheticFriendCode,
+          ]);
+        }
         await pg.db
-          .update(users)
-          .set({
-            profile:
-              sampleInitialProfile as (typeof users.$inferInsert)['profile'],
-            divingFishImportToken: sampleInitialDfToken,
-            lxnsImportToken: sampleInitialLxnsToken,
-          })
-          .where(eq(users.id, sampleUserId));
+          .delete(botStatuses)
+          .where(eq(botStatuses.friendCode, syntheticBotCode));
+        if (sampleUserId) {
+          await pg.db
+            .update(users)
+            .set({
+              profile:
+                sampleInitialProfile as (typeof users.$inferInsert)['profile'],
+              divingFishImportToken: sampleInitialDfToken,
+              lxnsImportToken: sampleInitialLxnsToken,
+            })
+            .where(eq(users.id, sampleUserId));
+        }
+        await pg.pool.query(
+          `DELETE FROM auth_sessions WHERE user_agent = 'pg-e2e-agent'`,
+        );
       }
-      await pg.pool.query(
-        `DELETE FROM auth_sessions WHERE user_agent = 'pg-e2e-agent'`,
-      );
+      if (redis) {
+        const keys = await redis.keys(`${REDIS_PREFIX}*`);
+        await Promise.all(keys.map((k) => redis.del(k)));
+      }
+    } finally {
+      await app?.close();
+      await mockSdgbNats?.drain().catch(() => undefined);
+      if (mockProberServer?.listening) {
+        await new Promise<void>((resolve) =>
+          mockProberServer.close(() => resolve()),
+        );
+      }
     }
-    if (redis) {
-      const keys = await redis.keys(`${REDIS_PREFIX}*`);
-      await Promise.all(keys.map((k) => redis.del(k)));
-    }
-    await app?.close();
-    await mockSdgbNats?.drain().catch(() => undefined);
-    await new Promise<void>((resolve) =>
-      mockProberServer?.close(() => resolve()),
-    );
   });
 
   it('1. Health, Public Statistics, Music Catalog (1,421) & Aliases (12,954) over real Server 5 sample', async () => {
@@ -468,11 +494,12 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
     expect(song).toBeTruthy();
     const numericSongId = Number(song.id);
 
+    const runNonce = Date.now();
     // Merge 1: initial score
     await syncService.createFromUserMusic({
       friendCode: syntheticFriendCode,
       ownerUserId: syntheticUserId,
-      sourceId: 'e2e-dxnet-job-1',
+      sourceId: `e2e-dxnet-job-1-${runNonce}`,
       musicDetails: [
         {
           musicId: numericSongId,
@@ -491,7 +518,7 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
     await syncService.createFromUserMusic({
       friendCode: syntheticFriendCode,
       ownerUserId: syntheticUserId,
-      sourceId: 'e2e-dxnet-job-2',
+      sourceId: `e2e-dxnet-job-2-${runNonce}`,
       musicDetails: [
         {
           musicId: numericSongId,
@@ -775,14 +802,49 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
   });
 
   it('7. Self-heals stray score_changes_default rows on partition creation & matches O(1) PG bit_xor digest', async () => {
+    await assertSafeTestDatabase(pg.pool, expectedTestDatabase, {
+      requireDisposableMarker: true,
+    });
     const strayId = `stray-default-${Date.now()}`;
-    const targetMonth = new Date('2030-05-01T00:00:00Z');
-    const strayObservedAt = new Date('2030-05-15T12:00:00Z');
 
-    // Clean any leftover test partition first
-    await pg.pool.query(`DROP TABLE IF EXISTS score_changes_p2030_05`);
+    // Select an unused future month so we never collide with or drop existing data (A-R3-11).
+    let targetMonth: Date | null = null;
+    let targetPartition = '';
+    for (let year = 2035; year <= 2099 && !targetMonth; year += 1) {
+      for (let month = 0; month < 12 && !targetMonth; month += 1) {
+        const candidate = new Date(Date.UTC(year, month, 1));
+        const nextMonth = new Date(Date.UTC(year, month + 1, 1));
+        const partName = scoreChangePartitionName(candidate);
+        const { rows: existingRel } = await pg.pool.query<{
+          oid: string | null;
+        }>(`SELECT to_regclass($1)::text AS oid`, [`public.${partName}`]);
+        if (existingRel[0]?.oid) {
+          continue;
+        }
+        const { rows: existingDefault } = await pg.pool.query<{
+          found: number;
+        }>(
+          `SELECT 1 AS found FROM public.score_changes_default
+            WHERE observed_at >= $1::timestamptz AND observed_at < $2::timestamptz
+            LIMIT 1`,
+          [candidate.toISOString(), nextMonth.toISOString()],
+        );
+        if (existingDefault.length > 0) {
+          continue;
+        }
+        targetMonth = candidate;
+        targetPartition = partName;
+      }
+    }
+    expect(targetMonth).not.toBeNull();
+    const chosenMonth = targetMonth!;
+    const strayObservedAt = new Date(
+      Date.UTC(chosenMonth.getUTCFullYear(), chosenMonth.getUTCMonth(), 15, 12),
+    );
+    let createdPartitionByTest = false;
+
     try {
-      // Insert a future row that lands inside score_changes_default
+      // Insert a future row that lands inside public.score_changes_default
       await pg.db.insert(scoreChanges).values({
         id: strayId,
         changeSetId: 'cs-stray',
@@ -799,29 +861,36 @@ describe('PostgreSQL 17 migration full-stack local E2E (real anonymized Server 5
       });
 
       const inDefaultBefore = await pg.query<{ c: string }>(
-        `SELECT count(*)::text AS c FROM score_changes_default WHERE id = $1`,
+        `SELECT count(*)::text AS c FROM public.score_changes_default WHERE id = $1`,
         [strayId],
       );
       expect(Number(inDefaultBefore[0].c)).toBe(1);
 
-      // Creating score_changes_p2030_05 must drain score_changes_default cleanly (no 23514!)
+      // Creating targetPartition must drain public.score_changes_default cleanly (no 23514!)
       const partRes = await ensureScoreChangePartitions(pg.pool, {
-        from: targetMonth,
-        to: targetMonth,
+        from: chosenMonth,
+        to: chosenMonth,
       });
-      expect(partRes.created).toContain('score_changes_p2030_05');
+      createdPartitionByTest = partRes.created.includes(targetPartition);
+      expect(createdPartitionByTest).toBe(true);
       expect(partRes.drainedFromDefault).toBeGreaterThanOrEqual(1);
 
       const inNewPart = await pg.query<{ c: string }>(
-        `SELECT count(*)::text AS c FROM score_changes_p2030_05 WHERE id = $1`,
+        `SELECT count(*)::text AS c FROM public.${targetPartition} WHERE id = $1`,
         [strayId],
       );
       expect(Number(inNewPart[0].c)).toBe(1);
     } finally {
-      await pg.pool.query(`DROP TABLE IF EXISTS score_changes_p2030_05`);
-      await pg.pool.query(`DELETE FROM score_changes_default WHERE id = $1`, [
-        strayId,
-      ]);
+      await assertSafeTestDatabase(pg.pool, expectedTestDatabase, {
+        requireDisposableMarker: true,
+      });
+      if (createdPartitionByTest) {
+        await pg.pool.query(`DROP TABLE IF EXISTS public.${targetPartition}`);
+      }
+      await pg.pool.query(
+        `DELETE FROM public.score_changes_default WHERE id = $1`,
+        [strayId],
+      );
     }
 
     // Verify StreamingUserScoresDigest matches native PG bit_xor SQL digest bit-for-bit

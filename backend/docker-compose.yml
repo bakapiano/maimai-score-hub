@@ -115,6 +115,7 @@ services:
     build:
       context: ..
       dockerfile: backend/Dockerfile
+      target: runtime
     restart: unless-stopped
     extra_hosts:
       - 'host.docker.internal:host-gateway'

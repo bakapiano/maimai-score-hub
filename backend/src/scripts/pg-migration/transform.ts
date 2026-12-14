@@ -2,8 +2,6 @@
  * Pure MongoDB-document -> PostgreSQL-row transforms used by
  * `migrate-mongo-to-pg.ts`. Kept side-effect free so they are unit-testable.
  */
-import { createHash } from 'node:crypto';
-
 import type {
   NewAndroidAppReleasePolicyRow,
   NewAndroidAppReleaseRow,
@@ -28,63 +26,44 @@ import type {
   NewUserRow,
   NewUserScoreRow,
 } from '../../common/pg/schema';
+import {
+  date,
+  dateOr,
+  extractBinary,
+  getSanitizationStats,
+  int,
+  jsonClean,
+  num,
+  oid,
+  parseAchievement,
+  parseStrictChartIndex,
+  resetSanitizationStats,
+  sanitizePgString,
+  StreamingUserScoresDigest,
+  userScoresDigest,
+} from './transform-helpers';
+
+export {
+  date,
+  extractBinary,
+  getSanitizationStats,
+  jsonClean,
+  num,
+  oid,
+  parseAchievement,
+  resetSanitizationStats,
+  sanitizePgString,
+  StreamingUserScoresDigest,
+  userScoresDigest,
+};
 
 export type MongoDoc = Record<string, unknown>;
-
-/** ObjectId | string | null -> 24-hex string | null */
-export function oid(value: unknown): string | null {
-  if (value === null || value === undefined || value === '') {
-    return null;
-  }
-  if (typeof value === 'string') {
-    return value;
-  }
-  const v = value as { toHexString?: () => string; $oid?: string };
-  if (typeof v.toHexString === 'function') {
-    return v.toHexString();
-  }
-  if (typeof v.$oid === 'string') {
-    return v.$oid;
-  }
-  return String(value as string);
-}
-
-export function date(value: unknown): Date | null {
-  if (value === null || value === undefined || value === '') {
-    return null;
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? null : value;
-  }
-  const d = new Date(value as string);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function dateOr(value: unknown, fallback: Date): Date {
-  return date(value) ?? fallback;
-}
-
-export function num(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') {
-    return null;
-  }
-  const n =
-    typeof value === 'object' && value !== null && 'toNumber' in value
-      ? (value as { toNumber: () => number }).toNumber()
-      : Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function int(value: unknown): number | null {
-  const n = num(value);
-  return n === null ? null : Math.trunc(n);
-}
 
 function str(value: unknown): string | null {
   if (value === null || value === undefined) {
     return null;
   }
-  return String(value as string);
+  return sanitizePgString(String(value as string));
 }
 
 function strOr(value: unknown, fallback = ''): string {
@@ -92,29 +71,13 @@ function strOr(value: unknown, fallback = ''): string {
 }
 
 function strArr(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((v) => String(v)) : [];
+  return Array.isArray(value)
+    ? value.map((v) => sanitizePgString(String(v)))
+    : [];
 }
 
 function bool(value: unknown, fallback = false): boolean {
   return value === null || value === undefined ? fallback : Boolean(value);
-}
-
-/** Strips Mongo-internal keys and converts nested ObjectIds/Dates to JSON-safe values. */
-export function jsonClean<T = unknown>(value: unknown): T {
-  if (value === undefined) {
-    return null as T;
-  }
-  return JSON.parse(
-    JSON.stringify(value, (key, v: unknown) => {
-      if (key === '_id' || key === '__v') {
-        return undefined;
-      }
-      if (v && typeof v === 'object' && '$oid' in v) {
-        return (v as { $oid: string }).$oid;
-      }
-      return v;
-    }),
-  ) as T;
 }
 
 function nonEmptyStr(value: unknown): string | null {
@@ -125,56 +88,8 @@ function nonEmptyStr(value: unknown): string | null {
   return s.trim().length > 0 ? s : null;
 }
 
-export function extractBinary(value: unknown): Buffer {
-  if (value === null || value === undefined) {
-    return Buffer.alloc(0);
-  }
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (value instanceof Uint8Array) {
-    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  }
-  if (typeof value === 'object') {
-    const v = value as {
-      buffer?: unknown;
-      position?: unknown;
-      value?: (asRaw?: boolean) => Uint8Array | Buffer;
-      $binary?: { base64?: unknown };
-    };
-    if (v.buffer instanceof Uint8Array) {
-      const end =
-        typeof v.position === 'number' &&
-        v.position >= 0 &&
-        v.position <= v.buffer.byteLength
-          ? v.position
-          : v.buffer.byteLength;
-      return Buffer.from(v.buffer.subarray(0, end));
-    }
-    if (typeof v.value === 'function') {
-      const raw = v.value(true);
-      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-    }
-    if (v.$binary && typeof v.$binary.base64 === 'string') {
-      return Buffer.from(v.$binary.base64, 'base64');
-    }
-  }
-  throw new Error(
-    `Unsupported binary value shape in Mongo migration: ${typeof value}`,
-  );
-}
-
 function buffer(value: unknown): Buffer {
   return extractBinary(value);
-}
-
-/** "100.5000%" -> 1005000 ; null when unparseable. */
-export function parseAchievement(score: unknown): number | null {
-  if (score === null || score === undefined) {
-    return null;
-  }
-  const n = Number.parseFloat(String(score as string).replace('%', ''));
-  return Number.isFinite(n) ? Math.round(n * 10000) : null;
 }
 
 const now = () => new Date();
@@ -193,6 +108,7 @@ export function toUser(d: MongoDoc): NewUserRow {
     lxnsImportToken: str(d.lxnsImportToken),
     profile: d.profile ? jsonClean(d.profile) : null,
     profileRatingScoreVersion: int(d.profileRatingScoreVersion),
+    friendProfileUpdatedAt: date(d.friendProfileUpdatedAt),
     lastActiveAt: date(d.lastActiveAt),
     cabinetUserId: int(d.cabinetUserId),
     autoUpdate: bool(d.autoUpdate),
@@ -293,13 +209,22 @@ export function toMusicAlias(d: MongoDoc): NewMusicAliasRow {
 }
 
 export function toBotStatus(d: MongoDoc): NewBotStatusRow {
+  const friends = Array.isArray(d.friends)
+    ? jsonClean<NewBotStatusRow['friends']>(d.friends)
+    : [];
+  const friendsUpdatedAt = date(d.friendsUpdatedAt);
+  const explicitSnapshotAt = date(d.friendsSnapshotUpdatedAt);
+  const friendsSnapshotUpdatedAt =
+    explicitSnapshotAt ??
+    (Array.isArray(friends) && friends.length > 0 ? friendsUpdatedAt : null);
   return {
     friendCode: strOr(d.friendCode),
     available: bool(d.available),
     lastReportedAt: dateOr(d.lastReportedAt, now()),
     friendCount: int(d.friendCount),
-    friendsUpdatedAt: date(d.friendsUpdatedAt),
-    friends: Array.isArray(d.friends) ? jsonClean(d.friends) : [],
+    friendsUpdatedAt,
+    friendsSnapshotUpdatedAt,
+    friends: friends ?? [],
     remark: str(d.remark),
     cabinetUserId: int(d.cabinetUserId),
     workerId: str(d.workerId),
@@ -359,14 +284,17 @@ export function toDailyProductMetrics(d: MongoDoc): NewDailyProductMetricsRow {
   return {
     date: strOr(d.date),
     dauSite: n('dauSite'),
+    dauScore: n('dauScore'),
     dauSync: n('dauSync'),
     dauLogin: n('dauLogin'),
     dauAutoUpdate: n('dauAutoUpdate'),
     wauSite: n('wauSite'),
+    wauScore: n('wauScore'),
     wauSync: n('wauSync'),
     wauLogin: n('wauLogin'),
     wauAutoUpdate: n('wauAutoUpdate'),
     mauSite: n('mauSite'),
+    mauScore: n('mauScore'),
     mauSync: n('mauSync'),
     mauLogin: n('mauLogin'),
     mauAutoUpdate: n('mauAutoUpdate'),
@@ -420,31 +348,113 @@ export function toStatsCardArtifact(d: MongoDoc): NewStatsCardArtifactRow {
 
 // --- sync ------------------------------------------------------------------
 
+export interface SyncWinnerMeta {
+  hasValidUpdatedAt: boolean;
+  sourceUpdatedAtMs: number | null;
+  sourceCreatedAtMs: number | null;
+  scoreVersion: number;
+  scoreCount: number;
+  hasScoresArray: boolean;
+}
+
+/**
+ * Deterministic duplicate-`syncs` winner selection (A06):
+ *   1. Never let an empty/malformed duplicate overwrite a populated sync.
+ *   2. Prefer validated source `updatedAt` timestamps (never synthetic `now()`).
+ *   3. Tie-break on `scoreVersion` (`__v`), then `scoreCount`.
+ */
+export function shouldDuplicateSyncWin(
+  candidate: SyncWinnerMeta,
+  current: SyncWinnerMeta,
+): boolean {
+  if (
+    current.scoreCount > 0 &&
+    (!candidate.hasScoresArray || candidate.scoreCount === 0)
+  ) {
+    return false;
+  }
+  if (
+    current.scoreCount === 0 &&
+    candidate.hasScoresArray &&
+    candidate.scoreCount > 0
+  ) {
+    return true;
+  }
+  if (
+    candidate.sourceUpdatedAtMs !== null &&
+    current.sourceUpdatedAtMs !== null
+  ) {
+    if (candidate.sourceUpdatedAtMs !== current.sourceUpdatedAtMs) {
+      return candidate.sourceUpdatedAtMs > current.sourceUpdatedAtMs;
+    }
+    if (candidate.scoreVersion !== current.scoreVersion) {
+      return candidate.scoreVersion > current.scoreVersion;
+    }
+    return candidate.scoreCount > current.scoreCount;
+  }
+  if (
+    candidate.sourceUpdatedAtMs !== null &&
+    current.sourceUpdatedAtMs === null
+  ) {
+    return true;
+  }
+  if (
+    candidate.sourceUpdatedAtMs === null &&
+    current.sourceUpdatedAtMs !== null
+  ) {
+    return false;
+  }
+  if (candidate.scoreVersion !== current.scoreVersion) {
+    return candidate.scoreVersion > current.scoreVersion;
+  }
+  return candidate.scoreCount > current.scoreCount;
+}
+
+const MIN_CHART_INDEX = 0;
+const MAX_CHART_INDEX = 10;
+
 export interface SyncSplit {
   state: NewSyncStateRow;
   scores: NewUserScoreRow[];
+  /** Total raw entries present in `d.scores` before validation/dedup. */
+  rawScoreCount: number;
   /** Charts dropped because the same (musicId, chartIndex) appeared twice. */
   duplicateCharts: number;
+  /** Malformed chart entries rejected (missing musicId or invalid/fractional chartIndex) (A10). */
+  rejectedCharts: number;
+  /** Up to 20 human-readable sample reasons for rejected charts. */
+  rejectedChartSamples: string[];
+  /** Validated source metadata kept separate from DB timestamp defaults (A06). */
+  sourceMeta: SyncWinnerMeta;
 }
 
-/** `syncs` document -> `sync_states` row + deduplicated `user_scores` rows. */
-export function splitSync(d: MongoDoc): SyncSplit {
-  const created = dateOr(d.createdAt, now());
-  const friendCode = strOr(d.friendCode);
-  const byKey = new Map<string, NewUserScoreRow>();
-  let duplicateCharts = 0;
-  for (const s of Array.isArray(d.scores) ? (d.scores as MongoDoc[]) : []) {
-    const musicId = str(s.musicId);
-    const chartIndex = int(s.chartIndex);
-    if (musicId === null || chartIndex === null) {
-      continue;
-    }
-    const key = `${musicId}:${chartIndex}`;
-    const observedAt = date(s.observedAt);
-    const row: NewUserScoreRow = {
+function parseSyncScoreEntry(
+  raw: unknown,
+  idx: number,
+  friendCode: string,
+  fallbackUpdatedAt: Date,
+): { row: NewUserScoreRow } | { reason: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { reason: `fc=${friendCode}[${idx}]: non-object chart entry` };
+  }
+  const s = raw as MongoDoc;
+  const musicId = nonEmptyStr(s.musicId);
+  const rawChartIndex = parseStrictChartIndex(
+    s.chartIndex,
+    MIN_CHART_INDEX,
+    MAX_CHART_INDEX,
+  );
+  if (musicId === null || rawChartIndex === null) {
+    return {
+      reason: `fc=${friendCode}[${idx}]: musicId=${String(s.musicId)} chartIndex=${String(s.chartIndex)}`,
+    };
+  }
+  const observedAt = date(s.observedAt);
+  return {
+    row: {
       friendCode,
       musicId,
-      chartIndex,
+      chartIndex: rawChartIndex,
       type: strOr(s.type),
       cid: strOr(s.cid),
       score: str(s.score),
@@ -456,25 +466,60 @@ export function splitSync(d: MongoDoc): SyncSplit {
       isNew:
         s.isNew === null || s.isNew === undefined ? null : Boolean(s.isNew),
       observedAt,
-      updatedAt: observedAt ?? dateOr(d.scoreUpdatedAt, created),
-    };
+      updatedAt: observedAt ?? fallbackUpdatedAt,
+    },
+  };
+}
+
+/** `syncs` document -> `sync_states` row + validated, deduplicated `user_scores` rows. */
+export function splitSync(d: MongoDoc): SyncSplit {
+  const sourceCreated = date(d.createdAt);
+  const sourceUpdated = date(d.updatedAt);
+  const created = sourceCreated ?? now();
+  const friendCode = strOr(d.friendCode);
+  const hasScoresArray = Array.isArray(d.scores);
+  const rawScores = hasScoresArray ? (d.scores as unknown[]) : [];
+  const fallbackUpdatedAt = dateOr(d.scoreUpdatedAt, created);
+  const byKey = new Map<string, NewUserScoreRow>();
+  let duplicateCharts = 0;
+  let rejectedCharts = 0;
+  const rejectedChartSamples: string[] = [];
+
+  for (let i = 0; i < rawScores.length; i += 1) {
+    const parsed = parseSyncScoreEntry(
+      rawScores[i],
+      i,
+      friendCode,
+      fallbackUpdatedAt,
+    );
+    if ('reason' in parsed) {
+      rejectedCharts += 1;
+      if (rejectedChartSamples.length < 20) {
+        rejectedChartSamples.push(parsed.reason);
+      }
+      continue;
+    }
+    const { row } = parsed;
+    const key = `${row.musicId}:${row.chartIndex}`;
     const prev = byKey.get(key);
     if (prev) {
       duplicateCharts += 1;
       const prevAt = prev.observedAt?.getTime() ?? 0;
-      if ((observedAt?.getTime() ?? 0) < prevAt) {
+      if ((row.observedAt?.getTime() ?? 0) < prevAt) {
         continue;
       }
     }
     byKey.set(key, row);
   }
+  const scoreVersion = int(d.__v) ?? 0;
+  const scores = [...byKey.values()];
   return {
     state: {
       friendCode,
       id: strOr(d.id),
       ownerUserId: oid(d.ownerUserId),
       jobId: str(d.jobId),
-      scoreVersion: int(d.__v) ?? 0,
+      scoreVersion,
       etag: null,
       lastSourceType: str(d.lastSourceType),
       lastSourceId: str(d.lastSourceId),
@@ -482,45 +527,85 @@ export function splitSync(d: MongoDoc): SyncSplit {
       scoreUpdatedAt: date(d.scoreUpdatedAt),
       autoExportResult: null,
       createdAt: created,
-      updatedAt: dateOr(d.updatedAt, created),
+      updatedAt: sourceUpdated ?? created,
     },
-    scores: [...byKey.values()],
+    scores,
+    rawScoreCount: rawScores.length,
     duplicateCharts,
+    rejectedCharts,
+    rejectedChartSamples,
+    sourceMeta: {
+      hasValidUpdatedAt: sourceUpdated !== null,
+      sourceUpdatedAtMs: sourceUpdated ? sourceUpdated.getTime() : null,
+      sourceCreatedAtMs: sourceCreated ? sourceCreated.getTime() : null,
+      scoreVersion,
+      scoreCount: scores.length,
+      hasScoresArray,
+    },
+  };
+}
+
+export type ParsedScoreChangeResult =
+  | { ok: true; row: NewScoreChangeRow }
+  | { ok: false; reason: string };
+
+/**
+ * Strictly parses a `score_changes` document using `parseStrictChartIndex()`
+ * so invalid/boolean/fractional/out-of-bounds chart indices are never silently
+ * coerced into chart 0 or truncated (A-R3-16).
+ */
+export function parseScoreChange(d: MongoDoc): ParsedScoreChangeResult {
+  const observedAt = dateOr(d.observedAt, dateOr(d.createdAt, now()));
+  const rowId = str(d.id) ?? oid(d._id) ?? '';
+  const musicId = strOr(d.musicId);
+  const chartIndex = parseStrictChartIndex(d.chartIndex);
+  if (chartIndex === null) {
+    return {
+      ok: false,
+      reason: `score_changes id=${rowId || '<missing>'} musicId=${musicId || '<missing>'} invalid chartIndex=${String(d.chartIndex)}`,
+    };
+  }
+  return {
+    ok: true,
+    row: {
+      id: rowId,
+      changeSetId: str(d.changeSetId) ?? rowId,
+      friendCode: strOr(d.friendCode),
+      ownerUserId: oid(d.ownerUserId),
+      observedAt,
+      sourceType: strOr(
+        d.sourceType,
+        'dxnet_update_score',
+      ) as NewScoreChangeRow['sourceType'],
+      sourceId: strOr(d.sourceId),
+      syncId: strOr(d.syncId),
+      beforeScoreVersion: int(d.beforeScoreVersion),
+      afterScoreVersion: int(d.afterScoreVersion) ?? 0,
+      musicId,
+      chartIndex,
+      type: strOr(d.type),
+      before: jsonClean(d.before ?? {}),
+      after: jsonClean(d.after ?? {}),
+      changedFields: strArr(
+        d.changedFields,
+      ) as NewScoreChangeRow['changedFields'],
+      achievementDelta: num(d.achievementDelta),
+      dxScoreDelta: int(d.dxScoreDelta),
+      ratingDelta: num(d.ratingDelta),
+      fcRankDelta: int(d.fcRankDelta),
+      fsRankDelta: int(d.fsRankDelta),
+      legacyObjectId: oid(d._id),
+      createdAt: dateOr(d.createdAt, observedAt),
+    },
   };
 }
 
 export function toScoreChange(d: MongoDoc): NewScoreChangeRow {
-  const observedAt = dateOr(d.observedAt, dateOr(d.createdAt, now()));
-  const rowId = str(d.id) ?? oid(d._id) ?? '';
-  return {
-    id: rowId,
-    changeSetId: str(d.changeSetId) ?? rowId,
-    friendCode: strOr(d.friendCode),
-    ownerUserId: oid(d.ownerUserId),
-    observedAt,
-    sourceType: strOr(
-      d.sourceType,
-      'dxnet_update_score',
-    ) as NewScoreChangeRow['sourceType'],
-    sourceId: strOr(d.sourceId),
-    syncId: strOr(d.syncId),
-    beforeScoreVersion: int(d.beforeScoreVersion),
-    afterScoreVersion: int(d.afterScoreVersion) ?? 0,
-    musicId: strOr(d.musicId),
-    chartIndex: int(d.chartIndex) ?? 0,
-    type: strOr(d.type),
-    before: jsonClean(d.before ?? {}),
-    after: jsonClean(d.after ?? {}),
-    changedFields: strArr(
-      d.changedFields,
-    ) as NewScoreChangeRow['changedFields'],
-    achievementDelta: num(d.achievementDelta),
-    dxScoreDelta: int(d.dxScoreDelta),
-    ratingDelta: num(d.ratingDelta),
-    fcRankDelta: int(d.fcRankDelta),
-    fsRankDelta: int(d.fsRankDelta),
-    createdAt: dateOr(d.createdAt, observedAt),
-  };
+  const parsed = parseScoreChange(d);
+  if (!parsed.ok) {
+    throw new Error(`Invalid score_changes document: ${parsed.reason}`);
+  }
+  return parsed.row;
 }
 
 // --- ops ---------------------------------------------------------------------
@@ -595,6 +680,7 @@ export function toSdgbJob(d: MongoDoc): NewSdgbJobRow {
     executing: bool(d.executing),
     claimedAt: date(d.claimedAt),
     executionToken: str(d.executionToken),
+    leaseExpiresAt: date(d.leaseExpiresAt),
     executionWorkerId: str(d.executionWorkerId),
     executionMembershipEpoch: int(d.executionMembershipEpoch),
     executionNetworkEpoch: int(d.executionNetworkEpoch),
@@ -707,6 +793,7 @@ export function toAutoUpdateProbeState(
     enabled: bool(d.enabled, true),
     tier: strOr(d.tier, 'cold') as NewAutoUpdateProbeStateRow['tier'],
     lastRivalHash: str(d.lastRivalHash),
+    lastObservedRivalHash: str(d.lastObservedRivalHash) ?? str(d.lastRivalHash),
     lastRivalProbeAt: date(d.lastRivalProbeAt),
     nextRivalProbeAt: date(d.nextRivalProbeAt),
     lastScoreChangedAt: date(d.lastScoreChangedAt),
@@ -749,75 +836,4 @@ export function toAutoUpdateRun(d: MongoDoc): NewAutoUpdateRunRow {
     skippedNoChange: int(d.skippedNoChange) ?? 0,
     failed: int(d.failed) ?? 0,
   };
-}
-
-/**
- * O(1)-memory, order-independent streaming digest of `user_scores` rows.
- *
- * Each row hashes its canonical pipe-delimited string with MD5 (128 bits),
- * splits into two 64-bit signed big-endian integers, and XORs them into
- * running accumulators alongside an exact row counter.
- *
- * Mirrors the exact native single-pass PostgreSQL aggregate:
- *   `count(*) || ':' || lpad(to_hex(COALESCE(bit_xor(('x'||substr(h,1,16))::bit(64)::bigint), 0)), 16, '0')
- *                    || lpad(to_hex(COALESCE(bit_xor(('x'||substr(h,17,16))::bit(64)::bigint), 0)), 16, '0')`
- */
-export class StreamingUserScoresDigest {
-  private xorHi = 0n;
-  private xorLo = 0n;
-  count = 0;
-
-  add(
-    r: Pick<
-      NewUserScoreRow,
-      | 'friendCode'
-      | 'musicId'
-      | 'chartIndex'
-      | 'score'
-      | 'dxScore'
-      | 'fc'
-      | 'fs'
-    >,
-  ): void {
-    const line = `${r.friendCode}|${r.musicId}|${r.chartIndex}|${r.score ?? ''}|${r.dxScore ?? ''}|${r.fc ?? ''}|${r.fs ?? ''}`;
-    const h = createHash('md5').update(line).digest();
-    this.xorHi ^= h.readBigInt64BE(0);
-    this.xorLo ^= h.readBigInt64BE(8);
-    this.count += 1;
-  }
-
-  /** Cancels a previously added row (XOR is self-inverse). */
-  remove(
-    r: Pick<
-      NewUserScoreRow,
-      | 'friendCode'
-      | 'musicId'
-      | 'chartIndex'
-      | 'score'
-      | 'dxScore'
-      | 'fc'
-      | 'fs'
-    >,
-  ): void {
-    const line = `${r.friendCode}|${r.musicId}|${r.chartIndex}|${r.score ?? ''}|${r.dxScore ?? ''}|${r.fc ?? ''}|${r.fs ?? ''}`;
-    const h = createHash('md5').update(line).digest();
-    this.xorHi ^= h.readBigInt64BE(0);
-    this.xorLo ^= h.readBigInt64BE(8);
-    this.count -= 1;
-  }
-
-  digest(): string {
-    const hi = BigInt.asUintN(64, this.xorHi).toString(16).padStart(16, '0');
-    const lo = BigInt.asUintN(64, this.xorLo).toString(16).padStart(16, '0');
-    return `${this.count}:${hi}${lo}`;
-  }
-}
-
-/** Order-independent O(1)-memory digest of user_scores identity + payload. */
-export function userScoresDigest(rows: Iterable<NewUserScoreRow>): string {
-  const acc = new StreamingUserScoresDigest();
-  for (const r of rows) {
-    acc.add(r);
-  }
-  return acc.digest();
 }

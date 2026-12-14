@@ -20,6 +20,7 @@ export const pgSchema = {
   qrLoginAttempts: core.qrLoginAttempts,
   musics: core.musics,
   musicAliases: core.musicAliases,
+  catalogMeta: core.catalogMeta,
   botStatuses: core.botStatuses,
   androidAppReleases: core.androidAppReleases,
   androidAppReleasePolicies: core.androidAppReleasePolicies,
@@ -31,6 +32,7 @@ export const pgSchema = {
   syncStates: sync.syncStates,
   userScores: sync.userScores,
   scoreChanges: sync.scoreChanges,
+  syncSourceReceipts: sync.syncSourceReceipts,
   jobs: ops.jobs,
   sdgbJobs: ops.sdgbJobs,
   proberExportJobs: ops.proberExportJobs,
@@ -38,6 +40,7 @@ export const pgSchema = {
   autoUpdateTasks: ops.autoUpdateTasks,
   autoUpdateProbeStates: ops.autoUpdateProbeStates,
   autoUpdateRuns: ops.autoUpdateRuns,
+  autoUpdateFcfsStaged: ops.autoUpdateFcfsStaged,
 };
 
 export type PgSchema = typeof pgSchema;
@@ -56,6 +59,8 @@ export type MusicRow = typeof core.musics.$inferSelect;
 export type NewMusicRow = typeof core.musics.$inferInsert;
 export type MusicAliasRow = typeof core.musicAliases.$inferSelect;
 export type NewMusicAliasRow = typeof core.musicAliases.$inferInsert;
+export type CatalogMetaRow = typeof core.catalogMeta.$inferSelect;
+export type NewCatalogMetaRow = typeof core.catalogMeta.$inferInsert;
 export type BotStatusRow = typeof core.botStatuses.$inferSelect;
 export type NewBotStatusRow = typeof core.botStatuses.$inferInsert;
 export type AndroidAppReleaseRow = typeof core.androidAppReleases.$inferSelect;
@@ -82,6 +87,9 @@ export type UserScoreRow = typeof sync.userScores.$inferSelect;
 export type NewUserScoreRow = typeof sync.userScores.$inferInsert;
 export type ScoreChangeRow = typeof sync.scoreChanges.$inferSelect;
 export type NewScoreChangeRow = typeof sync.scoreChanges.$inferInsert;
+export type SyncSourceReceiptRow = typeof sync.syncSourceReceipts.$inferSelect;
+export type NewSyncSourceReceiptRow =
+  typeof sync.syncSourceReceipts.$inferInsert;
 export type JobRow = typeof ops.jobs.$inferSelect;
 export type NewJobRow = typeof ops.jobs.$inferInsert;
 export type SdgbJobRow = typeof ops.sdgbJobs.$inferSelect;
@@ -99,3 +107,7 @@ export type NewAutoUpdateProbeStateRow =
   typeof ops.autoUpdateProbeStates.$inferInsert;
 export type AutoUpdateRunRow = typeof ops.autoUpdateRuns.$inferSelect;
 export type NewAutoUpdateRunRow = typeof ops.autoUpdateRuns.$inferInsert;
+export type AutoUpdateFcfsStagedRow =
+  typeof ops.autoUpdateFcfsStaged.$inferSelect;
+export type NewAutoUpdateFcfsStagedRow =
+  typeof ops.autoUpdateFcfsStaged.$inferInsert;

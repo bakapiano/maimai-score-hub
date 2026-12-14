@@ -13,6 +13,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   uniqueIndex,
@@ -26,6 +27,7 @@ import type {
 } from '../../../modules/job/job.types';
 import type { UserNetProfile } from '../../../modules/users/user.types';
 import { ACTIVE_QUEUE_STATUS_SQL, createdAt, tsz, updatedAt } from './_columns';
+import { users } from './core';
 
 // ---------------------------------------------------------------------------
 // jobs  (DXNet job state machine)   Retention: 7d after created_at
@@ -129,6 +131,9 @@ export const jobs = pgTable(
     index('jobs_active_deadline_sweep_idx')
       .on(t.status, t.routingVersion, t.deadlineAt)
       .where(ACTIVE_QUEUE_STATUS_SQL),
+    index('jobs_pending_completion_idx')
+      .on(t.updatedAt, t.id)
+      .where(sql`status = 'processing' AND completion_pending = true`),
   ],
 );
 
@@ -198,6 +203,7 @@ export const sdgbJobs = pgTable(
     executing: boolean('executing').notNull().default(false),
     claimedAt: tsz('claimed_at'),
     executionToken: text('execution_token'),
+    leaseExpiresAt: tsz('lease_expires_at'),
     executionWorkerId: text('execution_worker_id'),
     executionMembershipEpoch: bigint('execution_membership_epoch', {
       mode: 'number',
@@ -231,6 +237,12 @@ export const sdgbJobs = pgTable(
       t.status,
       t.createdAt.desc(),
     ),
+    index('sdgb_jobs_active_lease_idx')
+      .on(t.status, t.leaseExpiresAt)
+      .where(ACTIVE_QUEUE_STATUS_SQL),
+    index('sdgb_jobs_failed_cleanup_pending_idx')
+      .on(t.updatedAt)
+      .where(sql`status = 'failed' AND cleanup_status = 'pending'`),
   ],
 );
 
@@ -323,6 +335,7 @@ export const proberExportJobs = pgTable(
 
 export type ProviderExportState = {
   enabled: boolean;
+  configRevision?: number;
   lastSuccessVersion: number | null;
   lastAttemptVersion: number | null;
   status: 'idle' | 'processing' | 'failed';
@@ -430,6 +443,7 @@ export const autoUpdateProbeStates = pgTable(
     enabled: boolean('enabled').notNull().default(true),
     tier: text('tier').$type<AutoUpdateTier>().notNull().default('cold'),
     lastRivalHash: text('last_rival_hash'),
+    lastObservedRivalHash: text('last_observed_rival_hash'),
     lastRivalProbeAt: tsz('last_rival_probe_at'),
     nextRivalProbeAt: tsz('next_rival_probe_at'),
     lastScoreChangedAt: tsz('last_score_changed_at'),
@@ -470,7 +484,10 @@ export const autoUpdateProbeStates = pgTable(
       .on(t.nextMapProbeAt, t.tier)
       .where(sql`enabled`),
     index('auto_update_probe_states_due_fcfs_idx')
-      .on(t.nextFcfsUpdateAt)
+      .on(
+        t.nextFcfsUpdateAt.asc().nullsFirst(),
+        t.pendingFcfsRequestedAt.asc().nullsFirst(),
+      )
       .where(sql`enabled AND cardinality(pending_fcfs_music_ids) > 0`),
     index('auto_update_probe_states_due_full_update_idx')
       .on(t.pendingFullUpdateAt)
@@ -502,4 +519,27 @@ export const autoUpdateRuns = pgTable(
     failed: integer('failed').notNull().default(0),
   },
   (t) => [index('auto_update_runs_triggered_at_idx').on(t.triggeredAt)],
+);
+
+// ---------------------------------------------------------------------------
+// auto_update_fcfs_staged  (FCFS window staging idempotency ledger)  Ret: 7d
+// ---------------------------------------------------------------------------
+
+export const autoUpdateFcfsStaged = pgTable(
+  'auto_update_fcfs_staged',
+  {
+    bucketKey: text('bucket_key').notNull(),
+    friendCode: text('friend_code')
+      .notNull()
+      .references(() => users.friendCode, { onDelete: 'cascade' }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'auto_update_fcfs_staged_pkey',
+      columns: [t.bucketKey, t.friendCode],
+    }),
+    index('auto_update_fcfs_staged_created_at_idx').on(t.createdAt),
+    index('auto_update_fcfs_staged_friend_code_idx').on(t.friendCode),
+  ],
 );

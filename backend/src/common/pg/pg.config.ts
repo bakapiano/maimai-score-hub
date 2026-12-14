@@ -53,9 +53,78 @@ export interface PgRuntimeOptions {
  * `PG_AUTO_MIGRATE` (true), `PG_PARTITION_MONTHS_AHEAD` (3),
  * `PG_RETENTION_ENABLED` (true).
  */
+function readNonEmpty(config: ConfigReader, key: string): string | undefined {
+  const raw = config.get<string>(key);
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asConfigReader(
+  source?: ConfigReader | NodeJS.ProcessEnv,
+): ConfigReader {
+  if (!source) {
+    return {
+      get: <T>(key: string) => process.env[key] as T | undefined,
+    };
+  }
+  if (typeof (source as ConfigReader).get === 'function') {
+    return source as ConfigReader;
+  }
+  const env = source as NodeJS.ProcessEnv;
+  return {
+    get: <T>(key: string) => env[key] as T | undefined,
+  };
+}
+
+export interface PgUrlDefaults {
+  host?: string;
+  port?: number;
+  database?: string;
+  user?: string;
+  password?: string;
+}
+
+/**
+ * Shared PostgreSQL connection URL resolver used by both NestJS runtime and
+ * CLI migration/ops scripts (A05).
+ *
+ * Normalizes empty / whitespace-only `DATABASE_URL` and `PG_URL` (e.g.
+ * `DATABASE_URL=""` injected by Docker Compose) so discrete `PG_*` variables
+ * are honored consistently everywhere.
+ */
+export function resolvePgConnectionUrl(
+  source?: ConfigReader | NodeJS.ProcessEnv,
+  defaults: PgUrlDefaults = {},
+): string {
+  const config = asConfigReader(source);
+  const direct =
+    readNonEmpty(config, 'DATABASE_URL') || readNonEmpty(config, 'PG_URL');
+  if (direct) {
+    return direct;
+  }
+  const host = readNonEmpty(config, 'PG_HOST') || defaults.host || 'localhost';
+  const port = readInt(config, 'PG_PORT', defaults.port ?? 5432);
+  const database =
+    readNonEmpty(config, 'PG_DB') || defaults.database || 'maimai_web';
+  const user = readNonEmpty(config, 'PG_USER') || defaults.user || 'maimai';
+  const rawPassword = config.get<string>('PG_PASSWORD');
+  const password =
+    rawPassword !== undefined && rawPassword !== ''
+      ? rawPassword
+      : defaults.password;
+  const auth =
+    password !== undefined && password !== ''
+      ? `${encodeURIComponent(user)}:${encodeURIComponent(password)}`
+      : encodeURIComponent(user);
+  return `postgres://${auth}@${host}:${port}/${encodeURIComponent(database)}`;
+}
+
 export function buildPgRuntimeOptions(config: ConfigReader): PgRuntimeOptions {
   const url =
-    config.get<string>('DATABASE_URL') || config.get<string>('PG_URL');
+    readNonEmpty(config, 'DATABASE_URL') || readNonEmpty(config, 'PG_URL');
   const statementTimeout = readInt(config, 'PG_STATEMENT_TIMEOUT_MS', 15000);
   const idleInTxTimeout = readInt(config, 'PG_IDLE_IN_TX_TIMEOUT_MS', 30000);
   const ssl = readBool(config, 'PG_SSL', false);
@@ -69,7 +138,7 @@ export function buildPgRuntimeOptions(config: ConfigReader): PgRuntimeOptions {
     idle_in_transaction_session_timeout:
       idleInTxTimeout > 0 ? idleInTxTimeout : undefined,
     application_name:
-      config.get<string>('PG_APPLICATION_NAME') ||
+      readNonEmpty(config, 'PG_APPLICATION_NAME') ||
       `maimai-backend:${process.env.HOSTNAME ?? 'local'}`,
     ssl: ssl ? { rejectUnauthorized: false } : undefined,
   };
@@ -80,10 +149,10 @@ export function buildPgRuntimeOptions(config: ConfigReader): PgRuntimeOptions {
     pool = { ...base, connectionString: url };
     redactedTarget = url.replace(/\/\/([^:@/]+):([^@/]*)@/, '//$1:***@');
   } else {
-    const host = config.get<string>('PG_HOST') || 'localhost';
+    const host = readNonEmpty(config, 'PG_HOST') || 'localhost';
     const port = readInt(config, 'PG_PORT', 5432);
-    const database = config.get<string>('PG_DB') || 'maimai_web';
-    const user = config.get<string>('PG_USER') || 'maimai';
+    const database = readNonEmpty(config, 'PG_DB') || 'maimai_web';
+    const user = readNonEmpty(config, 'PG_USER') || 'maimai';
     const password = config.get<string>('PG_PASSWORD') ?? undefined;
     pool = { ...base, host, port, database, user, password };
     redactedTarget = `postgres://${user}:***@${host}:${port}/${database}`;

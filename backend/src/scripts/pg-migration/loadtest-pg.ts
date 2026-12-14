@@ -20,14 +20,19 @@ import { AutoUpdateMetricsService } from '../../modules/auto-update/services/aut
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
 import { SyncService } from '../../modules/sync/services/sync.service';
 import {
+  assertSafeLoadtestTarget,
   diffPgStats,
   installExternalFetchMock,
   installSlowQueryTracker,
+  LOADTEST_MARKER_KEY,
   MetricsCollector,
+  parseLoadtestArgs,
   runFullScaleExplainSuite,
   seedEphemeralQueuesIfEmpty,
   snapshotPgStats,
 } from './loadtest-pg-helpers';
+
+export { assertSafeLoadtestTarget, LOADTEST_MARKER_KEY, parseLoadtestArgs };
 
 interface LoadUser {
   id: string;
@@ -301,7 +306,7 @@ async function runSyncReadWriteOp(
     });
   } else if (roll < 25) {
     await metrics.time('GET /me/sync/latest [cold-pg-miss]', async () => {
-      await redis.del(`sync:latest:${u.friendCode}`);
+      await redis.del(redis.key(`sync:latest:${u.friendCode}`));
       await httpJson(baseUrl, '/api/v1/me/sync/latest', {
         token: u.accessToken,
       });
@@ -553,10 +558,16 @@ async function runBurstLoop(
   };
 }
 
-function applyLoadTestEnv(pgUrl: string): void {
-  process.env.DATABASE_URL = pgUrl;
-  process.env.REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6379';
-  process.env.NATS_URL = process.env.NATS_URL ?? 'nats://127.0.0.1:4222';
+function applyLoadTestEnv(opts: {
+  pgUrl: string;
+  redisUrl: string;
+  redisKeyPrefix: string;
+}): void {
+  process.env.DATABASE_URL = opts.pgUrl;
+  process.env.REDIS_URL = opts.redisUrl;
+  process.env.REDIS_KEY_PREFIX = opts.redisKeyPrefix;
+  process.env.NATS_URL =
+    process.env.LOADTEST_NATS_URL?.trim() || 'nats://127.0.0.1:4222';
   process.env.JWT_SECRET = 'loadtest-jwt-secret-key';
   process.env.AUTH_JWT_SECRET = 'loadtest-jwt-secret-key';
   process.env.ADMIN_PASSWORD = ADMIN_PASS;
@@ -577,10 +588,20 @@ function applyLoadTestEnv(pgUrl: string): void {
 
 async function runLoadTest(opts: {
   pgUrl: string;
+  redisUrl: string;
+  redisKeyPrefix: string;
   durationSec: number;
   concurrency: number;
+  allowMutatingTarget: boolean;
 }) {
-  applyLoadTestEnv(opts.pgUrl);
+  const verifiedDb = await assertSafeLoadtestTarget(
+    opts.pgUrl,
+    opts.allowMutatingTarget,
+  );
+  console.log(
+    `[loadtest] verified target database: ${verifiedDb} (redisPrefix=${opts.redisKeyPrefix})`,
+  );
+  applyLoadTestEnv(opts);
 
   const restoreFetch = installExternalFetchMock();
   const app = await NestFactory.create(AppModule, {
@@ -739,26 +760,8 @@ function buildLoadReport(input: {
   };
 }
 
-function parseArgs(argv: string[]) {
-  let pgUrl =
-    process.env.DATABASE_URL ??
-    'postgres://maimai:maimai-local-dev@127.0.0.1:55432/maimai_bench';
-  let durationSec = 25;
-  let concurrency = 24;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--pg-url') {
-      pgUrl = argv[++i];
-    } else if (argv[i] === '--duration') {
-      durationSec = Number(argv[++i]);
-    } else if (argv[i] === '--concurrency') {
-      concurrency = Number(argv[++i]);
-    }
-  }
-  return { pgUrl, durationSec, concurrency };
-}
-
 if (require.main === module) {
-  runLoadTest(parseArgs(process.argv.slice(2)))
+  runLoadTest(parseLoadtestArgs(process.argv.slice(2)))
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
       process.exit(0);
