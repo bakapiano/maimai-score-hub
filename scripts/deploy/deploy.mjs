@@ -16,6 +16,8 @@ Options:
   --skip-checks                Skip lint/test checks (build still runs for static targets)
   --dry-run                    Run local checks & packaging, print SSH plan without uploading
   --confirm-dxnet-v2-cutover   (backend) Pass DXNET_V2_CUTOVER_CONFIRMED=true
+  --allow-fresh-pg-bootstrap   (backend) Pass ALLOW_FRESH_PG_BOOTSTRAP=true
+  --stop-legacy-mongo-replicas (backend) Stop/remove legacy MongoDB backend containers during cutover
   -h, --help                   Show this help
 
 Configuration:
@@ -248,6 +250,8 @@ function main() {
   const skipChecks = args.includes("--skip-checks");
   const dryRun = args.includes("--dry-run");
   const confirmDxnetV2Cutover = args.includes("--confirm-dxnet-v2-cutover");
+  const allowFreshPgBootstrap = args.includes("--allow-fresh-pg-bootstrap");
+  const stopLegacyMongoReplicas = args.includes("--stop-legacy-mongo-replicas");
 
   loadLocalEnv(path.join(REPO_ROOT, ".env.deploy.local"));
 
@@ -379,7 +383,14 @@ function main() {
       scpUpload(localArchive, remoteArchive, cfg);
       sshRunRemoteScript(
         path.join(__dirname, "remote-deploy-backend.sh"),
-        [cfg.backendPath, remoteArchive, release, String(confirmDxnetV2Cutover)],
+        [
+          cfg.backendPath,
+          remoteArchive,
+          release,
+          String(confirmDxnetV2Cutover),
+          String(allowFreshPgBootstrap),
+          String(stopLegacyMongoReplicas),
+        ],
         cfg,
       );
     }
