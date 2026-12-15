@@ -3,9 +3,6 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
-import type { HydratedDocument } from 'mongoose';
 import type {
   StatsCardState,
   StatsCardTheme,
@@ -16,12 +13,20 @@ import {
   DEFAULT_STATS_CARD_DISPLAY,
   StatsCardDisplaySchema,
 } from '@maimai-score-hub/shared';
+import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { UserEntity } from '../users/schemas/user.schema';
+
+import { isEntityId, newEntityId } from '../../common/pg/ids';
+import { isPgUniqueViolation, PgService } from '../../common/pg/pg.service';
+import {
+  statsCardArtifacts,
+  statsCardShares,
+  users,
+  type StatsCardShareRow,
+} from '../../common/pg/schema';
 import { ByteLru } from './byte-lru';
-import { StatsCardShare, StatsCardArtifact } from './stats-card.schemas';
 import { StatsCardAssets } from './stats-card.assets';
 import type { CardAssets } from './stats-card.assets';
 import {
@@ -33,7 +38,7 @@ import type { PublicStatsProfile } from './stats-card.profile';
 import { StatsCardRenderer } from './stats-card.renderer';
 
 const compress = promisify(gzip);
-type Share = HydratedDocument<StatsCardShare>;
+type Share = StatsCardShareRow;
 export type StatsCardImage = { gzip: Buffer; etag: string };
 
 @Injectable()
@@ -42,34 +47,47 @@ export class StatsCardService {
   private readonly pending = new Map<string, Promise<StatsCardImage>>();
 
   constructor(
-    @InjectModel(StatsCardShare.name)
-    private readonly shares: Model<StatsCardShare>,
-    @InjectModel(StatsCardArtifact.name)
-    private readonly artifacts: Model<StatsCardArtifact>,
-    @InjectModel(UserEntity.name) private readonly users: Model<UserEntity>,
+    private readonly pg: PgService,
     private readonly assets: StatsCardAssets,
     private readonly renderer: StatsCardRenderer,
   ) {}
 
   async state(userId: string): Promise<StatsCardState> {
     await this.profile(userId);
-    return stateOf(await this.shares.findOne({ userId }).exec());
+    const [share] = await this.pg.db
+      .select()
+      .from(statsCardShares)
+      .where(eq(statsCardShares.userId, userId))
+      .limit(1);
+    return stateOf(share ?? null);
   }
 
   async enable(userId: string): Promise<StatsCardState> {
     await this.profile(userId);
     await this.ensureShare(userId);
-    const changed = await this.shares
-      .findOneAndUpdate(
-        { userId, enabled: false },
-        {
-          $set: { enabled: true, code: randomBytes(24).toString('base64url') },
-          $inc: { generation: 1 },
-        },
-        { new: true },
+    const [changed] = await this.pg.db
+      .update(statsCardShares)
+      .set({
+        enabled: true,
+        code: randomBytes(24).toString('base64url'),
+        generation: sql`${statsCardShares.generation} + 1`,
+      })
+      .where(
+        and(
+          eq(statsCardShares.userId, userId),
+          eq(statsCardShares.enabled, false),
+        ),
       )
-      .exec();
-    const share = changed ?? (await this.shares.findOne({ userId }).exec());
+      .returning();
+    let share: Share | null = changed ?? null;
+    if (!share) {
+      const [existing] = await this.pg.db
+        .select()
+        .from(statsCardShares)
+        .where(eq(statsCardShares.userId, userId))
+        .limit(1);
+      share = existing ?? null;
+    }
     await this.checkAccountAfterMutation(userId);
     return stateOf(share);
   }
@@ -80,16 +98,15 @@ export class StatsCardService {
   ): Promise<StatsCardState> {
     await this.profile(userId);
     await this.ensureShare(userId);
-    const fields = Object.fromEntries(
-      Object.entries(patch).map(([key, value]) => ['display.' + key, value]),
-    );
-    const share = await this.shares
-      .findOneAndUpdate(
-        { userId },
-        { $set: fields, $inc: { generation: 1 } },
-        { new: true },
-      )
-      .exec();
+    const patchJson = JSON.stringify(patch);
+    const [share] = await this.pg.db
+      .update(statsCardShares)
+      .set({
+        display: sql`COALESCE(${statsCardShares.display}, '{}'::jsonb) || ${patchJson}::jsonb`,
+        generation: sql`${statsCardShares.generation} + 1`,
+      })
+      .where(eq(statsCardShares.userId, userId))
+      .returning();
     if (!share) {
       throw unavailable();
     }
@@ -100,31 +117,34 @@ export class StatsCardService {
   }
 
   private async ensureShare(userId: string): Promise<void> {
-    try {
-      await this.shares.updateOne(
-        { userId },
-        { $setOnInsert: { userId } },
-        { upsert: true },
-      );
-    } catch (error) {
-      if (!duplicate(error)) {
-        throw error;
-      }
-    }
+    await this.pg.db
+      .insert(statsCardShares)
+      .values({
+        id: newEntityId(),
+        userId,
+        code: null,
+        enabled: false,
+        generation: 0,
+        display: { ...DEFAULT_STATS_CARD_DISPLAY },
+      })
+      .onConflictDoNothing({ target: statsCardShares.userId });
   }
 
   async rotate(userId: string): Promise<StatsCardState> {
     await this.profile(userId);
-    const share = await this.shares
-      .findOneAndUpdate(
-        { userId, enabled: true },
-        {
-          $set: { code: randomBytes(24).toString('base64url') },
-          $inc: { generation: 1 },
-        },
-        { new: true },
+    const [share] = await this.pg.db
+      .update(statsCardShares)
+      .set({
+        code: randomBytes(24).toString('base64url'),
+        generation: sql`${statsCardShares.generation} + 1`,
+      })
+      .where(
+        and(
+          eq(statsCardShares.userId, userId),
+          eq(statsCardShares.enabled, true),
+        ),
       )
-      .exec();
+      .returning();
     if (!share) {
       throw new NotFoundException('请先生成分享链接');
     }
@@ -135,29 +155,54 @@ export class StatsCardService {
 
   async disable(userId: string): Promise<StatsCardState> {
     await this.profile(userId);
-    const share = await this.shares
-      .findOneAndUpdate(
-        { userId, enabled: true },
-        { $set: { enabled: false, code: null }, $inc: { generation: 1 } },
-        { new: true },
+    const [share] = await this.pg.db
+      .update(statsCardShares)
+      .set({
+        enabled: false,
+        code: null,
+        generation: sql`${statsCardShares.generation} + 1`,
+      })
+      .where(
+        and(
+          eq(statsCardShares.userId, userId),
+          eq(statsCardShares.enabled, true),
+        ),
       )
-      .exec();
+      .returning();
     if (share) {
       await this.invalidate(share);
+      return stateOf(share);
     }
-    return stateOf(share ?? (await this.shares.findOne({ userId }).exec()));
+    const [existing] = await this.pg.db
+      .select()
+      .from(statsCardShares)
+      .where(eq(statsCardShares.userId, userId))
+      .limit(1);
+    return stateOf(existing ?? null);
+  }
+
+  evictCachedArtifacts(userId: string, shareId?: string | null): void {
+    if (shareId) {
+      this.cache.deletePrefix(shareId + ':');
+    }
+    this.cache.deletePrefix('preview:' + userId + ':');
   }
 
   /** The caller first deletes the user. Subsequent public reads then fail closed. */
   async deleteForUser(userId: string): Promise<void> {
-    const share = await this.shares.findOne({ userId }).exec();
-    if (share) {
-      this.cache.deletePrefix(String(share._id) + ':');
-    }
-    this.cache.deletePrefix('preview:' + userId + ':');
+    const [share] = await this.pg.db
+      .select({ id: statsCardShares.id })
+      .from(statsCardShares)
+      .where(eq(statsCardShares.userId, userId))
+      .limit(1);
+    this.evictCachedArtifacts(userId, share?.id);
     await Promise.all([
-      this.shares.deleteMany({ userId }),
-      this.artifacts.deleteMany({ userId }),
+      this.pg.db
+        .delete(statsCardShares)
+        .where(eq(statsCardShares.userId, userId)),
+      this.pg.db
+        .delete(statsCardArtifacts)
+        .where(eq(statsCardArtifacts.userId, userId)),
     ]);
   }
 
@@ -165,10 +210,14 @@ export class StatsCardService {
     userId: string,
     theme: StatsCardTheme,
   ): Promise<StatsCardImage> {
-    const share = await this.shares.findOne({ userId }).exec();
+    const [share] = await this.pg.db
+      .select()
+      .from(statsCardShares)
+      .where(eq(statsCardShares.userId, userId))
+      .limit(1);
     const profile = visibleStatsProfile(
       await this.profile(userId),
-      displayOf(share),
+      displayOf(share ?? null),
     );
     const assets = await this.assets.prepare(profile);
     const hash = this.contentHash(profile, assets, theme);
@@ -180,10 +229,14 @@ export class StatsCardService {
         this.cache.set(key, result, result.gzip.length);
         return result;
       }));
-    const current = await this.shares.findOne({ userId }).exec();
+    const [current] = await this.pg.db
+      .select()
+      .from(statsCardShares)
+      .where(eq(statsCardShares.userId, userId))
+      .limit(1);
     const currentProfile = visibleStatsProfile(
       await this.profile(userId),
-      displayOf(current),
+      displayOf(current ?? null),
     );
     if (
       (current?.generation ?? 0) !== (share?.generation ?? 0) ||
@@ -199,7 +252,13 @@ export class StatsCardService {
     theme: StatsCardTheme,
   ): Promise<StatsCardImage> {
     // Never consult the byte cache before checking the current authoritative share.
-    const share = await this.shares.findOne({ code, enabled: true }).exec();
+    const [share] = await this.pg.db
+      .select()
+      .from(statsCardShares)
+      .where(
+        and(eq(statsCardShares.code, code), eq(statsCardShares.enabled, true)),
+      )
+      .limit(1);
     if (!share) {
       throw unavailable();
     }
@@ -209,7 +268,7 @@ export class StatsCardService {
     );
     const assets = await this.assets.prepare(profile);
     const contentHash = this.contentHash(profile, assets, theme);
-    const key = String(share._id) + ':' + share.generation + ':' + contentHash;
+    const key = share.id + ':' + share.generation + ':' + contentHash;
     let image = this.cache.get(key);
     if (!image) {
       image = await this.renderOnce(key, () =>
@@ -229,11 +288,17 @@ export class StatsCardService {
     theme: StatsCardTheme,
     contentHash: string,
   ): Promise<StatsCardImage> {
-    const shareId = String(share._id);
-    const previous = await this.artifacts
-      .findOne({ shareId, theme })
-      .select('+svgGzip')
-      .exec();
+    const shareId = share.id;
+    const [previous] = await this.pg.db
+      .select()
+      .from(statsCardArtifacts)
+      .where(
+        and(
+          eq(statsCardArtifacts.shareId, shareId),
+          eq(statsCardArtifacts.theme, theme),
+        ),
+      )
+      .limit(1);
     if (
       previous?.generation === share.generation &&
       previous.contentHash === contentHash &&
@@ -257,15 +322,24 @@ export class StatsCardService {
       generatedAt: new Date(),
     };
     if (previous) {
-      await this.artifacts.updateOne(
-        { _id: previous._id, revision: previous.revision },
-        { $set: data },
-      );
+      await this.pg.db
+        .update(statsCardArtifacts)
+        .set(data)
+        .where(
+          and(
+            eq(statsCardArtifacts.id, previous.id),
+            eq(statsCardArtifacts.revision, previous.revision),
+          ),
+        )
+        .returning({ id: statsCardArtifacts.id });
     } else {
       try {
-        await this.artifacts.create(data);
+        await this.pg.db.insert(statsCardArtifacts).values({
+          id: newEntityId(),
+          ...data,
+        });
       } catch (error) {
-        if (!duplicate(error)) {
+        if (!isPgUniqueViolation(error)) {
           throw error;
         }
       }
@@ -274,7 +348,15 @@ export class StatsCardService {
       await this.assertCurrent(share, profile);
     } catch (error) {
       // Clean only this render, never a newer concurrent writer's artifact.
-      await this.artifacts.deleteOne({ shareId, theme, revision });
+      await this.pg.db
+        .delete(statsCardArtifacts)
+        .where(
+          and(
+            eq(statsCardArtifacts.shareId, shareId),
+            eq(statsCardArtifacts.theme, theme),
+            eq(statsCardArtifacts.revision, revision),
+          ),
+        );
       throw error;
     }
     return image;
@@ -319,14 +401,14 @@ export class StatsCardService {
   }
 
   private async profile(userId: string): Promise<PublicStatsProfile> {
-    if (!Types.ObjectId.isValid(userId)) {
+    if (!isEntityId(userId)) {
       throw unavailable();
     }
-    const user = await this.users
-      .findById(userId)
-      .select('profile')
-      .lean()
-      .exec();
+    const [user] = await this.pg.db
+      .select({ profile: users.profile })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
     if (!user) {
       throw unavailable();
     }
@@ -334,16 +416,24 @@ export class StatsCardService {
   }
 
   private async assertCurrent(share: Share, profile: PublicStatsProfile) {
-    const [exists, currentProfile] = await Promise.all([
-      this.shares.exists({
-        _id: share._id,
-        code: share.code,
-        generation: share.generation,
-        enabled: true,
-      }),
+    const [existingShares, currentProfile] = await Promise.all([
+      this.pg.db
+        .select({ id: statsCardShares.id })
+        .from(statsCardShares)
+        .where(
+          and(
+            eq(statsCardShares.id, share.id),
+            share.code === null
+              ? isNull(statsCardShares.code)
+              : eq(statsCardShares.code, share.code),
+            eq(statsCardShares.generation, share.generation),
+            eq(statsCardShares.enabled, true),
+          ),
+        )
+        .limit(1),
       this.profile(share.userId),
     ]);
-    if (!exists) {
+    if (existingShares.length === 0) {
       throw unavailable();
     }
     if (
@@ -366,11 +456,15 @@ export class StatsCardService {
   }
 
   private async invalidate(share: Share) {
-    this.cache.deletePrefix(String(share._id) + ':');
-    await this.artifacts.deleteMany({
-      shareId: String(share._id),
-      generation: { $lt: share.generation },
-    });
+    this.cache.deletePrefix(share.id + ':');
+    await this.pg.db
+      .delete(statsCardArtifacts)
+      .where(
+        and(
+          eq(statsCardArtifacts.shareId, share.id),
+          lt(statsCardArtifacts.generation, share.generation),
+        ),
+      );
   }
 }
 
@@ -395,12 +489,4 @@ function displayOf(share: Share | null): StatsCardDisplay {
 }
 function unavailable() {
   return new NotFoundException('分享卡片不存在或已关闭');
-}
-function duplicate(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 11000
-  );
 }

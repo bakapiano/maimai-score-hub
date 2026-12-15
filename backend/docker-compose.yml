@@ -1,20 +1,27 @@
 services:
-  mongo:
-    image: mongo:7
+  postgres:
+    image: postgres:17-alpine
     restart: unless-stopped
-    # Cap mongo memory. Server 5 has 8GB total; backend×2 + nginx are
-    # modest, leaving headroom for mongo+OS+buffer cache.
-    # Mongo 7 uses ~cache + ~1-1.5GB for connections/indexes — at our
-    # connection volume (backend×2 mongoose pool default 100 each + 3
-    # workers' admin RPCs) the non-cache overhead is closer to 2GB,
-    # which is why the original 2.5GB cap kept OOM-killing throughout
-    # 2026-05-14 evening peak (~1300 fetch failed in worker logs).
-    # New plan: cache 1.5GB + 2GB overhead = 3.5GB cap. Combined with
-    # capped mongoose pool size on the backend side (see env below)
-    # this should keep mongo well under the cap even at peak.
+    shm_size: 512m
+    # Server 5 has 8GB RAM total: 1GB shared_buffers leaves comfortable
+    # headroom for OS page cache, connections, and maintenance_work_mem=256MB
+    # under the 2.5GB container cap while keeping hot indexes (~350MB) resident.
     command:
-      - mongod
-      - --wiredTigerCacheSizeGB=0.75
+      - postgres
+      - -c
+      - shared_buffers=1024MB
+      - -c
+      - effective_cache_size=3072MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - max_connections=100
+      - -c
+      - log_min_duration_statement=250
     deploy:
       resources:
         limits:
@@ -24,16 +31,21 @@ services:
     mem_limit: 2.5g
     mem_reservation: 768m
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-root}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-example}
+      POSTGRES_USER: ${PG_USER:-maimai}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD must be set for production PostgreSQL}
+      POSTGRES_DB: ${PG_DB:-maimai_web}
     volumes:
-      - mongo_data:/data/db
+      - pg_data:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD', 'mongosh', '--eval', "db.runCommand('ping').ok"]
+      test:
+        [
+          'CMD-SHELL',
+          'pg_isready -U "${PG_USER:-maimai}" -d "${PG_DB:-maimai_web}"',
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 20s
 
   redis:
     image: redis:7-alpine
@@ -103,6 +115,7 @@ services:
     build:
       context: ..
       dockerfile: backend/Dockerfile
+      target: runtime
     restart: unless-stopped
     extra_hosts:
       - 'host.docker.internal:host-gateway'
@@ -117,7 +130,7 @@ services:
         delay: 10s
         order: start-first
     depends_on:
-      mongo:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -129,12 +142,16 @@ services:
       start_period: 30s
     environment:
       PORT: ${PORT:-9050}
-      MONGO_HOST: mongo
-      MONGO_PORT: 27017
-      MONGO_DB: ${MONGO_DB:-maimai_web}
-      MONGO_USER: ${MONGO_USER:-root}
-      MONGO_PASSWORD: ${MONGO_PASSWORD:-example}
-      MONGO_AUTH_SOURCE: ${MONGO_AUTH_SOURCE:-admin}
+      DATABASE_URL: ${DATABASE_URL:-}
+      PG_HOST: ${PG_HOST:-postgres}
+      PG_PORT: ${PG_PORT:-5432}
+      PG_DB: ${PG_DB:-maimai_web}
+      PG_USER: ${PG_USER:-maimai}
+      PG_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD must be set for production PostgreSQL}
+      PG_POOL_MAX: ${PG_POOL_MAX:-20}
+      PG_AUTO_MIGRATE: ${PG_AUTO_MIGRATE:-true}
+      PG_PARTITION_MONTHS_AHEAD: ${PG_PARTITION_MONTHS_AHEAD:-3}
+      PG_RETENTION_ENABLED: ${PG_RETENTION_ENABLED:-true}
       REDIS_URL: ${REDIS_URL:-}
       REDIS_HOST: redis
       REDIS_PORT: 6379
@@ -229,6 +246,6 @@ services:
       - ./covers:/covers:ro
 
 volumes:
-  mongo_data:
+  pg_data:
   redis_data:
   nats_data:

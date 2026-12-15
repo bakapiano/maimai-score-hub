@@ -114,6 +114,9 @@ ocr/scripts/training/
 /deploy/*
 !/deploy/observability/
 !/deploy/observability/**
+!/deploy/scripts/
+/deploy/scripts/*
+!/deploy/scripts/maimai-pg-backup.sh
 
 .playwright-mcp/.claude/
 /.husky/_/

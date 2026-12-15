@@ -1,4 +1,4 @@
-import type { ChartPayload } from '../../../modules/music/schemas/music.schema';
+import type { ChartPayload } from '../../../modules/music/music.types';
 
 const LXNS_SONG_LIST_URL = 'https://maimai.lxns.net/api/v0/maimai/song/list';
 

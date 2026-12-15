@@ -8,6 +8,10 @@
       {
         "include": "modules/android-workflow/workflows/**/*",
         "watchAssets": true
+      },
+      {
+        "include": "common/pg/migrations/*.sql",
+        "watchAssets": true
       }
     ]
   }

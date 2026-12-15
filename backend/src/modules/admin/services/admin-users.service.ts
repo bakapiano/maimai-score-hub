@@ -1,36 +1,44 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { desc, sql } from 'drizzle-orm';
 
-import { UserEntity } from '../../users/schemas/user.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { users } from '../../../common/pg/schema';
 
 @Injectable()
 export class AdminUsersService {
-  constructor(
-    @InjectModel(UserEntity.name)
-    private readonly userModel: Model<UserEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async getAllUsers() {
-    const users = await this.userModel
-      .find()
+    const rows = await this.pg.db
       .select({
-        _id: 1,
-        friendCode: 1,
-        profile: 1,
-        createdAt: 1,
-        updatedAt: 1,
+        id: users.id,
+        friendCode: users.friendCode,
+        username: sql<string | null>`${users.profile}->>'username'`,
+        rating: sql<number | string | null>`${users.profile}->'rating'`,
+        createdAt: users.createdAt,
+        updatedAt: users.updatedAt,
       })
-      .sort({ createdAt: -1 })
-      .lean();
+      .from(users)
+      .orderBy(desc(users.createdAt), desc(users.id));
 
-    return users.map((u) => ({
-      id: u._id.toString(),
-      friendCode: u.friendCode,
-      username: u.profile?.username ?? null,
-      rating: u.profile?.rating ?? null,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
-    }));
+    return rows.map((u) => {
+      const parsedRating =
+        typeof u.rating === 'number'
+          ? u.rating
+          : typeof u.rating === 'string' && u.rating.trim().length > 0
+            ? Number(u.rating)
+            : null;
+      return {
+        id: u.id,
+        friendCode: u.friendCode,
+        username: u.username ?? null,
+        rating:
+          parsedRating !== null && Number.isFinite(parsedRating)
+            ? parsedRating
+            : null,
+        createdAt: u.createdAt,
+        updatedAt: u.updatedAt,
+      };
+    });
   }
 }

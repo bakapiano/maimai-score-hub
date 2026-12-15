@@ -83,7 +83,8 @@ describe('MeOcrController usage logging', () => {
         .fn()
         .mockRejectedValue(new ServiceUnavailableException('offline')),
     };
-    const controller = new MeOcrController(ocr as never);
+    const metrics = { recordJobTerminal: jest.fn() };
+    const controller = new MeOcrController(ocr as never, metrics as never);
     const log = jest.spyOn(loggerOf(controller), 'log').mockImplementation();
 
     await expect(
@@ -92,6 +93,15 @@ describe('MeOcrController usage logging', () => {
         [await imageFile()],
       ),
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    expect(metrics.recordJobTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'failed',
+        errorClass: 'ServiceUnavailableException',
+      }),
+    );
 
     expect(log).toHaveBeenCalledWith(
       expect.objectContaining({

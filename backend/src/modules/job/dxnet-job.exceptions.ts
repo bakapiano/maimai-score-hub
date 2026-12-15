@@ -1,10 +1,17 @@
 import {
   ArgumentsHost,
   Catch,
+  ConflictException,
   ExceptionFilter,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { Response } from 'express';
+
+export class DxnetAutoUpdateIneligibleException extends ConflictException {
+  constructor(message = 'User is no longer eligible for automatic updates') {
+    super({ code: 'auto_update_ineligible', message });
+  }
+}
 
 export class DxnetBotAssignmentBusyException extends ServiceUnavailableException {
   constructor(message = 'Bot assignment is busy; retry after 5 seconds') {

@@ -15,23 +15,20 @@ import {
   type AndroidAppReleasePolicy,
 } from '@maimai-score-hub/shared';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
+import { and, desc, eq, gt } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { Model } from 'mongoose';
 
+import { isPgUniqueViolation, PgService } from '../../../common/pg/pg.service';
 import {
-  AndroidAppReleasePolicyEntity,
-  type AndroidAppReleasePolicyDocument,
-} from '../schemas/android-app-release-policy.schema';
-import {
-  AndroidAppReleaseEntity,
-  type AndroidAppReleaseDocument,
-} from '../schemas/android-app-release.schema';
+  androidAppReleasePolicies,
+  androidAppReleases,
+  type AndroidAppReleaseRow,
+} from '../../../common/pg/schema';
 import {
   decodeBase64Strict,
   getDownloadHost,
@@ -56,10 +53,7 @@ export class AndroidAppReleaseService {
   private readonly uploadMaxBytes: number;
 
   constructor(
-    @InjectModel(AndroidAppReleaseEntity.name)
-    private readonly releaseModel: Model<AndroidAppReleaseDocument>,
-    @InjectModel(AndroidAppReleasePolicyEntity.name)
-    private readonly policyModel: Model<AndroidAppReleasePolicyDocument>,
+    private readonly pg: PgService,
     config: ConfigService,
   ) {
     this.releaseRoot = resolve(
@@ -103,13 +97,22 @@ export class AndroidAppReleaseService {
           new Set(policy.allowedDownloadHosts.map(normalizeDownloadHost)),
         ).sort(),
       };
-      await this.policyModel
-        .findOneAndUpdate(
-          { channel },
-          { $set: normalized },
-          { upsert: true, new: true, setDefaultsOnInsert: true },
-        )
-        .exec();
+      const now = new Date();
+      await this.pg.db
+        .insert(androidAppReleasePolicies)
+        .values(normalized)
+        .onConflictDoUpdate({
+          target: androidAppReleasePolicies.channel,
+          set: {
+            packageName: normalized.packageName,
+            certificateSha256: normalized.certificateSha256,
+            manifestPublicKeyBase64: normalized.manifestPublicKeyBase64,
+            allowedDownloadHosts: normalized.allowedDownloadHosts,
+            maxApkBytes: normalized.maxApkBytes,
+            enabled: normalized.enabled,
+            updatedAt: now,
+          },
+        });
       return normalized;
     } catch (error) {
       throw badRequest(error);
@@ -125,9 +128,11 @@ export class AndroidAppReleaseService {
     if (contentLength !== null && contentLength > this.uploadMaxBytes) {
       throw new BadRequestException('Android APK exceeds upload limit');
     }
-    const existingRelease = await this.releaseModel
-      .exists({ releaseId })
-      .exec();
+    const [existingRelease] = await this.pg.db
+      .select({ releaseId: androidAppReleases.releaseId })
+      .from(androidAppReleases)
+      .where(eq(androidAppReleases.releaseId, releaseId))
+      .limit(1);
     if (existingRelease) {
       throw new ConflictException('Published Android release is immutable');
     }
@@ -175,10 +180,11 @@ export class AndroidAppReleaseService {
     input: unknown,
   ): Promise<AndroidAppReleaseInfo> {
     const releaseId = this.parseReleaseId(releaseIdInput);
-    const existing = await this.releaseModel
-      .findOne({ releaseId })
-      .lean()
-      .exec();
+    const [existing] = await this.pg.db
+      .select()
+      .from(androidAppReleases)
+      .where(eq(androidAppReleases.releaseId, releaseId))
+      .limit(1);
     if (existing) {
       const envelope = input as Partial<AndroidAppReleaseEnvelope>;
       if (
@@ -201,10 +207,11 @@ export class AndroidAppReleaseService {
         decodeBase64Strict(unsigned.manifestBase64).toString('utf8'),
       ) as { channel?: unknown };
       const channel = AndroidAppReleaseChannelSchema.parse(rawManifest.channel);
-      const rawPolicy = await this.policyModel
-        .findOne({ channel })
-        .lean()
-        .exec();
+      const [rawPolicy] = await this.pg.db
+        .select()
+        .from(androidAppReleasePolicies)
+        .where(eq(androidAppReleasePolicies.channel, channel))
+        .limit(1);
       if (!rawPolicy || !rawPolicy.enabled) {
         throw new Error('Android release channel policy is unavailable');
       }
@@ -228,15 +235,18 @@ export class AndroidAppReleaseService {
     }
 
     try {
-      const created = await this.releaseModel.create({
-        ...manifest,
-        publishedAt: new Date(manifest.publishedAt),
-        ...envelope,
-        revoked: false,
-      });
-      return this.toInfo(created.toObject());
+      const [created] = await this.pg.db
+        .insert(androidAppReleases)
+        .values({
+          ...manifest,
+          publishedAt: new Date(manifest.publishedAt),
+          ...envelope,
+          revoked: false,
+        })
+        .returning();
+      return this.toInfo(created);
     } catch (error) {
-      if (isDuplicateKey(error)) {
+      if (isPgUniqueViolation(error)) {
         throw new ConflictException(
           'Android release version or ID already exists',
         );
@@ -251,23 +261,31 @@ export class AndroidAppReleaseService {
     currentVersionCode: number;
     installationId: string;
   }): Promise<AndroidAppReleaseLatestResponse> {
-    const policy = await this.policyModel
-      .findOne({ channel: input.channel, packageName: input.packageName })
-      .lean()
-      .exec();
+    const [policy] = await this.pg.db
+      .select()
+      .from(androidAppReleasePolicies)
+      .where(
+        and(
+          eq(androidAppReleasePolicies.channel, input.channel),
+          eq(androidAppReleasePolicies.packageName, input.packageName),
+        ),
+      )
+      .limit(1);
     if (!policy || !policy.enabled) {
       return { updateAvailable: false, release: null };
     }
-    const candidates = await this.releaseModel
-      .find({
-        channel: input.channel,
-        packageName: input.packageName,
-        versionCode: { $gt: input.currentVersionCode },
-        revoked: false,
-      })
-      .sort({ versionCode: -1 })
-      .lean()
-      .exec();
+    const candidates = await this.pg.db
+      .select()
+      .from(androidAppReleases)
+      .where(
+        and(
+          eq(androidAppReleases.channel, input.channel),
+          eq(androidAppReleases.packageName, input.packageName),
+          gt(androidAppReleases.versionCode, input.currentVersionCode),
+          eq(androidAppReleases.revoked, false),
+        ),
+      )
+      .orderBy(desc(androidAppReleases.versionCode));
     const selected = candidates.find((candidate) =>
       isAndroidReleaseRolloutSelected(
         candidate.releaseId,
@@ -288,22 +306,34 @@ export class AndroidAppReleaseService {
     } catch (error) {
       throw badRequest(error);
     }
-    const policy = await this.policyModel
-      .findOne({ channel, enabled: true })
-      .lean()
-      .exec();
+    const [policy] = await this.pg.db
+      .select()
+      .from(androidAppReleasePolicies)
+      .where(
+        and(
+          eq(androidAppReleasePolicies.channel, channel),
+          eq(androidAppReleasePolicies.enabled, true),
+        ),
+      )
+      .limit(1);
     if (!policy) {
       throw new NotFoundException('Android release channel is unavailable');
     }
-    const release = await this.releaseModel
-      .findOne({
-        channel,
-        packageName: policy.packageName,
-        revoked: false,
-      })
-      .sort({ versionCode: -1, publishedAt: -1 })
-      .lean()
-      .exec();
+    const [release] = await this.pg.db
+      .select()
+      .from(androidAppReleases)
+      .where(
+        and(
+          eq(androidAppReleases.channel, channel),
+          eq(androidAppReleases.packageName, policy.packageName),
+          eq(androidAppReleases.revoked, false),
+        ),
+      )
+      .orderBy(
+        desc(androidAppReleases.versionCode),
+        desc(androidAppReleases.publishedAt),
+      )
+      .limit(1);
     if (!release) {
       throw new NotFoundException('Android release not found');
     }
@@ -314,10 +344,16 @@ export class AndroidAppReleaseService {
     releaseIdInput: string,
   ): Promise<AndroidAppReleaseEnvelope> {
     const releaseId = this.parseReleaseId(releaseIdInput);
-    const release = await this.releaseModel
-      .findOne({ releaseId, revoked: false })
-      .lean()
-      .exec();
+    const [release] = await this.pg.db
+      .select()
+      .from(androidAppReleases)
+      .where(
+        and(
+          eq(androidAppReleases.releaseId, releaseId),
+          eq(androidAppReleases.revoked, false),
+        ),
+      )
+      .limit(1);
     if (!release) {
       throw new NotFoundException('Android release not found');
     }
@@ -330,10 +366,16 @@ export class AndroidAppReleaseService {
 
   async getApk(releaseIdInput: string): Promise<StoredApk> {
     const releaseId = this.parseReleaseId(releaseIdInput);
-    const release = await this.releaseModel
-      .findOne({ releaseId, revoked: false })
-      .lean()
-      .exec();
+    const [release] = await this.pg.db
+      .select()
+      .from(androidAppReleases)
+      .where(
+        and(
+          eq(androidAppReleases.releaseId, releaseId),
+          eq(androidAppReleases.revoked, false),
+        ),
+      )
+      .limit(1);
     if (!release) {
       throw new NotFoundException('Android release not found');
     }
@@ -354,10 +396,12 @@ export class AndroidAppReleaseService {
 
   async revoke(releaseIdInput: string): Promise<void> {
     const releaseId = this.parseReleaseId(releaseIdInput);
-    const result = await this.releaseModel
-      .updateOne({ releaseId }, { $set: { revoked: true } })
-      .exec();
-    if (result.matchedCount === 0) {
+    const updated = await this.pg.db
+      .update(androidAppReleases)
+      .set({ revoked: true })
+      .where(eq(androidAppReleases.releaseId, releaseId))
+      .returning({ releaseId: androidAppReleases.releaseId });
+    if (updated.length === 0) {
       throw new NotFoundException('Android release not found');
     }
   }
@@ -426,7 +470,7 @@ export class AndroidAppReleaseService {
 
   private toInfo(
     release: Pick<
-      AndroidAppReleaseEntity,
+      AndroidAppReleaseRow,
       | 'releaseId'
       | 'channel'
       | 'packageName'
@@ -480,13 +524,4 @@ function positiveInt(value: string | undefined, fallback: number): number {
 function badRequest(error: unknown): BadRequestException {
   const message = error instanceof Error ? error.message : String(error);
   return new BadRequestException(message);
-}
-
-function isDuplicateKey(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 11000
-  );
 }

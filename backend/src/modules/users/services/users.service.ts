@@ -4,19 +4,37 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model, Types } from 'mongoose';
-import { isValidObjectId } from 'mongoose';
-import { promisify } from 'node:util';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  type SQL,
+} from 'drizzle-orm';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { UserEntity } from '../schemas/user.schema';
-import type { UserNetProfile } from '../user.types';
+import { promisify } from 'node:util';
+
+import { isEntityId, newEntityId } from '../../../common/pg/ids';
+import { PgService, isPgUniqueViolation } from '../../../common/pg/pg.service';
+import { users, type UserRow } from '../../../common/pg/schema';
+import type {
+  UserNetProfile,
+  UserRecord,
+  UserRecordWithPassword,
+} from '../user.types';
 
 const scryptAsync = promisify(scrypt);
 const PASSWORD_HASH_VERSION = 'scrypt';
 const PASSWORD_KEY_LENGTH = 64;
 const USERNAME_RE = /^[a-z0-9_]{3,32}$/;
 const FRIEND_CODE_RE = /^\d{15}$/;
+
 type FriendListProfileRow = {
   friendCode: string;
   userName?: string | null;
@@ -28,10 +46,16 @@ type FriendListProfileRow = {
   courseRankUrl?: string | null;
   classRankUrl?: string | null;
   awakeningCount?: number | null;
+  observedAt?: Date | string | null;
 };
-type ProfileSetDoc = Record<string, string | number | null>;
+
+type ProfilePatch = Partial<Record<keyof UserNetProfile, string | number>>;
+
 const FRIEND_LIST_PROFILE_FIELDS: Array<
-  readonly [keyof FriendListProfileRow, keyof UserNetProfile]
+  readonly [
+    keyof Omit<FriendListProfileRow, 'observedAt'>,
+    keyof UserNetProfile,
+  ]
 > = [
   ['avatarUrl', 'avatarUrl'],
   ['title', 'title'],
@@ -43,6 +67,7 @@ const FRIEND_LIST_PROFILE_FIELDS: Array<
   ['classRankUrl', 'classRankUrl'],
   ['awakeningCount', 'awakeningCount'],
 ];
+
 const EMPTY_USER_NET_PROFILE: UserNetProfile = {
   avatarUrl: null,
   title: null,
@@ -55,112 +80,170 @@ const EMPTY_USER_NET_PROFILE: UserNetProfile = {
   awakeningCount: null,
 };
 
+function parseObservedAt(value: Date | string | null | undefined): Date | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function toPublicUser(row: UserRow): UserRecord {
+  return {
+    _id: row.id,
+    id: row.id,
+    friendCode: row.friendCode,
+    username: row.username,
+    passwordUpdatedAt: row.passwordUpdatedAt,
+    divingFishImportToken: row.divingFishImportToken,
+    lxnsImportToken: row.lxnsImportToken,
+    profile: row.profile,
+    lastActiveAt: row.lastActiveAt,
+    cabinetUserId: row.cabinetUserId,
+    autoUpdate: row.autoUpdate,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toUserWithPassword(row: UserRow): UserRecordWithPassword {
+  return {
+    ...toPublicUser(row),
+    passwordHash: row.passwordHash,
+  };
+}
+
 @Injectable()
 export class UsersService {
-  constructor(
-    @InjectModel(UserEntity.name)
-    private readonly userModel: Model<UserEntity>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
-  async findByFriendCode(friendCode: string) {
-    const doc = await this.userModel.findOne({ friendCode });
-    return doc ? doc.toObject() : null;
+  async findByFriendCode(friendCode: string): Promise<UserRecord | null> {
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.friendCode, friendCode))
+      .limit(1);
+    return row ? toPublicUser(row) : null;
   }
 
-  async findByUsername(username: string) {
+  async findByUsername(username: string): Promise<UserRecord | null> {
     const normalized = this.normalizeUsername(username);
-    const doc = await this.userModel.findOne({ username: normalized });
-    return doc ? doc.toObject() : null;
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.username, normalized))
+      .limit(1);
+    return row ? toPublicUser(row) : null;
   }
 
   async verifyPasswordCredentials(
     login: { friendCode?: string; username?: string },
     password: string,
-  ) {
-    let query: { friendCode: string } | { username: string } | null = null;
+  ): Promise<UserRecord | null> {
+    let whereClause: SQL | null = null;
     if (login.friendCode) {
       const friendCode = login.friendCode.trim();
-      query = FRIEND_CODE_RE.test(friendCode) ? { friendCode } : null;
+      whereClause = FRIEND_CODE_RE.test(friendCode)
+        ? eq(users.friendCode, friendCode)
+        : null;
     } else if (login.username) {
       try {
-        query = { username: this.normalizeUsername(login.username) };
+        whereClause = eq(
+          users.username,
+          this.normalizeUsername(login.username),
+        );
       } catch {
-        query = null;
+        whereClause = null;
       }
     }
-    if (!query) {
+    if (!whereClause) {
       return null;
     }
 
-    const doc = await this.userModel.findOne(query).select('+passwordHash');
-    if (!doc?.passwordHash) {
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(whereClause)
+      .limit(1);
+    if (!row?.passwordHash) {
       return null;
     }
 
-    const ok = await this.verifyPassword(password, doc.passwordHash);
+    const ok = await this.verifyPassword(password, row.passwordHash);
     if (!ok) {
       return null;
     }
 
-    const user = doc.toObject() as unknown as Record<string, unknown>;
-    delete user.passwordHash;
-    return user;
+    return toPublicUser(row);
   }
 
   /**
    * Look up a user by their bound cabinet (sdgb) userId. Used by the
    * QR-login flow's fast path: if the user has bound their cabinet id
-   * before, we skip the addRival → snapshot reverse-map dance and
+   * before, we skip the addRival -> snapshot reverse-map dance and
    * sign a token immediately.
    */
-  async findByCabinetUserId(cabinetUserId: number) {
-    const doc = await this.userModel.findOne({ cabinetUserId });
-    return doc ? doc.toObject() : null;
+  async findByCabinetUserId(cabinetUserId: number): Promise<UserRecord | null> {
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.cabinetUserId, cabinetUserId))
+      .limit(1);
+    return row ? toPublicUser(row) : null;
   }
 
   /**
-   * Hard-delete a user document. Caller (UsersController) is responsible
-   * for fanning out to the join-on-friendCode collections owned by other
-   * services (syncs, jobs) so we don't have to import those models here.
+   * Hard-delete a user row. Caller (AccountDeletionService) is responsible
+   * for fanning out to the join-on-friendCode tables owned by other
+   * services (sync_states, user_scores, score_changes, jobs).
    */
   async deleteAccount(id: string): Promise<{
     deleted: boolean;
     friendCode: string;
   }> {
-    if (!isValidObjectId(id)) {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
-    const user = await this.userModel.findById(id);
-    if (!user) {
+    const [deleted] = await this.pg.db
+      .delete(users)
+      .where(eq(users.id, id))
+      .returning({ friendCode: users.friendCode });
+    if (!deleted) {
       throw new NotFoundException('User not found');
     }
-    const friendCode = user.friendCode;
-    await this.userModel.deleteOne({ _id: id });
-    return { deleted: true, friendCode };
+    return { deleted: true, friendCode: deleted.friendCode };
   }
 
-  async getById(id: string) {
-    if (!isValidObjectId(id)) {
+  async getById(id: string): Promise<UserRecord> {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
 
-    const doc = await this.userModel.findById(id);
-    if (!doc) {
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    if (!row) {
       throw new NotFoundException('User not found');
     }
-    return doc.toObject();
+    return toPublicUser(row);
   }
 
-  async getByIdWithPasswordHash(id: string) {
-    if (!isValidObjectId(id)) {
+  async getByIdWithPasswordHash(id: string): Promise<UserRecordWithPassword> {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
 
-    const doc = await this.userModel.findById(id).select('+passwordHash');
-    if (!doc) {
+    const [row] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    if (!row) {
       throw new NotFoundException('User not found');
     }
-    return doc.toObject();
+    return toUserWithPassword(row);
   }
 
   async verifyAccountPassword(
@@ -171,21 +254,28 @@ export class UsersService {
     valid: boolean;
     passwordUpdatedAt: Date | null;
   }> {
-    if (!isValidObjectId(id)) {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
-    const doc = await this.userModel.findById(id).select('+passwordHash');
-    if (!doc) {
+    const [row] = await this.pg.db
+      .select({
+        passwordHash: users.passwordHash,
+        passwordUpdatedAt: users.passwordUpdatedAt,
+      })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
+    if (!row) {
       throw new NotFoundException('User not found');
     }
-    const hasPassword = !!doc.passwordHash;
+    const hasPassword = !!row.passwordHash;
     const valid = hasPassword
-      ? await this.verifyPassword(password, doc.passwordHash!)
+      ? await this.verifyPassword(password, row.passwordHash!)
       : false;
     return {
       hasPassword,
       valid,
-      passwordUpdatedAt: doc.passwordUpdatedAt ?? null,
+      passwordUpdatedAt: row.passwordUpdatedAt ?? null,
     };
   }
 
@@ -197,16 +287,60 @@ export class UsersService {
     profile?: UserNetProfile | null;
     /** QR-login flow seeds this so subsequent logins hit the fast path. */
     cabinetUserId?: number | null;
-  }) {
-    const created = await this.userModel.create({
-      friendCode: input.friendCode,
-      username: input.username ? this.normalizeUsername(input.username) : null,
-      divingFishImportToken: input.divingFishImportToken ?? null,
-      lxnsImportToken: input.lxnsImportToken ?? null,
-      profile: input.profile ?? null,
-      cabinetUserId: input.cabinetUserId ?? null,
-    });
-    return created.toObject();
+  }): Promise<UserRecord> {
+    const [created] = await this.pg.db
+      .insert(users)
+      .values({
+        id: newEntityId(),
+        friendCode: input.friendCode,
+        username: input.username
+          ? this.normalizeUsername(input.username)
+          : null,
+        divingFishImportToken: input.divingFishImportToken ?? null,
+        lxnsImportToken: input.lxnsImportToken ?? null,
+        profile: input.profile ?? null,
+        cabinetUserId: input.cabinetUserId ?? null,
+      })
+      .returning();
+    return toPublicUser(created);
+  }
+
+  /**
+   * Race-safe first-time user creation keyed on `users.friend_code`.
+   * Uses `ON CONFLICT (friend_code) DO NOTHING` + re-select so concurrent
+   * login requests never fail with `23505` (`users_friend_code_key`).
+   */
+  async findOrCreateByFriendCode(input: {
+    friendCode: string;
+    username?: string | null;
+    divingFishImportToken?: string | null;
+    lxnsImportToken?: string | null;
+    profile?: UserNetProfile | null;
+    cabinetUserId?: number | null;
+  }): Promise<{ user: UserRecord; created: boolean }> {
+    const [inserted] = await this.pg.db
+      .insert(users)
+      .values({
+        id: newEntityId(),
+        friendCode: input.friendCode,
+        username: input.username
+          ? this.normalizeUsername(input.username)
+          : null,
+        divingFishImportToken: input.divingFishImportToken ?? null,
+        lxnsImportToken: input.lxnsImportToken ?? null,
+        profile: input.profile ?? null,
+        cabinetUserId: input.cabinetUserId ?? null,
+      })
+      .onConflictDoNothing({ target: users.friendCode })
+      .returning();
+    if (inserted) {
+      return { user: toPublicUser(inserted), created: true };
+    }
+    const existing = await this.findByFriendCode(input.friendCode);
+    if (!existing) {
+      throw new NotFoundException('User not found');
+    }
+    return { user: existing, created: false };
   }
 
   async update(
@@ -219,12 +353,12 @@ export class UsersService {
       cabinetUserId?: number | null;
       autoUpdate?: boolean;
     },
-  ) {
-    if (!isValidObjectId(id)) {
+  ): Promise<UserRecord> {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
 
-    const updateDoc: Record<string, unknown> = {};
+    const updateDoc: Partial<typeof users.$inferInsert> = {};
     if ('username' in input) {
       updateDoc.username = input.username
         ? this.normalizeUsername(input.username)
@@ -245,33 +379,52 @@ export class UsersService {
     if ('autoUpdate' in input) {
       updateDoc.autoUpdate = !!input.autoUpdate;
     }
-    const updated = await this.userModel.findByIdAndUpdate(id, updateDoc, {
-      new: true,
-    });
+
+    if (Object.keys(updateDoc).length === 0) {
+      return this.getById(id);
+    }
+
+    let updated: UserRow | undefined;
+    try {
+      [updated] = await this.pg.db
+        .update(users)
+        .set(updateDoc)
+        .where(eq(users.id, id))
+        .returning();
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new ConflictException('用户名已被使用');
+      }
+      throw error;
+    }
 
     if (!updated) {
       throw new NotFoundException('User not found');
     }
 
-    return updated.toObject();
+    return toPublicUser(updated);
   }
 
   async bindCabinetUserIdIfUnbound(
     id: string,
     cabinetUserId: number,
   ): Promise<boolean> {
-    if (!isValidObjectId(id)) {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
-    const updated = await this.userModel.findOneAndUpdate(
-      { _id: id, cabinetUserId: null },
-      { $set: { cabinetUserId } },
-      { new: true },
-    );
+    const [updated] = await this.pg.db
+      .update(users)
+      .set({ cabinetUserId })
+      .where(and(eq(users.id, id), isNull(users.cabinetUserId)))
+      .returning({ id: users.id });
     if (updated) {
       return true;
     }
-    const current = await this.userModel.findById(id).select('cabinetUserId');
+    const [current] = await this.pg.db
+      .select({ cabinetUserId: users.cabinetUserId })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
     if (!current) {
       throw new NotFoundException('User not found');
     }
@@ -281,10 +434,29 @@ export class UsersService {
   async clearProberImportToken(
     friendCode: string,
     provider: 'divingFish' | 'lxns',
-  ): Promise<void> {
-    const field =
-      provider === 'divingFish' ? 'divingFishImportToken' : 'lxnsImportToken';
-    await this.userModel.updateOne({ friendCode }, { $set: { [field]: null } });
+    expectedToken?: string | null,
+  ): Promise<boolean> {
+    const column =
+      provider === 'divingFish'
+        ? users.divingFishImportToken
+        : users.lxnsImportToken;
+    const patch =
+      provider === 'divingFish'
+        ? { divingFishImportToken: null }
+        : { lxnsImportToken: null };
+    const whereClause =
+      expectedToken === undefined
+        ? eq(users.friendCode, friendCode)
+        : and(
+            eq(users.friendCode, friendCode),
+            expectedToken === null ? isNull(column) : eq(column, expectedToken),
+          );
+    const updated = await this.pg.db
+      .update(users)
+      .set(patch)
+      .where(whereClause)
+      .returning({ id: users.id });
+    return updated.length > 0;
   }
 
   /**
@@ -297,37 +469,27 @@ export class UsersService {
     rating: number;
     scoreVersion: number;
   }): Promise<boolean> {
-    const result = await this.userModel.updateOne(
-      {
-        friendCode: input.friendCode,
-        $or: [
-          { profileRatingScoreVersion: null },
-          { profileRatingScoreVersion: { $lte: input.scoreVersion } },
-        ],
-      },
+    const rows = await this.pg.query<{ friend_code: string }>(
+      `UPDATE users
+       SET profile = $2::jsonb
+         || COALESCE(
+              CASE WHEN jsonb_typeof(profile) = 'object' THEN profile ELSE '{}'::jsonb END,
+              '{}'::jsonb
+            )
+         || jsonb_build_object('rating', $3::double precision),
+           profile_rating_score_version = $4,
+           updated_at = now()
+       WHERE friend_code = $1
+         AND (profile_rating_score_version IS NULL OR profile_rating_score_version <= $4)
+       RETURNING friend_code`,
       [
-        {
-          $set: {
-            profile: {
-              $mergeObjects: [
-                EMPTY_USER_NET_PROFILE,
-                {
-                  $cond: [
-                    { $eq: [{ $type: '$profile' }, 'object'] },
-                    '$profile',
-                    {},
-                  ],
-                },
-                { rating: input.rating },
-              ],
-            },
-            profileRatingScoreVersion: input.scoreVersion,
-          },
-        },
+        input.friendCode,
+        JSON.stringify(EMPTY_USER_NET_PROFILE),
+        input.rating,
+        input.scoreVersion,
       ],
-      { updatePipeline: true },
     );
-    return (result.matchedCount ?? 0) > 0;
+    return rows.length > 0;
   }
 
   async setAccountPassword(
@@ -337,20 +499,24 @@ export class UsersService {
       currentPassword?: string;
       newPassword?: string;
     },
-  ) {
-    if (!isValidObjectId(id)) {
+  ): Promise<UserRecordWithPassword> {
+    if (!isEntityId(id)) {
       throw new NotFoundException('User not found');
     }
     if (input.username === undefined && input.newPassword === undefined) {
       throw new BadRequestException('username or newPassword is required');
     }
 
-    const user = await this.userModel.findById(id).select('+passwordHash');
+    const [user] = await this.pg.db
+      .select()
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1);
     if (!user) {
       throw new NotFoundException('User not found');
     }
 
-    const updateDoc: Record<string, unknown> = {};
+    const updateDoc: Partial<typeof users.$inferInsert> = {};
     const normalizedUsername =
       input.username !== undefined
         ? this.normalizeUsername(input.username)
@@ -373,7 +539,7 @@ export class UsersService {
     });
 
     if (usernameChanged && normalizedUsername) {
-      await this.ensureUsernameAvailable(normalizedUsername, user._id);
+      await this.ensureUsernameAvailable(normalizedUsername, user.id);
       updateDoc.username = normalizedUsername;
     }
 
@@ -383,18 +549,26 @@ export class UsersService {
     }
 
     if (Object.keys(updateDoc).length === 0) {
-      return user.toObject();
+      return toUserWithPassword(user);
     }
 
-    const updated = await this.userModel
-      .findByIdAndUpdate(id, updateDoc, {
-        new: true,
-      })
-      .select('+passwordHash');
+    let updated: UserRow | undefined;
+    try {
+      [updated] = await this.pg.db
+        .update(users)
+        .set(updateDoc)
+        .where(eq(users.id, id))
+        .returning();
+    } catch (error) {
+      if (isPgUniqueViolation(error)) {
+        throw new ConflictException('用户名已被使用');
+      }
+      throw error;
+    }
     if (!updated) {
       throw new NotFoundException('User not found');
     }
-    return updated.toObject();
+    return toUserWithPassword(updated);
   }
 
   private async verifyCurrentPasswordIfNeeded(input: {
@@ -420,12 +594,18 @@ export class UsersService {
 
   private async ensureUsernameAvailable(
     normalizedUsername: string,
-    currentUserId: unknown,
+    currentUserId: string,
   ): Promise<void> {
-    const existing = await this.userModel.exists({
-      _id: { $ne: currentUserId },
-      username: normalizedUsername,
-    });
+    const [existing] = await this.pg.db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          ne(users.id, currentUserId),
+          eq(users.username, normalizedUsername),
+        ),
+      )
+      .limit(1);
     if (existing) {
       throw new ConflictException('用户名已被使用');
     }
@@ -499,10 +679,9 @@ export class UsersService {
    *   - Only writes profile fields that are non-null in the input
    *     (preserves existing data when scrape returns null for a
    *     particular field).
-   *   - Skips rows where userName is null AND rating is null AND
-   *     all profile fields are null (nothing to write).
-   *   - Uses bulkWrite to keep this O(1) round-trips even with 100+
-   *     friends per bot.
+   *   - Skips rows where all profile fields are null (nothing to write).
+   *   - Uses a single parameterized UPDATE ... FROM unnest(...) round-trip
+   *     and skips writing rows whose JSONB profile would not change.
    */
   async patchProfilesFromFriendList(
     rows: ReadonlyArray<FriendListProfileRow>,
@@ -511,59 +690,114 @@ export class UsersService {
       return { matched: 0, modified: 0 };
     }
 
-    // Use $set on individual nested keys (e.g. profile.avatarUrl) so we
-    // don't clobber existing fields that aren't in the friend list scrape.
-    const ops: Array<{
-      updateOne: {
-        filter: { friendCode: string };
-        update: { $set: ProfileSetDoc };
-      };
-    }> = [];
+    const fallbackNow = new Date();
+    const entryByFriendCode = new Map<
+      string,
+      { patch: ProfilePatch; observedAt: Date; hasExplicitTs: boolean }
+    >();
     for (const r of rows) {
-      const set = this.buildFriendListProfileSet(r);
-      if (Object.keys(set).length === 0) {
+      const patch = this.buildFriendListProfilePatch(r);
+      if (Object.keys(patch).length === 0) {
         continue;
       }
-      ops.push({
-        updateOne: {
-          filter: { friendCode: r.friendCode },
-          update: { $set: set },
-          // upsert: false — only patch users that already exist
-        },
-      });
+      const parsedTs = parseObservedAt(r.observedAt);
+      const hasExplicitTs = parsedTs !== null;
+      const observedAt = parsedTs ?? fallbackNow;
+      const prev = entryByFriendCode.get(r.friendCode);
+      if (!prev) {
+        entryByFriendCode.set(r.friendCode, {
+          patch,
+          observedAt,
+          hasExplicitTs,
+        });
+        continue;
+      }
+      const incomingIsNewer =
+        (hasExplicitTs && !prev.hasExplicitTs) ||
+        (hasExplicitTs === prev.hasExplicitTs &&
+          observedAt.getTime() > prev.observedAt.getTime());
+      const sameTimestamp =
+        hasExplicitTs === prev.hasExplicitTs &&
+        observedAt.getTime() === prev.observedAt.getTime();
+      if (incomingIsNewer) {
+        entryByFriendCode.set(r.friendCode, {
+          patch,
+          observedAt,
+          hasExplicitTs,
+        });
+      } else if (sameTimestamp) {
+        entryByFriendCode.set(r.friendCode, {
+          patch: { ...prev.patch, ...patch },
+          observedAt,
+          hasExplicitTs,
+        });
+      }
     }
-    if (!ops.length) {
+    if (entryByFriendCode.size === 0) {
       return { matched: 0, modified: 0 };
     }
-    const result = await this.userModel.bulkWrite(ops, { ordered: false });
+
+    const friendCodes = [...entryByFriendCode.keys()].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    const patches = friendCodes.map((fc) =>
+      JSON.stringify(entryByFriendCode.get(fc)!.patch),
+    );
+    const observedAts = friendCodes.map((fc) =>
+      entryByFriendCode.get(fc)!.observedAt.toISOString(),
+    );
+    const updated = await this.pg.query<{ friend_code: string }>(
+      `UPDATE users AS u
+       SET profile = COALESCE(
+             CASE WHEN jsonb_typeof(u.profile) = 'object' THEN u.profile ELSE '{}'::jsonb END,
+             '{}'::jsonb
+           ) || v.patch,
+           friend_profile_updated_at = GREATEST(u.friend_profile_updated_at, v.observed_at),
+           updated_at = now()
+       FROM unnest($1::text[], $2::jsonb[], $3::timestamptz[]) AS v(friend_code, patch, observed_at)
+       WHERE u.friend_code = v.friend_code
+         AND (
+           u.friend_profile_updated_at IS NULL
+           OR v.observed_at >= u.friend_profile_updated_at
+         )
+         AND (
+           u.friend_profile_updated_at IS NULL
+           OR v.observed_at > u.friend_profile_updated_at
+           OR u.profile IS NULL
+           OR jsonb_typeof(u.profile) <> 'object'
+           OR (u.profile || v.patch) IS DISTINCT FROM u.profile
+         )
+       RETURNING u.friend_code`,
+      [friendCodes, patches, observedAts],
+    );
     return {
-      matched: result.matchedCount ?? 0,
-      modified: result.modifiedCount ?? 0,
+      matched: updated.length,
+      modified: updated.length,
     };
   }
 
-  private buildFriendListProfileSet(row: FriendListProfileRow): ProfileSetDoc {
-    const set: ProfileSetDoc = {};
+  private buildFriendListProfilePatch(row: FriendListProfileRow): ProfilePatch {
+    const patch: ProfilePatch = {};
     for (const [sourceKey, profileKey] of FRIEND_LIST_PROFILE_FIELDS) {
       const value = row[sourceKey];
       if (value !== null && value !== undefined) {
-        set[`profile.${profileKey}`] = value;
+        patch[profileKey] = value;
       }
     }
-    return set;
+    return patch;
   }
 
   /**
    * 更新用户最后活跃时间
    */
   async updateLastActiveAt(userId: string): Promise<void> {
-    if (!isValidObjectId(userId)) {
+    if (!isEntityId(userId)) {
       return;
     }
-    await this.userModel.updateOne(
-      { _id: userId },
-      { lastActiveAt: new Date() },
-    );
+    await this.pg.db
+      .update(users)
+      .set({ lastActiveAt: new Date() })
+      .where(eq(users.id, userId));
   }
 
   /**
@@ -579,62 +813,87 @@ export class UsersService {
     if (!friendCodes.length) {
       return [];
     }
-    const users = await this.userModel
-      .find({ friendCode: { $in: friendCodes } })
-      .select('friendCode lastActiveAt cabinetUserId')
-      .lean();
-    return users.map((u) => ({
+    const rows = await this.pg.db
+      .select({
+        friendCode: users.friendCode,
+        lastActiveAt: users.lastActiveAt,
+        cabinetUserId: users.cabinetUserId,
+      })
+      .from(users)
+      .where(inArray(users.friendCode, friendCodes));
+    return rows.map((u) => ({
       friendCode: u.friendCode,
       lastActiveAt: u.lastActiveAt ?? null,
       cabinetUserId: u.cabinetUserId ?? null,
     }));
   }
+
   /**
    * 获取所有开启了"自动更新"且已绑定 cabinetUserId 的用户。
    * 由 auto-update scheduler 每隔 AUTO_UPDATE_CRON 扫描调用。
    */
-  async getAutoUpdateUsers() {
-    return this.userModel
-      .find({ autoUpdate: true, cabinetUserId: { $ne: null } })
-      .select({ _id: 0, friendCode: 1, cabinetUserId: 1 })
-      .lean<Array<{ friendCode: string; cabinetUserId: number }>>();
+  async getAutoUpdateUsers(): Promise<
+    Array<{ friendCode: string; cabinetUserId: number }>
+  > {
+    const rows = await this.pg.db
+      .select({
+        friendCode: users.friendCode,
+        cabinetUserId: users.cabinetUserId,
+      })
+      .from(users)
+      .where(and(eq(users.autoUpdate, true), isNotNull(users.cabinetUserId)));
+    return rows.filter(
+      (r): r is { friendCode: string; cabinetUserId: number } =>
+        r.cabinetUserId !== null,
+    );
   }
 
   async countAutoUpdateUsers(): Promise<number> {
-    return this.userModel.countDocuments({
-      autoUpdate: true,
-      cabinetUserId: { $ne: null },
-    });
+    const [row] = await this.pg.db
+      .select({ count: count() })
+      .from(users)
+      .where(and(eq(users.autoUpdate, true), isNotNull(users.cabinetUserId)));
+    return Number(row?.count ?? 0);
   }
 
   async listUsersWithProberTokens(input: {
-    afterId?: Types.ObjectId | null;
+    afterId?: string | null;
     limit: number;
-  }) {
-    const docs = await this.userModel
-      .find({
-        ...(input.afterId ? { _id: { $gt: input.afterId } } : {}),
-        $or: [
-          { divingFishImportToken: { $type: 'string', $ne: '' } },
-          { lxnsImportToken: { $type: 'string', $ne: '' } },
-        ],
-      })
-      .sort({ _id: 1 })
-      .limit(Math.max(1, Math.min(1000, input.limit)))
+  }): Promise<
+    Array<{
+      id: string;
+      _id: string;
+      friendCode: string;
+      divingFishImportToken: string | null;
+      lxnsImportToken: string | null;
+    }>
+  > {
+    const tokenFilter = or(
+      and(
+        isNotNull(users.divingFishImportToken),
+        ne(users.divingFishImportToken, ''),
+      ),
+      and(isNotNull(users.lxnsImportToken), ne(users.lxnsImportToken, '')),
+    );
+    const whereClause = input.afterId
+      ? and(gt(users.id, String(input.afterId)), tokenFilter)
+      : tokenFilter;
+
+    const rows = await this.pg.db
       .select({
-        _id: 1,
-        friendCode: 1,
-        divingFishImportToken: 1,
-        lxnsImportToken: 1,
+        id: users.id,
+        friendCode: users.friendCode,
+        divingFishImportToken: users.divingFishImportToken,
+        lxnsImportToken: users.lxnsImportToken,
       })
-      .lean<
-        Array<{
-          _id: Types.ObjectId;
-          friendCode: string;
-          divingFishImportToken: string | null;
-          lxnsImportToken: string | null;
-        }>
-      >();
-    return docs;
+      .from(users)
+      .where(whereClause)
+      .orderBy(asc(users.id))
+      .limit(Math.max(1, Math.min(1000, input.limit)));
+
+    return rows.map((row) => ({
+      ...row,
+      _id: row.id,
+    }));
   }
 }

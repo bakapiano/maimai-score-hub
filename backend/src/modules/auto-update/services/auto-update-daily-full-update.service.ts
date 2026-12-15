@@ -1,20 +1,26 @@
+import { DXNET_ALL_DIFFICULTIES } from '@maimai-score-hub/shared';
 import {
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
-import { DXNET_ALL_DIFFICULTIES } from '@maimai-score-hub/shared';
+import { and, asc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+  scoreChanges,
+  users,
+  type AutoUpdateTaskRow,
+  type NewAutoUpdateTaskRow,
+} from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
-import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
-import { AutoUpdateProbeStateEntity } from '../schemas/auto-update-probe-state.schema';
-import { AutoUpdateRunEntity } from '../schemas/auto-update-run.schema';
-import { AutoUpdateTaskEntity } from '../schemas/auto-update-task.schema';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
 const CHINA_OFFSET_MS = 8 * 60 * 60_000;
@@ -74,14 +80,8 @@ export class AutoUpdateDailyFullUpdateService
   private drainRunning = false;
 
   constructor(
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly stateModel: Model<AutoUpdateProbeStateEntity>,
-    @InjectModel(AutoUpdateTaskEntity.name)
-    private readonly taskModel: Model<AutoUpdateTaskEntity>,
-    @InjectModel(AutoUpdateRunEntity.name)
-    private readonly runsModel: Model<AutoUpdateRunEntity>,
+    private readonly pg: PgService,
     private readonly jobs: JobService,
-    private readonly scoreChanges: ScoreChangeHistoryService,
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly leases: RedisLeaseService,
   ) {}
@@ -208,13 +208,18 @@ export class AutoUpdateDailyFullUpdateService
   ): Promise<number> {
     this.assertActive(outerSignal, leaseSignal);
     const bucketKey = `${DAILY_RUN_PREFIX}:${window.businessDate}`;
-    const existing = await this.runsModel.findOne({ bucketKey }).lean().exec();
+    const [existing] = await this.pg.db
+      .select()
+      .from(autoUpdateRuns)
+      .where(eq(autoUpdateRuns.bucketKey, bucketKey))
+      .limit(1);
     if (existing?.status === 'completed') {
       return 0;
     }
     if (!existing) {
-      try {
-        await this.runsModel.create({
+      const inserted = await this.pg.db
+        .insert(autoUpdateRuns)
+        .values({
           bucketKey,
           triggeredAt: now,
           ranOn: process.env.HOSTNAME || 'unknown',
@@ -223,31 +228,51 @@ export class AutoUpdateDailyFullUpdateService
           triggered: 0,
           skippedNoChange: 0,
           failed: 0,
-        });
-      } catch (error) {
-        if (this.isDuplicateKey(error)) {
-          return 0;
-        }
-        throw error;
+        })
+        .onConflictDoNothing()
+        .returning({ bucketKey: autoUpdateRuns.bucketKey });
+      if (inserted.length === 0) {
+        return 0;
       }
     }
 
-    const changedFriendCodes =
-      await this.scoreChanges.distinctFriendCodesObservedBetween(
-        window.start,
-        window.end,
+    const changed = this.pg.db
+      .selectDistinct({ friendCode: scoreChanges.friendCode })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, window.start),
+          lt(scoreChanges.observedAt, window.end),
+        ),
+      )
+      .as('changed');
+    const [changedSummary] = await this.pg.db
+      .select({
+        count: sql<number>`COUNT(DISTINCT ${scoreChanges.friendCode})::int`,
+      })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, window.start),
+          lt(scoreChanges.observedAt, window.end),
+        ),
       );
     this.assertActive(outerSignal, leaseSignal);
-    const states = changedFriendCodes.length
-      ? await this.stateModel
-          .find({
-            enabled: true,
-            friendCode: { $in: changedFriendCodes },
-          })
-          .select('friendCode cabinetUserId')
-          .lean<AutoUpdateProbeStateEntity[]>()
-          .exec()
-      : [];
+    const states = await this.pg.db
+      .select({
+        friendCode: autoUpdateProbeStates.friendCode,
+        cabinetUserId: autoUpdateProbeStates.cabinetUserId,
+      })
+      .from(autoUpdateProbeStates)
+      .innerJoin(
+        changed,
+        eq(autoUpdateProbeStates.friendCode, changed.friendCode),
+      )
+      .where(eq(autoUpdateProbeStates.enabled, true));
+    const changedCount = Math.max(
+      states.length,
+      Number(changedSummary?.count ?? states.length),
+    );
 
     for (
       let offset = 0;
@@ -256,55 +281,45 @@ export class AutoUpdateDailyFullUpdateService
     ) {
       this.assertActive(outerSignal, leaseSignal);
       const chunk = states.slice(offset, offset + TASK_STAGE_CHUNK_SIZE);
-      await this.taskModel.bulkWrite(
-        chunk.map((state) => ({
-          updateOne: {
-            filter: { id: this.taskId(window.businessDate, state.friendCode) },
-            update: {
-              $setOnInsert: {
-                id: this.taskId(window.businessDate, state.friendCode),
-                type: DAILY_TASK_TYPE,
-                friendCode: state.friendCode,
-                cabinetUserId: state.cabinetUserId,
-                status: 'queued',
-                priority: 0,
-                runAt: now,
-                attempts: 0,
-                lastError: null,
-                metrics: {
-                  businessDate: window.businessDate,
-                  windowStart: window.start.toISOString(),
-                  windowEnd: window.end.toISOString(),
-                  jobId: null,
-                  outcome: 'staged',
-                },
-                createdAt: now,
-              },
-            },
-            upsert: true,
-          },
-        })),
-        { ordered: false },
-      );
+      const rows: NewAutoUpdateTaskRow[] = chunk.map((state) => ({
+        id: this.taskId(window.businessDate, state.friendCode),
+        type: DAILY_TASK_TYPE,
+        friendCode: state.friendCode,
+        cabinetUserId: state.cabinetUserId,
+        status: 'queued',
+        priority: 0,
+        runAt: now,
+        attempts: 0,
+        lastError: null,
+        metrics: {
+          businessDate: window.businessDate,
+          windowStart: window.start.toISOString(),
+          windowEnd: window.end.toISOString(),
+          jobId: null,
+          outcome: 'staged',
+        },
+        createdAt: now,
+        updatedAt: now,
+      }));
+      await this.pg.db
+        .insert(autoUpdateTasks)
+        .values(rows)
+        .onConflictDoNothing();
     }
 
-    await this.runsModel.updateOne(
-      { bucketKey },
-      {
-        $set: {
-          status: 'completed',
-          totalUsers: states.length,
-          triggered: states.length,
-          skippedNoChange: Math.max(
-            0,
-            changedFriendCodes.length - states.length,
-          ),
-          failed: 0,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateRuns)
+      .set({
+        status: 'completed',
+        totalUsers: states.length,
+        triggered: states.length,
+        skippedNoChange: Math.max(0, changedCount - states.length),
+        failed: 0,
+      })
+      .where(eq(autoUpdateRuns.bucketKey, bucketKey));
+
     this.logger.log(
-      `daily full update staged date=${window.businessDate} changed=${changedFriendCodes.length} eligible=${states.length}`,
+      `daily full update staged date=${window.businessDate} changed=${changedCount} eligible=${states.length}`,
     );
     return states.length;
   }
@@ -313,12 +328,17 @@ export class AutoUpdateDailyFullUpdateService
     now: Date,
     signal?: AbortSignal,
   ): Promise<number> {
-    const tasks = await this.taskModel
-      .find({ type: DAILY_TASK_TYPE, status: 'processing' })
-      .sort({ updatedAt: 1 })
-      .limit(100)
-      .lean<AutoUpdateTaskEntity[]>()
-      .exec();
+    const tasks = await this.pg.db
+      .select()
+      .from(autoUpdateTasks)
+      .where(
+        and(
+          eq(autoUpdateTasks.type, DAILY_TASK_TYPE),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      )
+      .orderBy(asc(autoUpdateTasks.updatedAt))
+      .limit(100);
     let reconciled = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
@@ -330,7 +350,7 @@ export class AutoUpdateDailyFullUpdateService
   }
 
   private async reconcileTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
   ): Promise<boolean> {
     const trackedJobId = this.metricString(task, 'jobId');
@@ -350,7 +370,7 @@ export class AutoUpdateDailyFullUpdateService
   }
 
   private async reconcileTrackedJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     job: JobResponse,
     now: Date,
   ): Promise<boolean> {
@@ -379,76 +399,128 @@ export class AutoUpdateDailyFullUpdateService
     limit: number,
     signal?: AbortSignal,
   ): Promise<number> {
-    const tasks = await this.taskModel
-      .find({
-        type: DAILY_TASK_TYPE,
-        status: 'queued',
-        $or: [{ runAt: null }, { runAt: { $lte: now } }],
-      })
-      .sort({ runAt: 1, createdAt: 1 })
-      .limit(limit)
-      .lean<AutoUpdateTaskEntity[]>()
-      .exec();
+    const tasks = await this.pg.db
+      .select()
+      .from(autoUpdateTasks)
+      .where(
+        and(
+          eq(autoUpdateTasks.type, DAILY_TASK_TYPE),
+          eq(autoUpdateTasks.status, 'queued'),
+          or(isNull(autoUpdateTasks.runAt), lte(autoUpdateTasks.runAt, now)),
+        ),
+      )
+      .orderBy(asc(autoUpdateTasks.runAt), asc(autoUpdateTasks.createdAt))
+      .limit(limit);
     let dispatched = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
+      if (!(await this.isTaskStillEligible(task))) {
+        await this.cancelOptedOutTask(task, 'queued');
+        continue;
+      }
       const claimed = await this.claimTask(task.id, now);
       if (!claimed) {
         continue;
       }
-      await this.dispatchTask(claimed, now);
-      dispatched++;
+      if (await this.dispatchTask(claimed, now)) {
+        dispatched++;
+      }
     }
     return dispatched;
+  }
+
+  private async isTaskStillEligible(task: AutoUpdateTaskRow): Promise<boolean> {
+    const [eligible] = await this.pg.db
+      .select({ friendCode: autoUpdateProbeStates.friendCode })
+      .from(autoUpdateProbeStates)
+      .innerJoin(users, eq(users.friendCode, autoUpdateProbeStates.friendCode))
+      .where(
+        and(
+          eq(autoUpdateProbeStates.friendCode, task.friendCode),
+          eq(autoUpdateProbeStates.cabinetUserId, task.cabinetUserId),
+          eq(autoUpdateProbeStates.enabled, true),
+          eq(users.autoUpdate, true),
+        ),
+      )
+      .limit(1);
+    return Boolean(eligible);
+  }
+
+  private async cancelOptedOutTask(
+    task: AutoUpdateTaskRow,
+    expectedStatus: 'queued' | 'processing',
+  ): Promise<void> {
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'canceled',
+        runAt: null,
+        lastError: 'auto_update disabled by user',
+        metrics: {
+          ...(task.metrics ?? {}),
+          jobId: null,
+          outcome: 'canceled_opted_out',
+        },
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, expectedStatus),
+        ),
+      );
   }
 
   private async claimTask(
     taskId: string,
     now: Date,
-  ): Promise<AutoUpdateTaskEntity | null> {
-    return this.taskModel
-      .findOneAndUpdate(
-        {
-          id: taskId,
-          type: DAILY_TASK_TYPE,
-          status: 'queued',
-          $or: [{ runAt: null }, { runAt: { $lte: now } }],
-        },
-        {
-          $set: { status: 'processing', runAt: null, lastError: null },
-          $inc: { attempts: 1 },
-        },
-        { new: true },
+  ): Promise<AutoUpdateTaskRow | null> {
+    const [claimed] = await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'processing',
+        runAt: null,
+        lastError: null,
+        attempts: sql`${autoUpdateTasks.attempts} + 1`,
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, taskId),
+          eq(autoUpdateTasks.type, DAILY_TASK_TYPE),
+          eq(autoUpdateTasks.status, 'queued'),
+          or(isNull(autoUpdateTasks.runAt), lte(autoUpdateTasks.runAt, now)),
+        ),
       )
-      .lean<AutoUpdateTaskEntity>()
-      .exec();
+      .returning();
+    return claimed ?? null;
   }
 
   private async dispatchTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
+      if (!(await this.isTaskStillEligible(task))) {
+        await this.cancelOptedOutTask(task, 'processing');
+        return false;
+      }
       const recovered = await this.jobs.findLatestDailyFullUpdate(task.id);
       if (recovered && !['failed', 'canceled'].includes(recovered.status)) {
         await this.trackOrComplete(task, recovered, 'recovered');
-        return;
+        return true;
       }
       const active = await this.jobs.getActiveFullUpdateScoreByFriendCode(
         task.friendCode,
       );
       if (active) {
         await this.trackOrComplete(task, active, 'covered_by_active');
-        return;
+        return true;
       }
       const { jobId } = await this.jobs.create({
         friendCode: task.friendCode,
         jobType: 'update_score',
         source: 'auto_update',
+        expectedCabinetUserId: task.cabinetUserId,
         diffsToScrape: [...DXNET_ALL_DIFFICULTIES],
-        // Daily candidates come from Rival-observed score changes. Achievement
-        // and DX score are already current; this sweep only fills FC/FS across
-        // every difficulty and therefore needs a single score type.
         fcfsOnly: true,
         cancelActiveJobs: false,
         context: {
@@ -460,13 +532,19 @@ export class AutoUpdateDailyFullUpdateService
         },
       });
       await this.trackJob(task, jobId, 'created');
+      return true;
     } catch (error) {
+      if (error instanceof DxnetAutoUpdateIneligibleException) {
+        await this.cancelOptedOutTask(task, 'processing');
+        return false;
+      }
       await this.requeueOrFail(task, now, this.errorMessage(error));
+      return false;
     }
   }
 
   private async trackOrComplete(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     job: JobResponse,
     outcome: string,
   ): Promise<void> {
@@ -478,67 +556,76 @@ export class AutoUpdateDailyFullUpdateService
   }
 
   private async trackJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     jobId: string,
     outcome: string,
   ): Promise<void> {
-    await this.taskModel.updateOne(
-      { id: task.id, status: 'processing' },
-      {
-        $set: {
-          metrics: { ...(task.metrics ?? {}), jobId, outcome },
-          lastError: null,
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        metrics: { ...(task.metrics ?? {}), jobId, outcome },
+        lastError: null,
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
   private async markTaskCompleted(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     jobId: string,
     outcome = 'completed',
   ): Promise<void> {
-    await this.taskModel.updateOne(
-      { id: task.id, status: 'processing' },
-      {
-        $set: {
-          status: 'completed',
-          runAt: null,
-          lastError: null,
-          metrics: { ...(task.metrics ?? {}), jobId, outcome },
-        },
-      },
-    );
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'completed',
+        runAt: null,
+        lastError: null,
+        metrics: { ...(task.metrics ?? {}), jobId, outcome },
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
   private async requeueOrFail(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
     error: string,
     previousJobId?: string,
   ): Promise<void> {
     const terminal = task.attempts >= this.timing.dailyFullUpdateMaxAttempts;
-    await this.taskModel.updateOne(
-      { id: task.id, status: 'processing' },
-      {
-        $set: {
-          status: terminal ? 'failed' : 'queued',
-          runAt: terminal
-            ? null
-            : new Date(now.getTime() + this.timing.dailyFullUpdateRetryMs),
-          lastError: error,
-          metrics: {
-            ...(task.metrics ?? {}),
-            jobId: null,
-            ...(previousJobId ? { previousJobId } : {}),
-            outcome: terminal ? 'failed' : 'retry_scheduled',
-          },
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: terminal ? 'failed' : 'queued',
+        runAt: terminal
+          ? null
+          : new Date(now.getTime() + this.timing.dailyFullUpdateRetryMs),
+        lastError: error,
+        metrics: {
+          ...(task.metrics ?? {}),
+          jobId: null,
+          ...(previousJobId ? { previousJobId } : {}),
+          outcome: terminal ? 'failed' : 'retry_scheduled',
         },
-      },
-    );
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
-  private metricString(task: AutoUpdateTaskEntity, key: string): string | null {
+  private metricString(task: AutoUpdateTaskRow, key: string): string | null {
     const value = task.metrics?.[key];
     return typeof value === 'string' ? value : null;
   }
@@ -551,10 +638,6 @@ export class AutoUpdateDailyFullUpdateService
     for (const signal of signals) {
       signal?.throwIfAborted();
     }
-  }
-
-  private isDuplicateKey(error: unknown): boolean {
-    return this.errorMessage(error).includes('E11000');
   }
 
   private errorMessage(error: unknown): string {

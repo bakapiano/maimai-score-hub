@@ -1,12 +1,12 @@
-import {
-  type SdgbFailureClass,
-  type SdgbJobEntity,
-  type SdgbJobStage,
-  type SdgbJobStatus,
-  type SdgbJobType,
-  type SdgbSessionCleanupStatus,
-  type SdgbWorkerLane as StoredSdgbWorkerLane,
-} from '../schemas/sdgb-job.schema';
+import type {
+  SdgbFailureClass,
+  SdgbJobEntity,
+  SdgbJobStage,
+  SdgbJobStatus,
+  SdgbJobType,
+  SdgbSessionCleanupStatus,
+  SdgbWorkerLane as StoredSdgbWorkerLane,
+} from '../sdgb-job.types';
 
 export interface SdgbJobView {
   id: string;

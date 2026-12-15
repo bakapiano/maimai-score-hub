@@ -1,14 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { randomUUID } from 'node:crypto';
-import type { Model } from 'mongoose';
 import { DXNET_PRIORITY } from '@maimai-score-hub/shared';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { and, desc, eq, gt, inArray, or } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 
-import {
-  SdgbJobEntity,
-  type SdgbJobDocument,
-} from '../schemas/sdgb-job.schema';
+import { PgService } from '../../../common/pg/pg.service';
+import { ACTIVE_QUEUE_STATUSES, sdgbJobs } from '../../../common/pg/schema';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
+import type { SdgbJobEntity } from '../sdgb-job.types';
 import { toSdgbJobView as toView, type SdgbJobView } from './sdgb-job.view';
 import {
   SdgbNatsMusicScoreRunnerService,
@@ -24,14 +22,17 @@ export type { SdgbJobView } from './sdgb-job.view';
 /**
  * Durable session store and NATS execution coordinator for stateful
  * `get_music_score` cabinet QR syncs (~113/day). All stateless SDGB RPCs
- * (`scan_qr`, `add_rival`, `get_rival_hash`, `get_user_map`) bypass MongoDB
+ * (`scan_qr`, `add_rival`, `get_rival_hash`, `get_user_map`) bypass PostgreSQL
  * completely through `SdgbJobDispatcher` over NATS Core.
  */
+const SDGB_QUEUED_LEASE_MS = 30_000;
+
 @Injectable()
 export class SdgbJobService {
+  private readonly logger = new Logger(SdgbJobService.name);
+
   constructor(
-    @InjectModel(SdgbJobEntity.name)
-    private readonly model: Model<SdgbJobDocument>,
+    private readonly pg: PgService,
     private readonly observability: ObservabilityIngestService,
     private readonly natsMusicScore: SdgbNatsMusicScoreRunnerService,
   ) {}
@@ -58,43 +59,52 @@ export class SdgbJobService {
     const id = randomUUID();
     const now = new Date();
     const priority = input.priority ?? DXNET_PRIORITY.immediate;
-    const doc = await this.model.create({
-      id,
-      jobType: 'get_music_score',
-      lane: 'interactive',
-      routingVersion: 2,
-      priority,
-      idempotencyKey: input.idempotencyKey ?? null,
-      status: 'queued',
-      stage: 'queued',
-      cleanupStatus: 'not_required',
-      cleanupErrorCode: null,
-      cleanupUpdatedAt: null,
-      cleanupBlockedUntil: null,
-      progress: null,
-      payload: input.payload,
-      result: null,
-      error: null,
-      errorCode: null,
-      executing: false,
-      claimedAt: null,
-      executionToken: null,
-      executionWorkerId: null,
-      executionMembershipEpoch: null,
-      executionNetworkEpoch: null,
-      attempt: 0,
-      maxAttempts: 1,
-      retryAt: null,
-      retryReason: null,
-      failureClass: null,
-      lastWorkerId: null,
-      outcomeUnknown: false,
-      requesterTag: input.requesterTag ?? null,
-      ownerUserId: input.ownerUserId ?? null,
-      ownerFriendCode: input.ownerFriendCode ?? null,
+    const [entity] = await this.pg.db
+      .insert(sdgbJobs)
+      .values({
+        id,
+        jobType: 'get_music_score',
+        lane: 'interactive',
+        routingVersion: 2,
+        priority,
+        idempotencyKey: input.idempotencyKey ?? null,
+        status: 'queued',
+        stage: 'queued',
+        cleanupStatus: 'not_required',
+        cleanupErrorCode: null,
+        cleanupUpdatedAt: null,
+        cleanupBlockedUntil: null,
+        progress: null,
+        payload: input.payload,
+        result: null,
+        error: null,
+        errorCode: null,
+        executing: false,
+        claimedAt: null,
+        executionToken: null,
+        leaseExpiresAt: new Date(now.getTime() + SDGB_QUEUED_LEASE_MS),
+        executionWorkerId: null,
+        executionMembershipEpoch: null,
+        executionNetworkEpoch: null,
+        attempt: 0,
+        maxAttempts: 1,
+        retryAt: null,
+        retryReason: null,
+        failureClass: null,
+        lastWorkerId: null,
+        outcomeUnknown: false,
+        requesterTag: input.requesterTag ?? null,
+        ownerUserId: input.ownerUserId ?? null,
+        ownerFriendCode: input.ownerFriendCode ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    void this.natsMusicScore.startExecution(entity).catch((err: unknown) => {
+      this.logger.error(
+        `unhandled SDGB music-score execution error job=${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     });
-    const entity = doc.toObject() as SdgbJobEntity;
-    void this.natsMusicScore.startExecution(entity);
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId: id,
@@ -111,7 +121,11 @@ export class SdgbJobService {
   }
 
   async getEntity(jobId: string): Promise<SdgbJobEntity> {
-    const doc = await this.model.findOne({ id: jobId }).lean<SdgbJobEntity>();
+    const [doc] = await this.pg.db
+      .select()
+      .from(sdgbJobs)
+      .where(eq(sdgbJobs.id, jobId))
+      .limit(1);
     if (!doc) {
       throw new NotFoundException('Sdgb job not found');
     }
@@ -123,9 +137,11 @@ export class SdgbJobService {
   }
 
   async getOwned(jobId: string, ownerUserId: string): Promise<SdgbJobView> {
-    const doc = await this.model
-      .findOne({ id: jobId, ownerUserId })
-      .lean<SdgbJobEntity>();
+    const [doc] = await this.pg.db
+      .select()
+      .from(sdgbJobs)
+      .where(and(eq(sdgbJobs.id, jobId), eq(sdgbJobs.ownerUserId, ownerUserId)))
+      .limit(1);
     if (!doc) {
       throw new NotFoundException('Sdgb job not found');
     }
@@ -134,21 +150,25 @@ export class SdgbJobService {
 
   async getActiveOwned(ownerUserId: string): Promise<SdgbJobView | null> {
     const now = new Date();
-    const doc = await this.model
-      .findOne({
-        ownerUserId,
-        jobType: 'get_music_score',
-        $or: [
-          { status: { $in: ['queued', 'processing'] } },
-          { cleanupStatus: 'pending' },
-          {
-            cleanupStatus: 'unconfirmed',
-            cleanupBlockedUntil: { $gt: now },
-          },
-        ],
-      })
-      .sort({ createdAt: -1 })
-      .lean<SdgbJobEntity>();
+    const [doc] = await this.pg.db
+      .select()
+      .from(sdgbJobs)
+      .where(
+        and(
+          eq(sdgbJobs.ownerUserId, ownerUserId),
+          eq(sdgbJobs.jobType, 'get_music_score'),
+          or(
+            inArray(sdgbJobs.status, [...ACTIVE_QUEUE_STATUSES]),
+            eq(sdgbJobs.cleanupStatus, 'pending'),
+            and(
+              eq(sdgbJobs.cleanupStatus, 'unconfirmed'),
+              gt(sdgbJobs.cleanupBlockedUntil, now),
+            ),
+          ),
+        ),
+      )
+      .orderBy(desc(sdgbJobs.createdAt))
+      .limit(1);
     return doc ? toView(doc) : null;
   }
 

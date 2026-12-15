@@ -1,11 +1,15 @@
 import { getJobTypePriority } from '@maimai-score-hub/shared';
 
+import type { JobRow } from '../../../common/pg/schema';
 import type { JobResponse, WorkerJobResponse } from '../job.types';
-import type { JobEntity } from '../schemas/job.schema';
+
+function toIsoString(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : value;
+}
 
 // Nullish defaults are field serialization, not control-flow branches.
 // eslint-disable-next-line complexity
-export function toJobResponse(job: JobEntity): JobResponse {
+export function toJobResponse(job: JobRow): JobResponse {
   if (!job.friendCode) {
     throw new Error(`Internal DXNet job ${job.id} has no public friendCode`);
   }
@@ -19,7 +23,7 @@ export function toJobResponse(job: JobEntity): JobResponse {
     friendRequestWaitStartedAt: job.friendRequestWaitStartedAt ?? null,
     status: job.status,
     stage: job.stage,
-    profile: job.profile,
+    profile: job.profile ?? undefined,
     scoreProgress: job.scoreProgress ?? null,
     updateScoreDuration: job.updateScoreDuration ?? null,
     diffsToScrape: job.diffsToScrape ?? null,
@@ -39,7 +43,7 @@ export function toJobResponse(job: JobEntity): JobResponse {
 
 // Nullish defaults are field serialization, not control-flow branches.
 // eslint-disable-next-line complexity
-export function toWorkerJobResponse(job: JobEntity): WorkerJobResponse {
+export function toWorkerJobResponse(job: JobRow): WorkerJobResponse {
   const base = {
     id: job.id,
     friendCode: job.friendCode ?? null,
@@ -50,7 +54,7 @@ export function toWorkerJobResponse(job: JobEntity): WorkerJobResponse {
     friendRequestWaitStartedAt: job.friendRequestWaitStartedAt ?? null,
     status: job.status,
     stage: job.stage,
-    profile: job.profile,
+    profile: job.profile ?? undefined,
     result: job.result,
     scoreProgress: job.scoreProgress ?? null,
     updateScoreDuration: job.updateScoreDuration ?? null,
@@ -68,7 +72,7 @@ export function toWorkerJobResponse(job: JobEntity): WorkerJobResponse {
     execution: job.execution
       ? {
           ...job.execution,
-          startedAt: job.execution.startedAt.toISOString(),
+          startedAt: toIsoString(job.execution.startedAt),
         }
       : null,
     createdAt: job.createdAt.toISOString(),

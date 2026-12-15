@@ -1,51 +1,190 @@
-/* eslint-disable @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment */
+/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment */
+import { PgDialect } from 'drizzle-orm/pg-core';
+
+import {
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+  scoreChanges,
+} from '../../../common/pg/schema';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import {
   AutoUpdateDailyFullUpdateService,
   dailyFullUpdateWindow,
 } from './auto-update-daily-full-update.service';
 
-function queryResult<T>(value: T) {
-  const query: Record<string, jest.Mock> = {};
-  query.select = jest.fn(() => query);
-  query.sort = jest.fn(() => query);
-  query.limit = jest.fn(() => query);
-  query.lean = jest.fn(() => query);
-  query.exec = jest.fn().mockResolvedValue(value);
-  return query;
+function makeSelectBuilder(rows: unknown[], onLimit?: (n: number) => void) {
+  const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+    from: jest.fn(() => builder),
+    where: jest.fn(() => builder),
+    orderBy: jest.fn(() => builder),
+    limit: jest.fn((n: number) => {
+      onLimit?.(n);
+      return builder;
+    }),
+    then: (onfulfilled, onrejected) =>
+      Promise.resolve(rows).then(onfulfilled, onrejected),
+  } as never;
+  return builder;
 }
 
 function createHarness(input?: {
   processingTasks?: Record<string, unknown>[];
   queuedTasks?: Record<string, unknown>[];
   eligibleStates?: Record<string, unknown>[];
+  dispatchEligibleFriendCodes?: string[];
+  changedCount?: number;
   dailyRun?: Record<string, unknown> | null;
   activeCount?: number;
   leaseAcquired?: boolean;
 }) {
-  const processingQuery = queryResult(input?.processingTasks ?? []);
-  const queuedQuery = queryResult(input?.queuedTasks ?? []);
-  const stateQuery = queryResult(input?.eligibleStates ?? []);
-  const runQuery = queryResult(input?.dailyRun ?? null);
-  const claimed = new Map(
-    (input?.queuedTasks ?? []).map((task) => [String(task.id), task]),
-  );
-  const stateModel = { find: jest.fn(() => stateQuery) };
-  const taskModel = {
-    bulkWrite: jest.fn().mockResolvedValue({ upsertedCount: 0 }),
-    find: jest
-      .fn()
-      .mockReturnValueOnce(processingQuery)
-      .mockReturnValueOnce(queuedQuery),
-    findOneAndUpdate: jest.fn((filter: { id: string }) =>
-      queryResult(claimed.get(filter.id) ?? null),
-    ),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+  let taskSelectCall = 0;
+  let queuedLimit: number | null = null;
+  const queuedList = [...(input?.queuedTasks ?? [])];
+  const insertedRuns: unknown[] = [];
+  const insertedTasks: unknown[] = [];
+  const updatedRuns: unknown[] = [];
+  const updatedTasks: unknown[] = [];
+  const updatedStates: unknown[] = [];
+  const innerJoinCalls: unknown[][] = [];
+  const whereClauses: unknown[] = [];
+
+  const resolveProbeStateRows = (): unknown[] => {
+    if (
+      input?.dispatchEligibleFriendCodes !== undefined &&
+      taskSelectCall > 0
+    ) {
+      return input.dispatchEligibleFriendCodes.map((friendCode) => ({
+        friendCode,
+      }));
+    }
+    if (input?.eligibleStates !== undefined) {
+      return input.eligibleStates;
+    }
+    return taskSelectCall > 0 ? [{ friendCode: 'eligible' }] : [];
   };
-  const runsModel = {
-    findOne: jest.fn(() => runQuery),
-    create: jest.fn().mockResolvedValue({}),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+
+  const resolveSelectRows = (table: unknown): unknown[] => {
+    if (table === autoUpdateRuns) {
+      return input?.dailyRun ? [input.dailyRun] : [];
+    }
+    if (table === scoreChanges) {
+      return [
+        { count: input?.changedCount ?? input?.eligibleStates?.length ?? 0 },
+      ];
+    }
+    if (table === autoUpdateProbeStates) {
+      return resolveProbeStateRows();
+    }
+    if (table === autoUpdateTasks) {
+      const rows =
+        taskSelectCall === 0
+          ? (input?.processingTasks ?? [])
+          : (input?.queuedTasks ?? []);
+      taskSelectCall += 1;
+      return rows;
+    }
+    return [];
   };
+
+  const db = {
+    selectDistinct: jest.fn(() => {
+      const builder: Record<string, jest.Mock> = {
+        from: jest.fn(() => builder),
+        where: jest.fn((clause: unknown) => {
+          whereClauses.push(clause);
+          return builder;
+        }),
+        as: jest.fn((alias: string) => ({
+          alias,
+          friendCode: scoreChanges.friendCode,
+        })),
+      };
+      return builder;
+    }),
+    select: jest.fn(() => {
+      let table: unknown = null;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        from: jest.fn((t: unknown) => {
+          table = t;
+          return builder;
+        }),
+        innerJoin: jest.fn((...args: unknown[]) => {
+          innerJoinCalls.push(args);
+          return builder;
+        }),
+        where: jest.fn((clause: unknown) => {
+          whereClauses.push(clause);
+          return builder;
+        }),
+        orderBy: jest.fn(() => builder),
+        limit: jest.fn((n: number) => {
+          if (table === autoUpdateTasks && taskSelectCall === 1) {
+            queuedLimit = n;
+          }
+          return builder;
+        }),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve(resolveSelectRows(table)).then(
+            onfulfilled,
+            onrejected,
+          ),
+      } as never;
+      return builder;
+    }),
+    insert: jest.fn((table: unknown) => {
+      let vals: unknown;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        values: jest.fn((v: unknown) => {
+          vals = v;
+          if (table === autoUpdateRuns) {
+            insertedRuns.push(v);
+          } else if (table === autoUpdateTasks) {
+            insertedTasks.push(v);
+          }
+          return builder;
+        }),
+        onConflictDoNothing: jest.fn(() => builder),
+        returning: jest.fn(() =>
+          Promise.resolve(Array.isArray(vals) ? vals : [vals]),
+        ),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
+    update: jest.fn((table: unknown) => {
+      let patch: unknown;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        set: jest.fn((p: unknown) => {
+          patch = p;
+          if (table === autoUpdateRuns) {
+            updatedRuns.push(p);
+          } else if (table === autoUpdateTasks) {
+            updatedTasks.push(p);
+          } else if (table === autoUpdateProbeStates) {
+            updatedStates.push(p);
+          }
+          return builder;
+        }),
+        where: jest.fn(() => builder),
+        returning: jest.fn(() => {
+          if (table === autoUpdateTasks) {
+            const next = queuedList.shift();
+            return Promise.resolve(
+              next ? [{ ...next, ...(patch as object) }] : [],
+            );
+          }
+          return Promise.resolve([]);
+        }),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
+  };
+  const pg = { db };
+
   const jobs = {
     countActiveUpdateScoreBySource: jest
       .fn()
@@ -58,11 +197,6 @@ function createHarness(input?: {
       .mockImplementation(({ friendCode }: { friendCode: string }) =>
         Promise.resolve({ jobId: `job-${friendCode}` }),
       ),
-  };
-  const scoreChanges = {
-    distinctFriendCodesObservedBetween: jest
-      .fn()
-      .mockResolvedValue(['friend-a', 'friend-b']),
   };
   const timing = {
     dailyFullUpdateHour: 1,
@@ -97,27 +231,30 @@ function createHarness(input?: {
     ),
   };
   const service = new AutoUpdateDailyFullUpdateService(
-    stateModel as any,
-    taskModel as any,
-    runsModel as any,
+    pg as any,
     jobs as any,
-    scoreChanges as any,
     timing as any,
     leases as any,
   );
   return {
     service,
-    stateModel,
-    stateQuery,
-    taskModel,
-    queuedQuery,
-    runsModel,
+    db,
+    insertedRuns,
+    insertedTasks,
+    updatedRuns,
+    updatedTasks,
+    updatedStates,
+    innerJoinCalls,
+    whereClauses,
+    getQueuedLimit: () => queuedLimit,
     jobs,
-    scoreChanges,
     timing,
     leases,
   };
 }
+
+// Keep unused helper reference clean
+void makeSelectBuilder;
 
 describe('dailyFullUpdateWindow', () => {
   it('opens at 01:00 China time for the previous UTC+8 calendar day', () => {
@@ -135,74 +272,81 @@ describe('dailyFullUpdateWindow', () => {
 });
 
 describe('AutoUpdateDailyFullUpdateService staging', () => {
-  it('stages one deterministic task per eligible changed user', async () => {
-    const { service, taskModel, runsModel, scoreChanges } = createHarness({
+  it('stages one deterministic task per eligible changed user using an in-DB JOIN (C5)', async () => {
+    const {
+      service,
+      db,
+      insertedRuns,
+      insertedTasks,
+      updatedRuns,
+      innerJoinCalls,
+      whereClauses,
+    } = createHarness({
       eligibleStates: [
         { friendCode: 'friend-a', cabinetUserId: 101 },
         { friendCode: 'friend-b', cabinetUserId: 102 },
       ],
+      changedCount: 5,
     });
 
     const result = await service.run(new Date('2026-08-17T18:00:00.000Z'));
 
     expect(result.businessDate).toBe('2026-08-17');
     expect(result.staged).toBe(2);
-    expect(
-      scoreChanges.distinctFriendCodesObservedBetween,
-    ).toHaveBeenCalledWith(
-      new Date('2026-08-16T16:00:00.000Z'),
-      new Date('2026-08-17T16:00:00.000Z'),
-    );
-    expect(taskModel.bulkWrite).toHaveBeenCalledWith(
+    expect(db.selectDistinct).toHaveBeenCalledTimes(1);
+    expect(innerJoinCalls).toHaveLength(1);
+    const dialect = new PgDialect();
+    const joinWhereSql = dialect.sqlToQuery(whereClauses[1] as never);
+    expect(joinWhereSql.sql).toContain('"score_changes"."observed_at" >=');
+    expect(joinWhereSql.sql).toContain('"score_changes"."observed_at" <');
+    expect(joinWhereSql.params).toEqual([
+      '2026-08-16T16:00:00.000Z',
+      '2026-08-17T16:00:00.000Z',
+    ]);
+    expect(insertedTasks[0]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          updateOne: expect.objectContaining({
-            filter: { id: 'daily-full-update:2026-08-17:friend-a' },
-            upsert: true,
-          }),
+          id: 'daily-full-update:2026-08-17:friend-a',
+          status: 'queued',
         }),
       ]),
-      { ordered: false },
     );
-    expect(runsModel.create).toHaveBeenCalledWith(
+    expect(insertedRuns[0]).toEqual(
       expect.objectContaining({
         bucketKey: 'daily-full-update:2026-08-17',
         status: 'running',
       }),
     );
-    expect(runsModel.updateOne).toHaveBeenCalledWith(
-      { bucketKey: 'daily-full-update:2026-08-17' },
+    expect(updatedRuns[0]).toEqual(
       expect.objectContaining({
-        $set: expect.objectContaining({ status: 'completed', totalUsers: 2 }),
+        status: 'completed',
+        totalUsers: 2,
+        skippedNoChange: 3,
       }),
     );
   });
 
   it('lets the daily lease owner alone stage the business date', async () => {
-    const { service, runsModel, scoreChanges } = createHarness({
+    const { service, db } = createHarness({
       leaseAcquired: false,
     });
 
     const result = await service.run(new Date('2026-08-17T18:00:00.000Z'));
 
     expect(result.staged).toBe(0);
-    expect(runsModel.findOne).not.toHaveBeenCalled();
-    expect(
-      scoreChanges.distinctFriendCodesObservedBetween,
-    ).not.toHaveBeenCalled();
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.selectDistinct).not.toHaveBeenCalled();
   });
 
   it('uses the completed daily run marker as the once-per-day fence', async () => {
-    const { service, scoreChanges, taskModel } = createHarness({
+    const { service, db, insertedTasks } = createHarness({
       dailyRun: { status: 'completed' },
     });
 
     await service.run(new Date('2026-08-17T18:05:00.000Z'));
 
-    expect(
-      scoreChanges.distinctFriendCodesObservedBetween,
-    ).not.toHaveBeenCalled();
-    expect(taskModel.bulkWrite).not.toHaveBeenCalled();
+    expect(db.selectDistinct).not.toHaveBeenCalled();
+    expect(insertedTasks).toHaveLength(0);
   });
 });
 
@@ -226,7 +370,7 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
         metrics: { businessDate: '2026-08-16' },
       },
     ];
-    const { service, queuedQuery, jobs } = createHarness({
+    const { service, getQueuedLimit, jobs } = createHarness({
       queuedTasks: tasks,
       activeCount: 6,
     });
@@ -238,7 +382,7 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
     expect(jobs.countActiveUpdateScoreBySource).toHaveBeenCalledWith(
       'auto_update_daily_full_update',
     );
-    expect(queuedQuery.limit).toHaveBeenCalledWith(2);
+    expect(getQueuedLimit()).toBe(2);
     expect(jobs.create).toHaveBeenCalledTimes(2);
     expect(jobs.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -264,7 +408,7 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
       updatedAt: new Date('2026-08-17T16:00:00.000Z'),
       metrics: { jobId: 'job-a' },
     };
-    const { service, jobs, taskModel } = createHarness({
+    const { service, jobs, updatedTasks } = createHarness({
       processingTasks: [task],
       activeCount: 8,
     });
@@ -276,15 +420,73 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
 
     await service.run(new Date('2026-08-17T17:00:00.000Z'));
 
-    expect(taskModel.updateOne).toHaveBeenCalledWith(
-      { id: task.id, status: 'processing' },
-      {
-        $set: expect.objectContaining({
-          status: 'queued',
-          runAt: new Date('2026-08-17T17:10:00.000Z'),
-          lastError: 'worker failed',
-        }),
-      },
+    expect(updatedTasks[0]).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        runAt: new Date('2026-08-17T17:10:00.000Z'),
+        lastError: 'worker failed',
+      }),
     );
+  });
+
+  it('cancels queued daily tasks when user has opted out of auto-update since staging (C-R2-11)', async () => {
+    const task = {
+      id: 'daily-full-update:2026-08-16:opted-out',
+      type: 'daily_full_update',
+      friendCode: 'opted-out',
+      cabinetUserId: 999,
+      status: 'queued',
+      attempts: 0,
+      metrics: { businessDate: '2026-08-16' },
+    };
+    const { service, jobs, updatedTasks } = createHarness({
+      queuedTasks: [task],
+      dispatchEligibleFriendCodes: [],
+      activeCount: 0,
+    });
+
+    const result = await service.run(new Date('2026-08-17T17:00:00.000Z'));
+
+    expect(result.dispatched).toBe(0);
+    expect(jobs.create).not.toHaveBeenCalled();
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'canceled',
+      runAt: null,
+      lastError: 'auto_update disabled by user',
+      metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
+    });
+  });
+
+  it('cancels daily task without requeuing when jobs.create throws DxnetAutoUpdateIneligibleException (C-R3-07)', async () => {
+    const task = {
+      id: 'daily-full-update:2026-08-16:raced-opt-out',
+      type: 'daily_full_update',
+      friendCode: 'raced-opt-out',
+      cabinetUserId: 777,
+      status: 'queued',
+      attempts: 0,
+      metrics: { businessDate: '2026-08-16' },
+    };
+    const { service, jobs, updatedTasks } = createHarness({
+      queuedTasks: [task],
+      dispatchEligibleFriendCodes: ['raced-opt-out'],
+      activeCount: 0,
+    });
+    jobs.create.mockRejectedValueOnce(new DxnetAutoUpdateIneligibleException());
+
+    const result = await service.run(new Date('2026-08-17T17:00:00.000Z'));
+
+    expect(result.dispatched).toBe(0);
+    expect(jobs.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        friendCode: 'raced-opt-out',
+        expectedCabinetUserId: 777,
+      }),
+    );
+    expect(updatedTasks.at(-1)).toMatchObject({
+      status: 'canceled',
+      runAt: null,
+      metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
+    });
   });
 });

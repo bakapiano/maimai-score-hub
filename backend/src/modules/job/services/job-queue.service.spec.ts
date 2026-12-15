@@ -1,3 +1,5 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 import { JobQueueService } from './job-queue.service';
 
 function redisMock(cursor: unknown = null) {
@@ -101,6 +103,69 @@ describe('JobQueueService JetStream enqueue & wake', () => {
       { msgID: expect.stringMatching(/^job-shared-e1-w\d+$/) as unknown },
     );
   });
+});
+
+describe('JobQueueService wake generation promotion (C3)', () => {
+  it('publishes under new deliveryEpoch before deleting superseded delivery on wake (C3)', async () => {
+    const redis = redisMock();
+    redis.store.set('dxnet:js-delivery:job-wake-e1', {
+      seq: 77,
+      subject: 'dxnet.v2.shared.interactive',
+    });
+    const nats = natsMock();
+    const callOrder: string[] = [];
+    nats.publish.mockImplementation(() => {
+      callOrder.push('publish');
+      return Promise.resolve({ seq: 88, duplicate: false });
+    });
+    nats.streams.deleteMessage.mockImplementation(() => {
+      callOrder.push('delete');
+      return Promise.resolve(true);
+    });
+
+    const service = new JobQueueService(
+      {} as never,
+      {} as never,
+      redis as never,
+      nats as never,
+      {
+        get: jest
+          .fn()
+          .mockImplementation((_key: string, fallback?: unknown) => fallback),
+      } as never,
+    );
+
+    const previous = {
+      id: 'job-wake',
+      status: 'processing',
+      botUserFriendCode: null,
+      routing: {
+        version: 2,
+        deliveryEpoch: 1,
+        lane: 'interactive',
+        assignmentMode: 'claim',
+        deliveryMode: 'shared',
+      },
+    };
+    const updated = {
+      ...previous,
+      status: 'queued',
+      routing: { ...previous.routing, deliveryEpoch: 2 },
+    };
+
+    await service.promoteOrEnqueueWorkerJob(
+      updated as never,
+      previous as never,
+    );
+
+    expect(callOrder).toEqual(['publish', 'delete']);
+    expect(nats.publish).toHaveBeenCalledWith(
+      'dxnet.v2.shared.interactive',
+      expect.any(Uint8Array),
+      { msgID: 'job-wake-e2' },
+    );
+    expect(nats.streams.deleteMessage).toHaveBeenCalledWith('DXNET_JOBS', 77);
+  });
 
   it('ignores JetStream "sequence N not found" errors when removing already-acked deliveries', async () => {
     const redis = redisMock();
@@ -170,15 +235,25 @@ describe('JobQueueService claim repair', () => {
       },
       createdAt: new Date('2026-08-09T00:00:00.000Z'),
     };
-    const query = {
-      sort: jest.fn().mockReturnThis(),
-      limit: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockResolvedValue([snapshot]),
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([snapshot]),
     };
-    const jobModel = {
-      find: jest.fn().mockReturnValue(query),
-      findOneAndUpdate: jest.fn().mockResolvedValue({
-        toObject: () => ({
+    let capturedSet: Record<string, unknown> | null = null;
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
+      }),
+      where: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockResolvedValue([
+        {
           ...snapshot,
           botUserFriendCode: null,
           routing: { ...snapshot.routing, deliveryEpoch: 4 },
@@ -191,11 +266,17 @@ describe('JobQueueService claim repair', () => {
             sdgbJobId: null,
             lastError: null,
           },
-        }),
-      }),
+        },
+      ]),
+    };
+    const pg = {
+      db: {
+        select: jest.fn(() => selectBuilder),
+        update: jest.fn(() => updateBuilder),
+      },
     };
     const service = new JobQueueService(
-      jobModel as never,
+      pg as never,
       {} as never,
       redisMock() as never,
       natsMock() as never,
@@ -213,23 +294,20 @@ describe('JobQueueService claim repair', () => {
 
     await subject.repairMissingQueuedJobs();
 
-    const calls = jobModel.findOneAndUpdate.mock.calls as unknown as Array<
-      [
-        Record<string, unknown>,
-        { $set: Record<string, unknown> },
-        Record<string, unknown>,
-      ]
-    >;
-    expect(calls[0][0]).toMatchObject({ id: 'job-1' });
-    expect(calls[0][1].$set).toMatchObject({
+    expect(pg.db.update).toHaveBeenCalledTimes(1);
+    expect(capturedSet).toMatchObject({
       botUserFriendCode: null,
       execution: null,
-      'cabinetFriendship.status': 'pending',
-      'cabinetFriendship.botFriendCode': null,
-      'cabinetFriendship.sdgbJobId': null,
-      'routing.deliveryEpoch': 4,
+      routing: expect.objectContaining({ deliveryEpoch: 4 }) as unknown,
+      cabinetFriendship: {
+        status: 'pending',
+        botFriendCode: null,
+        deliveryEpoch: null,
+        attemptsStarted: null,
+        sdgbJobId: null,
+        lastError: null,
+      },
     });
-    expect(calls[0][2]).toEqual({ new: true });
     expect(enqueueWorkerJob).toHaveBeenCalledTimes(1);
   });
 });
@@ -250,29 +328,30 @@ describe('JobQueueService repair scan fairness', () => {
       cabinetFriendship: { status: 'pending' },
       createdAt: new Date('2026-08-09T00:00:00.000Z'),
     }));
-    let limit: number | null = null;
-    const query = {
-      sort: jest.fn().mockReturnThis(),
-      limit: jest.fn().mockImplementation((value: number) => {
-        limit = value;
-        return query;
-      }),
-      lean: jest
-        .fn()
-        .mockImplementation(() =>
-          Promise.resolve(
-            limit === null ? snapshots : snapshots.slice(0, limit),
-          ),
-        ),
+    const limitMock = jest.fn((value: number) =>
+      Promise.resolve(snapshots.slice(0, value)),
+    );
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: limitMock,
     };
-    const jobModel = {
-      find: jest.fn().mockReturnValue(query),
-      findOneAndUpdate: jest.fn().mockResolvedValue({
-        toObject: () => ({
+    const updateBuilder = {
+      set: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      returning: jest.fn().mockResolvedValue([
+        {
           ...snapshots[1],
           routing: { ...snapshots[1].routing, deliveryEpoch: 2 },
-        }),
-      }),
+        },
+      ]),
+    };
+    const pg = {
+      db: {
+        select: jest.fn(() => selectBuilder),
+        update: jest.fn(() => updateBuilder),
+      },
     };
     const redis = redisMock();
     redis.store.set('dxnet:js-delivery:healthy-e1', {
@@ -287,7 +366,7 @@ describe('JobQueueService repair scan fairness', () => {
           : Promise.reject(new Error('404 no message found')),
     );
     const service = new JobQueueService(
-      jobModel as never,
+      pg as never,
       {} as never,
       redis as never,
       nats as never,
@@ -306,12 +385,8 @@ describe('JobQueueService repair scan fairness', () => {
       service as unknown as { repairMissingQueuedJobs(): Promise<void> }
     ).repairMissingQueuedJobs();
 
-    expect(query.limit).toHaveBeenCalledWith(1_000);
-    expect(jobModel.findOneAndUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'missing' }),
-      expect.anything(),
-      { new: true },
-    );
+    expect(limitMock).toHaveBeenCalledWith(1_000);
+    expect(pg.db.update).toHaveBeenCalledTimes(1);
     expect(enqueueWorkerJob).toHaveBeenCalledTimes(1);
   });
 });
@@ -332,16 +407,44 @@ describe('JobQueueService deadline fencing', () => {
         deliveryMode: 'shared',
       },
     };
-    const query = {
-      limit: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockResolvedValue([job]),
+    let capturedSelectWhere: unknown = null;
+    const selectBuilder: {
+      from: jest.Mock;
+      where: jest.Mock;
+      limit: jest.Mock;
+    } = {
+      from: jest.fn(() => selectBuilder),
+      where: jest.fn((pred: unknown) => {
+        capturedSelectWhere = pred;
+        return selectBuilder;
+      }),
+      limit: jest.fn().mockResolvedValue([job]),
     };
-    const jobModel = {
-      find: jest.fn().mockReturnValue(query),
-      updateOne: jest.fn().mockResolvedValue({ modifiedCount: 0 }),
+    let capturedSet: Record<string, unknown> | null = null;
+    let capturedUpdateWhere: unknown = null;
+    const updateBuilder: {
+      set: jest.Mock;
+      where: jest.Mock;
+      returning: jest.Mock;
+    } = {
+      set: jest.fn((patch: Record<string, unknown>) => {
+        capturedSet = patch;
+        return updateBuilder;
+      }),
+      where: jest.fn((pred: unknown) => {
+        capturedUpdateWhere = pred;
+        return updateBuilder;
+      }),
+      returning: jest.fn().mockResolvedValue([]),
+    };
+    const pg = {
+      db: {
+        select: jest.fn(() => selectBuilder),
+        update: jest.fn(() => updateBuilder),
+      },
     };
     const service = new JobQueueService(
-      jobModel as never,
+      pg as never,
       {} as never,
       redisMock() as never,
       natsMock() as never,
@@ -356,26 +459,20 @@ describe('JobQueueService deadline fencing', () => {
       service as unknown as { sweepDeadlines(): Promise<void> }
     ).sweepDeadlines();
 
-    const findCalls = jobModel.find.mock.calls as unknown as Array<
-      [Record<string, unknown>]
-    >;
-    expect(findCalls[0][0]).toMatchObject({
-      'routing.version': 2,
-      status: { $in: ['queued', 'processing'] },
+    expect(pg.db.select).toHaveBeenCalledTimes(1);
+    expect(pg.db.update).toHaveBeenCalledTimes(1);
+    expect(capturedSet).toMatchObject({
+      status: 'failed',
+      errorCode: 'job_deadline_exceeded',
+      completionPending: false,
+      runAt: null,
     });
-
-    const calls = jobModel.updateOne.mock.calls as unknown as Array<
-      [Record<string, unknown>, Record<string, unknown>]
-    >;
-    const filter = calls[0][0] as unknown as {
-      id: string;
-      status: { $in: string[] };
-      deadlineAt: { $lte: unknown };
-      completionPending: unknown;
-    };
-    expect(filter.id).toBe('deadline-job');
-    expect(filter.status).toEqual({ $in: ['queued', 'processing'] });
-    expect(filter.deadlineAt.$lte).toBeInstanceOf(Date);
-    expect(filter.completionPending).toEqual({ $ne: true });
+    const dialect = new PgDialect();
+    const selectQuery = dialect.sqlToQuery(capturedSelectWhere as never);
+    expect(selectQuery.sql).toContain('"jobs"."completion_pending" =');
+    expect(selectQuery.params).toContain(false);
+    const updateQuery = dialect.sqlToQuery(capturedUpdateWhere as never);
+    expect(updateQuery.sql).toContain('"jobs"."completion_pending" =');
+    expect(updateQuery.params).toContain(false);
   });
 });

@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { LxnsScore } from './converter';
 import { observeFetch } from '../../observability/external-call-recorder';
+import type { ProberUploadOptions } from '../prober-export.errors';
 
 const LXNS_ENDPOINT =
   'https://maimai.lxns.net/api/v0/user/maimai/player/scores';
@@ -22,6 +23,7 @@ export async function uploadLxnsScores(
   scores: LxnsScore[],
   token: string,
   signal?: AbortSignal,
+  options?: ProberUploadOptions,
 ): Promise<UploadResponse> {
   const backoffMs = [0, 15_000, 60_000, 240_000];
   let lastErr: unknown = null;
@@ -29,6 +31,10 @@ export async function uploadLxnsScores(
     signal?.throwIfAborted();
     if (backoffMs[attempt] > 0) {
       await abortableSleep(backoffMs[attempt], signal);
+    }
+    signal?.throwIfAborted();
+    if (options?.beforeRequest) {
+      await options.beforeRequest();
     }
     let result: { ok: boolean; status: number; data: unknown };
     const controller = new AbortController();

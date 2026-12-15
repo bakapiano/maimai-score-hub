@@ -1,14 +1,19 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
 import type {
   MusicAliasEntry,
   MusicAliasListResponse,
 } from '@maimai-score-hub/shared';
-import type { Model } from 'mongoose';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 import { observeFetch } from '../../../common/observability/external-call-recorder';
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  musicAliases,
+  musics,
+  type MusicAliasSource,
+} from '../../../common/pg/schema';
 import {
   buildIdMap,
   buildLxnsDocs,
@@ -16,11 +21,6 @@ import {
 } from '../../../common/prober/id-map';
 import type { LxnsApiResponse } from '../../../common/prober/lxns/transform';
 import { RedisService } from '../../../common/redis/redis.service';
-import { MusicEntity } from '../../music/schemas/music.schema';
-import {
-  MusicAliasEntity,
-  type MusicAliasSource,
-} from '../schemas/music-alias.schema';
 
 const DEFAULT_YUZUCHAN_ALIAS_URL =
   'https://www.yuzuchan.moe/api/v2/aliases/maimaidx/aliases';
@@ -62,7 +62,7 @@ type StoredAliasRow = {
 };
 
 type ExistingAliasRow = {
-  _id: unknown;
+  id: number;
   sourceMusicId: string;
   normalizedAlias: string;
   alias: string;
@@ -79,20 +79,21 @@ export class MusicAliasService {
   private readonly logger = new Logger(MusicAliasService.name);
 
   constructor(
-    @InjectModel(MusicAliasEntity.name)
-    private readonly aliasModel: Model<MusicAliasEntity>,
-    @InjectModel(MusicEntity.name)
-    private readonly musicModel: Model<MusicEntity>,
+    private readonly pg: PgService,
     private readonly config: ConfigService,
     private readonly redis: RedisService,
   ) {}
 
   async syncAll(signal?: AbortSignal): Promise<MusicAliasSyncSummary> {
     signal?.throwIfAborted();
-    const musicDocs = await this.musicModel
-      .find()
-      .select({ _id: 0, id: 1, title: 1, type: 1, category: 1 })
-      .lean<MusicDoc[]>();
+    const musicDocs: MusicDoc[] = await this.pg.db
+      .select({
+        id: musics.id,
+        title: musics.title,
+        type: musics.type,
+        category: musics.category,
+      })
+      .from(musics);
     const musicIds = new Set(musicDocs.map((music) => String(music.id)));
 
     const [yuzuchan, lxns] = await Promise.allSettled([
@@ -128,17 +129,16 @@ export class MusicAliasService {
       return cached;
     }
 
-    const rows = await this.aliasModel
-      .find({ 'musicIds.0': { $exists: true } })
+    const rows: StoredAliasRow[] = await this.pg.db
       .select({
-        _id: 0,
-        source: 1,
-        musicIds: 1,
-        alias: 1,
-        normalizedAlias: 1,
-        syncedAt: 1,
+        source: musicAliases.source,
+        musicIds: musicAliases.musicIds,
+        alias: musicAliases.alias,
+        normalizedAlias: musicAliases.normalizedAlias,
+        syncedAt: musicAliases.syncedAt,
       })
-      .lean<StoredAliasRow[]>();
+      .from(musicAliases)
+      .where(sql`cardinality(${musicAliases.musicIds}) > 0`);
     const grouped = new Map<
       string,
       Map<string, { alias: string; priority: number }>
@@ -347,23 +347,23 @@ export class MusicAliasService {
     }
     const values = [...deduplicated.values()];
     signal?.throwIfAborted();
-    const existingRows = await this.aliasModel
-      .find({ source })
+    const existingRows: ExistingAliasRow[] = await this.pg.db
       .select({
-        _id: 1,
-        sourceMusicId: 1,
-        normalizedAlias: 1,
-        alias: 1,
-        musicIds: 1,
+        id: musicAliases.id,
+        sourceMusicId: musicAliases.sourceMusicId,
+        normalizedAlias: musicAliases.normalizedAlias,
+        alias: musicAliases.alias,
+        musicIds: musicAliases.musicIds,
       })
-      .lean<ExistingAliasRow[]>();
+      .from(musicAliases)
+      .where(eq(musicAliases.source, source));
 
     const existingByKey = new Map<string, ExistingAliasRow>();
-    const staleIds: unknown[] = [];
+    const staleIds: number[] = [];
     for (const row of existingRows) {
       const key = `${row.sourceMusicId}\u0000${row.normalizedAlias}`;
       if (!deduplicated.has(key)) {
-        staleIds.push(row._id);
+        staleIds.push(row.id);
       } else {
         existingByKey.set(key, row);
       }
@@ -383,55 +383,17 @@ export class MusicAliasService {
 
     const runId = randomUUID();
     const syncedAt = new Date();
-    for (
-      let offset = 0;
-      offset < toUpsert.length;
-      offset += BULK_WRITE_BATCH_SIZE
-    ) {
-      signal?.throwIfAborted();
-      const batch = toUpsert.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
-      await this.aliasModel.bulkWrite(
-        batch.map((item) => ({
-          updateOne: {
-            filter: {
-              source,
-              sourceMusicId: item.sourceMusicId,
-              normalizedAlias: item.normalizedAlias,
-            },
-            update: {
-              $set: {
-                musicIds: item.musicIds,
-                alias: item.alias,
-                syncRunId: runId,
-                syncedAt,
-              },
-              $setOnInsert: {
-                source,
-                sourceMusicId: item.sourceMusicId,
-                normalizedAlias: item.normalizedAlias,
-              },
-            },
-            upsert: true,
-          },
-        })),
-        { ordered: false },
-      );
-    }
-
-    let removed = 0;
-    for (
-      let offset = 0;
-      offset < staleIds.length;
-      offset += BULK_WRITE_BATCH_SIZE
-    ) {
-      signal?.throwIfAborted();
-      const batch = staleIds.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
-      const stale = await this.aliasModel.deleteMany({
-        source,
-        _id: { $in: batch },
-      });
-      removed += stale.deletedCount;
-    }
+    const removed =
+      toUpsert.length || staleIds.length
+        ? await this.writeSourceChanges(
+            source,
+            toUpsert,
+            staleIds,
+            runId,
+            syncedAt,
+            signal,
+          )
+        : 0;
 
     const summary: MusicAliasSourceSyncSummary = {
       source,
@@ -447,6 +409,75 @@ export class MusicAliasService {
       summary,
       mutated: toUpsert.length > 0 || staleIds.length > 0,
     };
+  }
+
+  private async writeSourceChanges(
+    source: MusicAliasSource,
+    toUpsert: SourceAlias[],
+    staleIds: number[],
+    runId: string,
+    syncedAt: Date,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    signal?.throwIfAborted();
+    let removed = 0;
+    await this.pg.withTransaction(async (tx) => {
+      for (
+        let offset = 0;
+        offset < toUpsert.length;
+        offset += BULK_WRITE_BATCH_SIZE
+      ) {
+        signal?.throwIfAborted();
+        const batch = toUpsert.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
+        await tx
+          .insert(musicAliases)
+          .values(
+            batch.map((item) => ({
+              source,
+              sourceMusicId: item.sourceMusicId,
+              musicIds: item.musicIds,
+              alias: item.alias,
+              normalizedAlias: item.normalizedAlias,
+              syncRunId: runId,
+              syncedAt,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [
+              musicAliases.source,
+              musicAliases.sourceMusicId,
+              musicAliases.normalizedAlias,
+            ],
+            set: {
+              musicIds: sql`excluded.music_ids`,
+              alias: sql`excluded.alias`,
+              syncRunId: sql`excluded.sync_run_id`,
+              syncedAt: sql`excluded.synced_at`,
+              updatedAt: syncedAt,
+            },
+          });
+      }
+
+      for (
+        let offset = 0;
+        offset < staleIds.length;
+        offset += BULK_WRITE_BATCH_SIZE
+      ) {
+        signal?.throwIfAborted();
+        const batch = staleIds.slice(offset, offset + BULK_WRITE_BATCH_SIZE);
+        const deleted = await tx
+          .delete(musicAliases)
+          .where(
+            and(
+              eq(musicAliases.source, source),
+              inArray(musicAliases.id, batch),
+            ),
+          )
+          .returning({ id: musicAliases.id });
+        removed += deleted.length;
+      }
+    });
+    return removed;
   }
 
   private sameStringArray(left: unknown, right: string[]): boolean {

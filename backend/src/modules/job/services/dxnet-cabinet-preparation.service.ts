@@ -1,44 +1,50 @@
+import type {
+  CabinetFriendshipStatus,
+  DxnetJobErrorCode,
+  PrepareCabinetFriendshipBody,
+} from '@maimai-score-hub/shared';
 import {
   ConflictException,
   GoneException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
-import type {
-  CabinetFriendshipStatus,
-  PrepareCabinetFriendshipBody,
-} from '@maimai-score-hub/shared';
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  ACTIVE_QUEUE_STATUSES,
+  jobs,
+  qrLoginAttempts,
+  type JobCabinetFriendship,
+  type JobRow,
+  type NewJobRow,
+} from '../../../common/pg/schema';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import type { SdgbJobView } from '../../sdgb-worker/services/sdgb-job.view';
-import { JobEntity } from '../schemas/job.schema';
-import { JobFriendshipService } from './job-friendship.service';
 import { DxnetBotAssignmentBusyException } from '../dxnet-job.exceptions';
-import {
-  QrLoginAttemptEntity,
-  type QrLoginAttemptDocument,
-} from '../../auth/schemas/qr-login-attempt.schema';
+import { JobFriendshipService } from './job-friendship.service';
 
 @Injectable()
 export class DxnetCabinetPreparationService {
   constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobs: Model<JobEntity>,
+    private readonly pg: PgService,
     private readonly friendship: JobFriendshipService,
     private readonly bots: BotStatusService,
     private readonly sdgb: SdgbJobDispatcher,
-    @InjectModel(QrLoginAttemptEntity.name)
-    private readonly identityAttempts: Model<QrLoginAttemptDocument>,
   ) {}
 
   async prepare(jobId: string, body: PrepareCabinetFriendshipBody) {
-    let job = await this.jobs.findOne({ id: jobId }).lean<JobEntity>();
-    if (!job) {
+    const [initialJob] = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
+    if (!initialJob) {
       throw new NotFoundException('Job not found');
     }
+    let job: JobRow = initialJob;
     this.assertExecution(job, body.execution);
     const currentStatus = job.cabinetFriendship?.status ?? 'not_required';
     if (isPreparedStatus(currentStatus)) {
@@ -61,6 +67,11 @@ export class DxnetCabinetPreparationService {
     }
 
     try {
+      const idempotencyKey = this.addRivalIdempotencyKey(
+        job.id,
+        body.execution.deliveryEpoch,
+        botFriendCode,
+      );
       const sdgbJobId = await this.enqueueOrReuseAddRival(
         job,
         body.execution,
@@ -68,24 +79,27 @@ export class DxnetCabinetPreparationService {
         bot.cabinetUserId,
         targetCabinetUserId,
       );
-      const running = await this.jobs.findOneAndUpdate(
-        this.executionFilter(job, body.execution),
-        {
-          $set: {
-            'cabinetFriendship.status': 'running',
-            'cabinetFriendship.sdgbJobId': sdgbJobId,
-            'cabinetFriendship.lastError': null,
-            updatedAt: new Date(),
-          },
-        },
-        { new: true },
-      );
+      const runningPatch = JSON.stringify({
+        status: 'running',
+        sdgbJobId,
+        lastError: null,
+      });
+      const [running] = await this.pg.db
+        .update(jobs)
+        .set({
+          cabinetFriendship:
+            sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${runningPatch}::jsonb` as unknown as JobCabinetFriendship,
+          updatedAt: new Date(),
+        })
+        .where(this.executionFilter(job, body.execution))
+        .returning();
       if (!running) {
         throw new ConflictException({ code: 'stale_execution' });
       }
-      job = running.toObject() as JobEntity;
+      job = running;
       const terminal = await this.sdgb.waitForTerminal(sdgbJobId, {
         timeoutMs: 90_000,
+        idempotencyKey,
       });
       return this.applyTerminal(job, body.execution, terminal);
     } catch (error) {
@@ -95,12 +109,15 @@ export class DxnetCabinetPreparationService {
       ) {
         throw error;
       }
-      await this.jobs.updateOne(this.executionFilter(job, body.execution), {
-        $set: {
-          'cabinetFriendship.lastError': errorMessage(error),
+      const errPatch = JSON.stringify({ lastError: errorMessage(error) });
+      await this.pg.db
+        .update(jobs)
+        .set({
+          cabinetFriendship:
+            sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${errPatch}::jsonb` as unknown as JobCabinetFriendship,
           updatedAt: new Date(),
-        },
-      });
+        })
+        .where(this.executionFilter(job, body.execution));
       throw new DxnetBotAssignmentBusyException(
         'Cabinet prerequisite is temporarily unavailable',
       );
@@ -108,16 +125,18 @@ export class DxnetCabinetPreparationService {
   }
 
   private async resolveTargetCabinetUserId(
-    job: JobEntity,
+    job: JobRow,
   ): Promise<number | null> {
     const identityAttemptId =
       typeof job.context?.identityAttemptId === 'string'
         ? job.context.identityAttemptId
         : null;
     if (identityAttemptId) {
-      const attempt = await this.identityAttempts
-        .findOne({ id: identityAttemptId })
-        .lean();
+      const [attempt] = await this.pg.db
+        .select({ cabinetUserId: qrLoginAttempts.cabinetUserId })
+        .from(qrLoginAttempts)
+        .where(eq(qrLoginAttempts.id, identityAttemptId))
+        .limit(1);
       return attempt?.cabinetUserId ?? null;
     }
     return job.friendCode
@@ -125,8 +144,16 @@ export class DxnetCabinetPreparationService {
       : null;
   }
 
+  private addRivalIdempotencyKey(
+    jobId: string,
+    deliveryEpoch: number,
+    botFriendCode: string,
+  ): string {
+    return `dxnet:${jobId}:delivery:${deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+  }
+
   private async enqueueOrReuseAddRival(
-    job: JobEntity,
+    job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
     botFriendCode: string,
     botCabinetUserId: number,
@@ -138,7 +165,11 @@ export class DxnetCabinetPreparationService {
     ) {
       return job.cabinetFriendship.sdgbJobId;
     }
-    const idempotencyKey = `dxnet:${job.id}:delivery:${execution.deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+    const idempotencyKey = this.addRivalIdempotencyKey(
+      job.id,
+      execution.deliveryEpoch,
+      botFriendCode,
+    );
     const enqueued = await this.sdgb.enqueueAddRival(
       { botCabinetUserId, targetCabinetUserId },
       {
@@ -152,12 +183,12 @@ export class DxnetCabinetPreparationService {
   }
 
   private async applyTerminal(
-    job: JobEntity,
+    job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
     terminal: SdgbJobView,
   ): Promise<{ status: CabinetFriendshipStatus }> {
     let status: CabinetFriendshipStatus;
-    let errorCode: string | null = null;
+    let errorCode: DxnetJobErrorCode | null = null;
     if (terminal.status === 'completed') {
       const code1 = terminal.result?.returnCode1;
       const code2 = terminal.result?.returnCode2;
@@ -178,9 +209,14 @@ export class DxnetCabinetPreparationService {
       status = 'failed';
       errorCode = 'cabinet_friendship_failed';
     }
-    const set: Record<string, unknown> = {
-      'cabinetFriendship.status': status,
-      'cabinetFriendship.lastError': terminal.error ?? null,
+
+    const cfPatch = JSON.stringify({
+      status,
+      lastError: terminal.error ?? null,
+    });
+    const set: Partial<NewJobRow> = {
+      cabinetFriendship:
+        sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${cfPatch}::jsonb` as unknown as JobCabinetFriendship,
       updatedAt: new Date(),
     };
     if (status === 'failed') {
@@ -189,11 +225,12 @@ export class DxnetCabinetPreparationService {
       set.error = terminal.error ?? 'Cabinet friendship preparation failed';
       set.runAt = null;
     }
-    const updated = await this.jobs.findOneAndUpdate(
-      this.executionFilter(job, execution),
-      { $set: set },
-      { new: true },
-    );
+
+    const [updated] = await this.pg.db
+      .update(jobs)
+      .set(set)
+      .where(this.executionFilter(job, execution))
+      .returning();
     if (!updated) {
       throw new ConflictException({ code: 'stale_execution' });
     }
@@ -201,7 +238,7 @@ export class DxnetCabinetPreparationService {
   }
 
   private assertExecution(
-    job: JobEntity,
+    job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
   ): void {
     if (['completed', 'failed', 'canceled'].includes(job.status)) {
@@ -211,6 +248,7 @@ export class DxnetCabinetPreparationService {
       throw new GoneException({ code: 'job_terminal' });
     }
     if (
+      job.completionPending ||
       job.routing?.version !== 2 ||
       job.routing.deliveryEpoch !== execution.deliveryEpoch ||
       !job.execution ||
@@ -223,17 +261,18 @@ export class DxnetCabinetPreparationService {
   }
 
   private executionFilter(
-    job: JobEntity,
+    job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
-  ): Record<string, unknown> {
-    return {
-      id: job.id,
-      status: { $nin: ['completed', 'failed', 'canceled'] },
-      'routing.deliveryEpoch': execution.deliveryEpoch,
-      'execution.deliveryEpoch': execution.deliveryEpoch,
-      'execution.attemptsStarted': execution.attemptsStarted,
-      'execution.workerId': execution.workerId,
-    };
+  ): SQL {
+    return and(
+      eq(jobs.id, job.id),
+      inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+      eq(jobs.completionPending, false),
+      sql`(${jobs.routing}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+      sql`(${jobs.execution}->>'deliveryEpoch')::int = ${execution.deliveryEpoch}`,
+      sql`(${jobs.execution}->>'attemptsStarted')::int = ${execution.attemptsStarted}`,
+      sql`${jobs.execution}->>'workerId' = ${execution.workerId}`,
+    )!;
   }
 }
 

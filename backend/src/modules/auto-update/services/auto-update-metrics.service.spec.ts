@@ -1,50 +1,31 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 import { AutoUpdateMetricsService } from './auto-update-metrics.service';
 
-function aggregateResult<T>(value: T) {
-  return { exec: jest.fn().mockResolvedValue(value) };
-}
-
 describe('AutoUpdateMetricsService', () => {
   it('records one structured observability pressure row per auto-update project', async () => {
-    const stateModel = {
-      countDocuments: jest.fn(() => aggregateResult(259)),
-      aggregate: jest
+    const pg = {
+      query: jest
         .fn()
-        .mockReturnValueOnce(
-          aggregateResult([
-            { pending: 92, queuePercentilesMs: [1_066_267, 2_266_477] },
-          ]),
-        )
-        .mockReturnValueOnce(
-          aggregateResult([
-            { pending: 4, queuePercentilesMs: [60_000, 90_000] },
-          ]),
-        ),
-    };
-    const taskModel = {
-      aggregate: jest
-        .fn()
-        .mockReturnValueOnce(
-          aggregateResult([
-            { pending: 3, queuePercentilesMs: [30_000, 45_000] },
-          ]),
-        )
-        .mockReturnValueOnce(
-          aggregateResult([
-            { _id: 'fcfs_enrichment', count: 117 },
-            { _id: 'settled_full_update', count: 15 },
-            { _id: 'daily_full_update', count: 3 },
-          ]),
-        )
-        .mockReturnValueOnce(
-          aggregateResult([{ _id: 'settled_full_update', count: 1 }]),
-        ),
+        .mockResolvedValueOnce([{ count: 259 }])
+        .mockResolvedValueOnce([
+          { pending: 92, queue_percentiles_ms: [1_066_267, 2_266_477] },
+        ])
+        .mockResolvedValueOnce([
+          { pending: 4, queue_percentiles_ms: [60_000, 90_000] },
+        ])
+        .mockResolvedValueOnce([
+          { pending: 3, queue_percentiles_ms: [30_000, 45_000] },
+        ])
+        .mockResolvedValueOnce([
+          { type: 'fcfs_enrichment', count: 117 },
+          { type: 'settled_full_update', count: 15 },
+          { type: 'daily_full_update', count: 3 },
+        ])
+        .mockResolvedValueOnce([{ type: 'settled_full_update', count: 1 }]),
     };
     const observability = { recordStructuredLogs: jest.fn() };
     const service = new AutoUpdateMetricsService(
-      stateModel as never,
-      taskModel as never,
+      pg as never,
       observability as never,
       {} as never,
     );
@@ -89,14 +70,13 @@ describe('AutoUpdateMetricsService', () => {
   });
 
   it('uses a minute Redis fence across backend replicas', async () => {
-    const countDocuments = jest.fn();
+    const query = jest.fn();
     const redis = {
       key: jest.fn((key: string) => `maimai:${key}`),
       setNx: jest.fn().mockResolvedValue(false),
     };
     const service = new AutoUpdateMetricsService(
-      { countDocuments } as never,
-      {} as never,
+      { query } as never,
       {} as never,
       redis as never,
     );
@@ -113,6 +93,6 @@ describe('AutoUpdateMetricsService', () => {
       '1',
       120_000,
     );
-    expect(countDocuments).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 });

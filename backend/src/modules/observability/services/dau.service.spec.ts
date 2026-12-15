@@ -1,5 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 
+import { botStatuses, dailyProductMetrics } from '../../../common/pg/schema';
 import {
   DauService,
   formatShanghaiDate,
@@ -67,52 +68,51 @@ function createDauHarness() {
       },
     ),
   };
-  const dailyModel = {
-    findOne: jest.fn((query: { date: string }) => ({
-      select: () => ({
-        lean: () => ({
-          exec: () => Promise.resolve(savedDocs.get(query.date) ?? null),
+  const pg = {
+    query: jest.fn().mockResolvedValue([
+      {
+        total: 100,
+        cabinet_bound: 42,
+        auto_update_enabled: 18,
+        prober_configured: 27,
+      },
+    ]),
+    db: {
+      select: jest.fn(() => ({
+        from: jest.fn((table: unknown) => {
+          if (table === botStatuses) {
+            return Promise.resolve([
+              {
+                friendCode: '848172199864100',
+                workerId: 'dxnet-worker-1',
+                available: true,
+                friendCount: 15,
+                lastReportedAt: new Date(),
+              },
+            ]);
+          }
+          if (table === dailyProductMetrics) {
+            return {
+              where: jest.fn(() => ({
+                limit: jest.fn(() => {
+                  const yesterday = savedDocs.get('2026-12-07');
+                  return Promise.resolve(yesterday ? [yesterday] : []);
+                }),
+              })),
+            };
+          }
+          return Promise.resolve([]);
         }),
-      }),
-    })),
-    updateOne: jest.fn(
-      (filter: { date: string }, update: { $set: Record<string, unknown> }) => {
-        savedDocs.set(filter.date, update.$set);
-        return Promise.resolve({ acknowledged: true });
-      },
-    ),
-  };
-  const userModel = {
-    countDocuments: jest.fn((filter: Record<string, unknown>) => ({
-      exec: () => {
-        if ('cabinetUserId' in filter) {
-          return Promise.resolve(42);
-        }
-        if ('autoUpdate' in filter) {
-          return Promise.resolve(18);
-        }
-        if ('$or' in filter) {
-          return Promise.resolve(27);
-        }
-        return Promise.resolve(100);
-      },
-    })),
-  };
-  const botStatusModel = {
-    find: jest.fn(() => ({
-      lean: () => ({
-        exec: () =>
-          Promise.resolve([
-            {
-              friendCode: '848172199864100',
-              workerId: 'dxnet-worker-1',
-              available: true,
-              friendCount: 15,
-              lastReportedAt: new Date(),
-            },
-          ]),
-      }),
-    })),
+      })),
+      insert: jest.fn(() => ({
+        values: jest.fn((row: Record<string, unknown>) => ({
+          onConflictDoUpdate: jest.fn(() => {
+            savedDocs.set(String(row.date), row);
+            return Promise.resolve(undefined);
+          }),
+        })),
+      })),
+    },
   };
   const config = {
     get: jest.fn((key: string) => (key === 'NODE_ENV' ? 'test' : undefined)),
@@ -122,9 +122,7 @@ function createDauHarness() {
     redis as never,
     leases as never,
     metrics,
-    dailyModel as never,
-    userModel as never,
-    botStatusModel as never,
+    pg as never,
     config,
   );
   return { service, metrics, savedDocs, leases };
@@ -141,6 +139,8 @@ describe('DauService', () => {
     service.recordActiveUser('site', '10002', day1);
     service.recordActiveUser('site', '10003', dayPrev);
     service.recordActiveUser('sync', '10001', day1);
+    service.recordActiveUser('score', '10001', day1);
+    service.recordActiveUser('score', '10002', dayPrev);
 
     service.recordPageView('/scores', '10001', 'pwa', day1);
     service.recordPageView('/scores', '10001', 'pwa', day1);
@@ -161,6 +161,11 @@ describe('DauService', () => {
     expect(text).toContain('msh_wau_users{type="site"} 3');
     expect(text).toContain('msh_mau_users{type="site"} 3');
     expect(text).toContain('msh_dau_users{type="sync"} 1');
+    expect(text).toContain('msh_dau_users{type="score"} 1');
+    expect(text).toContain('msh_wau_users{type="score"} 2');
+    expect(text).toContain('msh_mau_users{type="score"} 2');
+    expect(text).toContain('msh_dxnet_bot_online{');
+    expect(text).toContain('msh_dxnet_bot_cookie_valid{');
     expect(text).toContain('msh_page_dau_users{route="/scores"} 2');
     expect(text).toContain(
       'msh_feature_dau_users{feature="score_sync_start"} 1',
@@ -177,7 +182,9 @@ describe('DauService', () => {
     const yesterday = new Date('2026-12-07T18:00:00+08:00');
 
     service.recordActiveUser('site', '10001', now);
+    service.recordActiveUser('score', '10001', now);
     service.recordActiveUser('site', '20002', yesterday);
+    service.recordActiveUser('score', '20002', yesterday);
     service.recordPageView('/sync', '10001', 'browser', now);
     await flushPromises();
 
@@ -189,12 +196,16 @@ describe('DauService', () => {
     expect(todayDoc).toBeDefined();
     expect(todayDoc?.finalized).toBe(false);
     expect(todayDoc?.dauSite).toBe(1);
+    expect(todayDoc?.dauScore).toBe(1);
     expect(todayDoc?.wauSite).toBe(2);
+    expect(todayDoc?.wauScore).toBe(2);
+    expect(todayDoc?.mauScore).toBe(2);
     expect(todayDoc?.pageViews).toEqual({ '/sync': 1 });
 
     expect(yesterdayDoc).toBeDefined();
     expect(yesterdayDoc?.finalized).toBe(true);
     expect(yesterdayDoc?.dauSite).toBe(1);
+    expect(yesterdayDoc?.dauScore).toBe(1);
     expect(yesterdayDoc?.source).toBe('live');
   });
 

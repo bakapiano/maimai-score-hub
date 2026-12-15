@@ -1,20 +1,20 @@
-import type { SyncScore } from '../../sync/schemas/sync.schema';
 import { CabinetService } from './cabinet.service';
 
 const FRIEND_CODE = '123456789012345';
 
-function makeScore(index: number): SyncScore {
+type MockLocalScore = {
+  musicId: string;
+  chartIndex: number;
+  score: string | null;
+  dxScore: string | null;
+};
+
+function makeScore(index: number): MockLocalScore {
   return {
     musicId: String(index + 1),
-    cid: `${index + 1}_3`,
     chartIndex: 3,
-    type: 'dx',
     dxScore: String(1_000 + index),
     score: '100.0000%',
-    fs: null,
-    fc: null,
-    rating: 200,
-    isNew: false,
   };
 }
 
@@ -32,16 +32,18 @@ function makeCabinetMusic(indexes: number[]) {
 }
 
 function makeService(input: {
-  scores: SyncScore[];
+  scores: MockLocalScore[];
   matchingIndexes?: number[];
   resolvedFriendCode?: string;
 }) {
-  const syncQuery = {
-    sort: jest.fn().mockReturnThis(),
-    lean: jest.fn().mockResolvedValue({ scores: input.scores }),
-  };
-  const syncModel = {
-    findOne: jest.fn().mockReturnValue(syncQuery),
+  const pg = {
+    db: {
+      select: jest.fn().mockReturnValue({
+        from: jest.fn().mockReturnValue({
+          where: jest.fn().mockResolvedValue(input.scores),
+        }),
+      }),
+    },
   };
   const scan = {
     cabinetUserId: 42,
@@ -62,7 +64,7 @@ function makeService(input: {
   };
   return {
     service: new CabinetService(
-      syncModel as unknown as ConstructorParameters<typeof CabinetService>[0],
+      pg as unknown as ConstructorParameters<typeof CabinetService>[0],
       sdgb as unknown as ConstructorParameters<typeof CabinetService>[1],
       identityMatcher as unknown as ConstructorParameters<
         typeof CabinetService

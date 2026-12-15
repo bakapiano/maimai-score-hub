@@ -43,13 +43,14 @@ describe('CoverService incremental sync', () => {
   });
 
   it('does not fetch remote mappings when every cover already exists', async () => {
-    const lean = jest.fn().mockResolvedValue([{ id: '8' }]);
-    const model = {
-      find: jest.fn(() => ({
-        select: jest.fn(() => ({ lean })),
-      })),
+    const pg = {
+      db: {
+        select: jest.fn(() => ({
+          from: jest.fn().mockResolvedValue([{ id: '8' }]),
+        })),
+      },
     };
-    const service = new CoverService(model as never);
+    const service = new CoverService(pg as never);
     const testable = service as unknown as TestableCoverService;
     jest.spyOn(testable, 'ensureDir').mockResolvedValue();
     jest.spyOn(testable, 'pathExists').mockResolvedValue(true);

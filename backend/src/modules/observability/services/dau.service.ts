@@ -5,17 +5,16 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { eq } from 'drizzle-orm';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  botStatuses,
+  dailyProductMetrics,
+  type DailyProductMetricsRow,
+} from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
-import { BotStatusEntity } from '../../bots/schemas/bot-status.schema';
-import { UserEntity } from '../../users/schemas/user.schema';
-import {
-  DailyProductMetricsEntity,
-  type DailyProductMetricsDocument,
-} from '../schemas/daily-product-metrics.schema';
 import {
   MetricsService,
   sanitizeFrontendRoute,
@@ -43,6 +42,11 @@ export interface UserBaseTotals {
   proberConfigured: number;
 }
 
+export type DailyProductMetricsSnapshot = Omit<
+  DailyProductMetricsRow,
+  'createdAt' | 'updatedAt'
+>;
+
 @Injectable()
 export class DauService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DauService.name);
@@ -55,12 +59,7 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
     private readonly redis: RedisService,
     private readonly leases: RedisLeaseService,
     private readonly metrics: MetricsService,
-    @InjectModel(DailyProductMetricsEntity.name)
-    private readonly dailyModel: Model<DailyProductMetricsDocument>,
-    @InjectModel(UserEntity.name)
-    private readonly userModel: Model<UserEntity>,
-    @InjectModel(BotStatusEntity.name)
-    private readonly botStatusModel: Model<BotStatusEntity>,
+    private readonly pg: PgService,
     config: ConfigService,
   ) {
     const isTest = config.get<string>('NODE_ENV') === 'test';
@@ -235,11 +234,11 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
         const yesterday = shiftShanghaiDate(today, -1);
         await this.persistDailySnapshot(today, false);
 
-        const prevDoc = await this.dailyModel
-          .findOne({ date: yesterday })
-          .select('finalized')
-          .lean()
-          .exec();
+        const [prevDoc] = await this.pg.db
+          .select({ finalized: dailyProductMetrics.finalized })
+          .from(dailyProductMetrics)
+          .where(eq(dailyProductMetrics.date, yesterday))
+          .limit(1);
         if (!prevDoc?.finalized) {
           await this.persistDailySnapshot(yesterday, true);
         }
@@ -250,7 +249,7 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
   async persistDailySnapshot(
     date: string,
     finalize: boolean,
-  ): Promise<Omit<DailyProductMetricsEntity, 'createdAt' | 'updatedAt'>> {
+  ): Promise<DailyProductMetricsSnapshot> {
     const [
       activity,
       pageDau,
@@ -267,41 +266,45 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
       this.queryUserBaseTotals(),
     ]);
 
-    const snapshot: Omit<DailyProductMetricsEntity, 'createdAt' | 'updatedAt'> =
-      {
-        date,
-        dauSite: activity.dau.site,
-        dauSync: activity.dau.sync,
-        dauScore: activity.dau.score,
-        dauLogin: activity.dau.login,
-        dauAutoUpdate: activity.dau.auto_update,
-        wauSite: activity.wau.site,
-        wauSync: activity.wau.sync,
-        wauScore: activity.wau.score,
-        wauLogin: activity.wau.login,
-        wauAutoUpdate: activity.wau.auto_update,
-        mauSite: activity.mau.site,
-        mauSync: activity.mau.sync,
-        mauScore: activity.mau.score,
-        mauLogin: activity.mau.login,
-        mauAutoUpdate: activity.mau.auto_update,
-        pageDau,
-        featureDau,
-        pageViews: parseCountRecord(pageViewsRaw),
-        productEvents: parseCountRecord(productEventsRaw),
-        usersTotal: userTotals.total,
-        usersCabinetBound: userTotals.cabinetBound,
-        usersAutoUpdateEnabled: userTotals.autoUpdateEnabled,
-        usersProberConfigured: userTotals.proberConfigured,
-        finalized: finalize,
-        source: 'live',
-      };
+    const snapshot: DailyProductMetricsSnapshot = {
+      date,
+      dauSite: activity.dau.site,
+      dauSync: activity.dau.sync,
+      dauScore: activity.dau.score,
+      dauLogin: activity.dau.login,
+      dauAutoUpdate: activity.dau.auto_update,
+      wauSite: activity.wau.site,
+      wauSync: activity.wau.sync,
+      wauScore: activity.wau.score,
+      wauLogin: activity.wau.login,
+      wauAutoUpdate: activity.wau.auto_update,
+      mauSite: activity.mau.site,
+      mauSync: activity.mau.sync,
+      mauScore: activity.mau.score,
+      mauLogin: activity.mau.login,
+      mauAutoUpdate: activity.mau.auto_update,
+      pageDau,
+      featureDau,
+      pageViews: parseCountRecord(pageViewsRaw),
+      productEvents: parseCountRecord(productEventsRaw),
+      usersTotal: userTotals.total,
+      usersCabinetBound: userTotals.cabinetBound,
+      usersAutoUpdateEnabled: userTotals.autoUpdateEnabled,
+      usersProberConfigured: userTotals.proberConfigured,
+      finalized: finalize,
+      source: 'live',
+    };
 
-    await this.dailyModel.updateOne(
-      { date },
-      { $set: snapshot },
-      { upsert: true },
-    );
+    await this.pg.db
+      .insert(dailyProductMetrics)
+      .values(snapshot)
+      .onConflictDoUpdate({
+        target: dailyProductMetrics.date,
+        set: {
+          ...snapshot,
+          updatedAt: new Date(),
+        },
+      });
     return snapshot;
   }
 
@@ -362,25 +365,32 @@ export class DauService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async queryUserBaseTotals(): Promise<UserBaseTotals> {
-    const [total, cabinetBound, autoUpdateEnabled, proberConfigured] =
-      await Promise.all([
-        this.userModel.countDocuments({}).exec(),
-        this.userModel.countDocuments({ cabinetUserId: { $ne: null } }).exec(),
-        this.userModel.countDocuments({ autoUpdate: true }).exec(),
-        this.userModel
-          .countDocuments({
-            $or: [
-              { divingFishImportToken: { $type: 'string', $ne: '' } },
-              { lxnsImportToken: { $type: 'string', $ne: '' } },
-            ],
-          })
-          .exec(),
-      ]);
-    return { total, cabinetBound, autoUpdateEnabled, proberConfigured };
+    const [row] = await this.pg.query<{
+      total: number;
+      cabinet_bound: number;
+      auto_update_enabled: number;
+      prober_configured: number;
+    }>(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE cabinet_user_id IS NOT NULL)::int AS cabinet_bound,
+         COUNT(*) FILTER (WHERE auto_update = true)::int AS auto_update_enabled,
+         COUNT(*) FILTER (
+           WHERE (diving_fish_import_token IS NOT NULL AND diving_fish_import_token <> '')
+              OR (lxns_import_token IS NOT NULL AND lxns_import_token <> '')
+         )::int AS prober_configured
+       FROM users`,
+    );
+    return {
+      total: Number(row?.total ?? 0),
+      cabinetBound: Number(row?.cabinet_bound ?? 0),
+      autoUpdateEnabled: Number(row?.auto_update_enabled ?? 0),
+      proberConfigured: Number(row?.prober_configured ?? 0),
+    };
   }
 
   private async refreshDxnetBotGauges(now: Date): Promise<void> {
-    const bots = await this.botStatusModel.find().lean().exec();
+    const bots = await this.pg.db.select().from(botStatuses);
     const nowMs = now.getTime();
     for (const bot of bots) {
       const lastMs = bot.lastReportedAt

@@ -4,17 +4,12 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
 import { CronJob } from 'cron';
-import type { Model, PipelineStage } from 'mongoose';
 
+import { PgService } from '../../../common/pg/pg.service';
+import type { AutoUpdateTaskType } from '../../../common/pg/schema';
 import { RedisService } from '../../../common/redis/redis.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
-import { AutoUpdateProbeStateEntity } from '../schemas/auto-update-probe-state.schema';
-import {
-  AutoUpdateTaskEntity,
-  type AutoUpdateTaskType,
-} from '../schemas/auto-update-task.schema';
 
 const RATE_WINDOW_MINUTES = 15;
 const SNAPSHOT_FENCE_TTL_MS = 120_000;
@@ -29,7 +24,11 @@ type QueueSnapshot = {
   pending: number;
   queuePercentilesMs: number[];
 };
-type TaskCountRow = { _id: AutoUpdateTaskType; count: number };
+type QueueQueryRow = {
+  pending: number;
+  queue_percentiles_ms: number[] | null;
+};
+type TaskCountRow = { type: AutoUpdateTaskType; count: number };
 
 @Injectable()
 export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
@@ -37,10 +36,7 @@ export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
   private cron: CronJob | null = null;
 
   constructor(
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly stateModel: Model<AutoUpdateProbeStateEntity>,
-    @InjectModel(AutoUpdateTaskEntity.name)
-    private readonly taskModel: Model<AutoUpdateTaskEntity>,
+    private readonly pg: PgService,
     private readonly observability: ObservabilityIngestService,
     private readonly redis: RedisService,
   ) {}
@@ -71,18 +67,20 @@ export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
     const since = new Date(now.getTime() - RATE_WINDOW_MINUTES * 60_000);
     const [enabledUsers, fcfs, settled, daily, completed, failures] =
       await Promise.all([
-        this.stateModel.countDocuments({ enabled: true }).exec(),
-        this.aggregateStateQueue(this.fcfsQueuePipeline(now)),
-        this.aggregateStateQueue(this.settledQueuePipeline(now)),
-        this.aggregateTaskQueue(now),
-        this.aggregateTaskCounts('completed', since),
-        this.aggregateTaskCounts('failed', since),
+        this.countEnabledUsers(),
+        this.queryFcfsQueue(now),
+        this.querySettledQueue(now),
+        this.queryDailyTaskQueue(now),
+        this.queryTaskCounts('completed', since),
+        this.queryTaskCounts('failed', since),
       ]);
 
     const completedByType = new Map(
-      completed.map((row) => [row._id, row.count]),
+      completed.map((row) => [row.type, Number(row.count)]),
     );
-    const failuresByType = new Map(failures.map((row) => [row._id, row.count]));
+    const failuresByType = new Map(
+      failures.map((row) => [row.type, Number(row.count)]),
+    );
     const queues: Record<AutoUpdateProject, QueueSnapshot> = {
       fcfs,
       settled,
@@ -138,119 +136,108 @@ export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private aggregateStateQueue(pipeline: PipelineStage[]) {
-    return this.stateModel
-      .aggregate<QueueSnapshot>(pipeline)
-      .exec()
-      .then((rows) => rows[0] ?? emptyQueueSnapshot());
+  private async countEnabledUsers(): Promise<number> {
+    const [row] = await this.pg.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM auto_update_probe_states WHERE enabled = true`,
+    );
+    return Number(row?.count ?? 0);
   }
 
-  private aggregateTaskQueue(now: Date) {
-    return this.taskModel
-      .aggregate<QueueSnapshot>([
-        {
-          $match: {
-            type: PROJECT_TASK_TYPES.daily,
-            status: 'queued',
-            runAt: { $lte: now },
-          },
-        },
-        queuePercentileGroup({ $subtract: [now, '$runAt'] }),
-      ])
-      .exec()
-      .then((rows) => rows[0] ?? emptyQueueSnapshot());
+  private async queryFcfsQueue(now: Date): Promise<QueueSnapshot> {
+    const [row] = await this.pg.query<QueueQueryRow>(
+      `SELECT
+         COUNT(*)::int AS pending,
+         COALESCE(
+           PERCENTILE_CONT(ARRAY[0.5, 0.95]) WITHIN GROUP (
+             ORDER BY GREATEST(
+               0,
+               EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(next_fcfs_update_at, pending_fcfs_requested_at, updated_at))) * 1000
+             )
+           ),
+           ARRAY[]::double precision[]
+         ) AS queue_percentiles_ms
+       FROM auto_update_probe_states
+       WHERE enabled = true
+         AND cardinality(pending_fcfs_music_ids) > 0
+         AND (next_fcfs_update_at IS NULL OR next_fcfs_update_at <= $1)
+         AND (backoff_until IS NULL OR backoff_until <= $1)`,
+      [now],
+    );
+    return toQueueSnapshot(row);
   }
 
-  private aggregateTaskCounts(status: 'completed' | 'failed', since: Date) {
-    return this.taskModel
-      .aggregate<TaskCountRow>([
-        {
-          $match: {
-            type: { $in: Object.values(PROJECT_TASK_TYPES) },
-            status,
-            updatedAt: { $gte: since },
-          },
-        },
-        { $group: { _id: '$type', count: { $sum: 1 } } },
-      ])
-      .exec();
+  private async querySettledQueue(now: Date): Promise<QueueSnapshot> {
+    const [row] = await this.pg.query<QueueQueryRow>(
+      `SELECT
+         COUNT(*)::int AS pending,
+         COALESCE(
+           PERCENTILE_CONT(ARRAY[0.5, 0.95]) WITHIN GROUP (
+             ORDER BY GREATEST(
+               0,
+               EXTRACT(EPOCH FROM ($1::timestamptz - pending_full_update_at)) * 1000
+             )
+           ),
+           ARRAY[]::double precision[]
+         ) AS queue_percentiles_ms
+       FROM auto_update_probe_states
+       WHERE enabled = true
+         AND pending_full_update_at IS NOT NULL
+         AND pending_full_update_at <= $1
+         AND (backoff_until IS NULL OR backoff_until <= $1)`,
+      [now],
+    );
+    return toQueueSnapshot(row);
   }
 
-  private fcfsQueuePipeline(now: Date): PipelineStage[] {
-    return [
-      {
-        $match: {
-          enabled: true,
-          'pendingFcfsMusicIds.0': { $exists: true },
-          $and: [
-            {
-              $or: [
-                { nextFcfsUpdateAt: null },
-                { nextFcfsUpdateAt: { $lte: now } },
-              ],
-            },
-            {
-              $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-            },
-          ],
-        },
-      },
-      {
-        $project: {
-          queueAgeMs: {
-            $max: [
-              0,
-              {
-                $subtract: [
-                  now,
-                  {
-                    $ifNull: [
-                      '$nextFcfsUpdateAt',
-                      { $ifNull: ['$pendingFcfsRequestedAt', '$updatedAt'] },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        },
-      },
-      queuePercentileGroup('$queueAgeMs'),
-    ];
+  private async queryDailyTaskQueue(now: Date): Promise<QueueSnapshot> {
+    const [row] = await this.pg.query<QueueQueryRow>(
+      `SELECT
+         COUNT(*)::int AS pending,
+         COALESCE(
+           PERCENTILE_CONT(ARRAY[0.5, 0.95]) WITHIN GROUP (
+             ORDER BY GREATEST(
+               0,
+               EXTRACT(EPOCH FROM ($1::timestamptz - run_at)) * 1000
+             )
+           ),
+           ARRAY[]::double precision[]
+         ) AS queue_percentiles_ms
+       FROM auto_update_tasks
+       WHERE type = $2
+         AND status = 'queued'
+         AND run_at <= $1`,
+      [now, PROJECT_TASK_TYPES.daily],
+    );
+    return toQueueSnapshot(row);
   }
 
-  private settledQueuePipeline(now: Date): PipelineStage[] {
-    return [
-      {
-        $match: {
-          enabled: true,
-          pendingFullUpdateAt: { $lte: now },
-          $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-        },
-      },
-      queuePercentileGroup({ $subtract: [now, '$pendingFullUpdateAt'] }),
-    ];
+  private async queryTaskCounts(
+    status: 'completed' | 'failed',
+    since: Date,
+  ): Promise<TaskCountRow[]> {
+    return this.pg.query<TaskCountRow>(
+      `SELECT type, COUNT(*)::int AS count
+       FROM auto_update_tasks
+       WHERE type IN ('fcfs_enrichment', 'settled_full_update', 'daily_full_update')
+         AND status = $1
+         AND updated_at >= $2
+       GROUP BY type`,
+      [status, since],
+    );
   }
 }
 
-function queuePercentileGroup(input: unknown): PipelineStage {
+function toQueueSnapshot(row: QueueQueryRow | undefined): QueueSnapshot {
+  if (!row) {
+    return { pending: 0, queuePercentilesMs: [] };
+  }
+  const percentiles = Array.isArray(row.queue_percentiles_ms)
+    ? row.queue_percentiles_ms.map((v) => Number(v))
+    : [];
   return {
-    $group: {
-      _id: null,
-      pending: { $sum: 1 },
-      queuePercentilesMs: {
-        $percentile: {
-          input,
-          p: [0.5, 0.95],
-          method: 'approximate',
-        },
-      },
-    },
-  } as PipelineStage;
-}
-
-function emptyQueueSnapshot(): QueueSnapshot {
-  return { pending: 0, queuePercentilesMs: [] };
+    pending: Number(row.pending ?? 0),
+    queuePercentilesMs: percentiles,
+  };
 }
 
 function round(value: number, decimals: number): number {

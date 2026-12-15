@@ -1,12 +1,19 @@
 import {
+  DXNET_JETSTREAM_STREAM,
+  DXNET_JETSTREAM_SUBJECT_PREFIX,
+  getDxnetDeliveryJobId,
+  getDxnetPinnedSubject,
+  getDxnetSharedSubject,
+  type DxnetWorkerJobData,
+} from '@maimai-score-hub/shared';
+import {
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, asc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
 import {
   DiscardPolicy,
   RetentionPolicy,
@@ -17,19 +24,17 @@ import {
   type StreamConfig,
 } from 'nats';
 
+import { PgService } from '../../../common/pg/pg.service';
 import {
-  DXNET_JETSTREAM_STREAM,
-  DXNET_JETSTREAM_SUBJECT_PREFIX,
-  getDxnetDeliveryJobId,
-  getDxnetPinnedSubject,
-  getDxnetSharedSubject,
-  type DxnetWorkerJobData,
-} from '@maimai-score-hub/shared';
+  ACTIVE_QUEUE_STATUSES,
+  jobs,
+  type JobRow,
+  type NewJobRow,
+} from '../../../common/pg/schema';
 import { runMaintenanceWithLease } from '../../../common/redis/redis-lease.defaults';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { SdgbNatsClientService } from '../../sdgb-worker/services/sdgb-nats-client.service';
-import { JobEntity } from '../schemas/job.schema';
 import { TERMINAL_STATUSES } from './job.constants';
 
 const sc = StringCodec();
@@ -113,10 +118,12 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private deadlineSweepInterval: NodeJS.Timeout | null = null;
   private streamReady = false;
   private ensureStreamPromise: Promise<void> | null = null;
+  private pendingCompletionRecovery:
+    | ((signal?: AbortSignal) => Promise<void>)
+    | null = null;
 
   constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
+    private readonly pg: PgService,
     private readonly leases: RedisLeaseService,
     private readonly redis: RedisService,
     private readonly natsClient: SdgbNatsClientService,
@@ -179,25 +186,24 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async retireRemovedJobTypes(): Promise<void> {
-    const result = await this.jobModel.updateMany(
-      {
-        jobType: 'get_user_recent_event',
-        status: { $nin: TERMINAL_STATUSES },
-      },
-      {
-        $set: {
-          status: 'canceled',
-          runAt: null,
-          completionPending: false,
-          error: 'job type removed; replaced by targeted update_score',
-          updatedAt: new Date(),
-        },
-      },
-    );
-    if (result.modifiedCount) {
-      this.logger.warn(
-        `retired ${result.modifiedCount} legacy recent-event jobs`,
-      );
+    const retired = await this.pg.db
+      .update(jobs)
+      .set({
+        status: 'canceled',
+        runAt: null,
+        completionPending: false,
+        error: 'job type removed; replaced by targeted update_score',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          sql`${jobs.jobType} = 'get_user_recent_event'`,
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+        ),
+      )
+      .returning({ id: jobs.id });
+    if (retired.length > 0) {
+      this.logger.warn(`retired ${retired.length} legacy recent-event jobs`);
     }
   }
 
@@ -213,7 +219,13 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async enqueueWorkerJob(job: JobEntity): Promise<void> {
+  registerPendingCompletionRecovery(
+    handler: (signal?: AbortSignal) => Promise<void>,
+  ): void {
+    this.pendingCompletionRecovery = handler;
+  }
+
+  async enqueueWorkerJob(job: JobRow): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
     }
@@ -221,11 +233,29 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     await this.publishDelivery(job, subject, deliveryId, deliveryId);
   }
 
-  async promoteOrEnqueueWorkerJob(job: JobEntity): Promise<void> {
+  async promoteOrEnqueueWorkerJob(
+    job: JobRow,
+    previousJob?: JobRow,
+  ): Promise<void> {
     if (TERMINAL_STATUSES.includes(job.status)) {
       return;
     }
     const { subject, deliveryId } = this.deliveryTarget(job);
+    const epochChanged =
+      previousJob !== undefined &&
+      previousJob.routing?.version === 2 &&
+      previousJob.routing.deliveryEpoch !== job.routing?.deliveryEpoch;
+
+    if (epochChanged) {
+      await this.publishDelivery(job, subject, deliveryId, deliveryId);
+      await this.removeCurrentDelivery(previousJob).catch((err) => {
+        this.logger.warn(
+          `failed to delete prior DXNet delivery ${this.deliveryTarget(previousJob).deliveryId} after wake: ${errorMessage(err)}`,
+        );
+      });
+      return;
+    }
+
     await this.removeCurrentDelivery(job).catch((err) => {
       this.logger.warn(
         `failed to delete prior DXNet delivery ${deliveryId} before wake: ${errorMessage(err)}`,
@@ -236,7 +266,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     await this.publishDelivery(job, subject, deliveryId, wakeMsgId);
   }
 
-  async removeCurrentDelivery(job: JobEntity): Promise<void> {
+  async removeCurrentDelivery(job: JobRow): Promise<void> {
     const { deliveryId } = this.deliveryTarget(job);
     const trackerKey = this.deliveryTrackerKey(deliveryId);
     const tracked = await this.redis.getJson<TrackedDeliveryRecord>(trackerKey);
@@ -256,7 +286,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async publishDelivery(
-    job: JobEntity,
+    job: JobRow,
     subject: string,
     deliveryId: string,
     msgID: string,
@@ -285,7 +315,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private deliveryTarget(job: JobEntity): {
+  private deliveryTarget(job: JobRow): {
     subject: string;
     deliveryId: string;
   } {
@@ -388,10 +418,10 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     const cutoff = new Date(Date.now() - this.queueRepairMinAgeMs);
     const cursorKey = this.redis.key('dxnet:queue-repair-cursor');
     const cursor = await this.loadQueueRepairCursor(cursorKey);
-    const jobs = await this.findQueueRepairCandidates(cutoff, cursor);
+    const candidates = await this.findQueueRepairCandidates(cutoff, cursor);
     let repaired = 0;
-    let lastScanned: JobEntity | null = null;
-    for (const snapshot of jobs) {
+    let lastScanned: JobRow | null = null;
+    for (const snapshot of candidates) {
       if (repaired >= this.queueRepairBatchSize) {
         break;
       }
@@ -406,7 +436,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     }
     await this.persistQueueRepairCursor(
       cursorKey,
-      jobs.length,
+      candidates.length,
       repaired,
       lastScanned,
     );
@@ -434,29 +464,28 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private async findQueueRepairCandidates(
     cutoff: Date,
     cursor: QueueRepairCursor | null,
-  ): Promise<JobEntity[]> {
-    return this.jobModel
-      .find({
-        'routing.version': 2,
-        status: 'queued',
-        ...(cursor
-          ? {
-              $or: [
-                { createdAt: { $gt: cursor.createdAt, $lte: cutoff } },
-                {
-                  createdAt: cursor.createdAt,
-                  id: { $gt: cursor.id },
-                },
-              ],
-            }
-          : { createdAt: { $lte: cutoff } }),
-      })
-      .sort({ createdAt: 1, id: 1 })
-      .limit(this.queueRepairScanSize)
-      .lean<JobEntity[]>();
+  ): Promise<JobRow[]> {
+    const windowCond = cursor
+      ? or(
+          and(
+            gt(jobs.createdAt, cursor.createdAt),
+            lte(jobs.createdAt, cutoff),
+          ),
+          and(eq(jobs.createdAt, cursor.createdAt), gt(jobs.id, cursor.id)),
+        )
+      : lte(jobs.createdAt, cutoff);
+
+    return this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(eq(jobs.routingVersion, 2), eq(jobs.status, 'queued'), windowCond),
+      )
+      .orderBy(asc(jobs.createdAt), asc(jobs.id))
+      .limit(this.queueRepairScanSize);
   }
 
-  private async repairQueuedJob(snapshot: JobEntity): Promise<boolean> {
+  private async repairQueuedJob(snapshot: JobRow): Promise<boolean> {
     try {
       const { deliveryId } = this.deliveryTarget(snapshot);
       if (await this.isDeliveryPresent(deliveryId)) {
@@ -467,40 +496,45 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
       }
       const nextEpoch = snapshot.routing.deliveryEpoch + 1;
       const clearClaim = snapshot.routing.deliveryMode === 'shared';
-      const updated = await this.jobModel.findOneAndUpdate(
-        {
-          id: snapshot.id,
-          status: 'queued',
-          'routing.version': 2,
-          'routing.deliveryEpoch': snapshot.routing.deliveryEpoch,
+      const set: Partial<NewJobRow> = {
+        routing: {
+          ...snapshot.routing,
+          deliveryEpoch: nextEpoch,
         },
-        {
-          $set: {
-            'routing.deliveryEpoch': nextEpoch,
-            execution: null,
-            ...(clearClaim
-              ? {
-                  botUserFriendCode: null,
-                  'cabinetFriendship.status':
-                    snapshot.cabinetFriendship?.status === 'not_required'
-                      ? 'not_required'
-                      : 'pending',
-                  'cabinetFriendship.botFriendCode': null,
-                  'cabinetFriendship.deliveryEpoch': null,
-                  'cabinetFriendship.attemptsStarted': null,
-                  'cabinetFriendship.sdgbJobId': null,
-                  'cabinetFriendship.lastError': null,
-                }
-              : {}),
-            updatedAt: new Date(),
-          },
-        },
-        { new: true },
-      );
+        execution: null,
+        updatedAt: new Date(),
+      };
+      if (clearClaim) {
+        set.botUserFriendCode = null;
+        set.cabinetFriendship = {
+          status:
+            snapshot.cabinetFriendship?.status === 'not_required'
+              ? 'not_required'
+              : 'pending',
+          botFriendCode: null,
+          deliveryEpoch: null,
+          attemptsStarted: null,
+          sdgbJobId: null,
+          lastError: null,
+        };
+      }
+
+      const [updated] = await this.pg.db
+        .update(jobs)
+        .set(set)
+        .where(
+          and(
+            eq(jobs.id, snapshot.id),
+            eq(jobs.status, 'queued'),
+            eq(jobs.routingVersion, 2),
+            sql`(${jobs.routing}->>'deliveryEpoch')::int = ${snapshot.routing.deliveryEpoch}`,
+          ),
+        )
+        .returning();
       if (!updated) {
         return false;
       }
-      await this.enqueueWorkerJob(updated.toObject() as JobEntity);
+      await this.enqueueWorkerJob(updated);
       return true;
     } catch (err) {
       this.logger.warn(
@@ -514,7 +548,7 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     cursorKey: string,
     scannedCount: number,
     repairedCount: number,
-    lastScanned: JobEntity | null,
+    lastScanned: JobRow | null,
   ): Promise<void> {
     const hasMore =
       scannedCount >= this.queueRepairScanSize ||
@@ -537,7 +571,12 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
     await runMaintenanceWithLease(
       this.leases,
       'dxnet-deadline-sweep',
-      ({ signal }) => this.sweepDeadlines(signal),
+      async ({ signal }) => {
+        if (this.pendingCompletionRecovery) {
+          await this.pendingCompletionRecovery(signal);
+        }
+        await this.sweepDeadlines(signal);
+      },
     ).catch((err) => {
       this.logger.warn(`dxnet deadline sweep failed: ${errorMessage(err)}`);
     });
@@ -546,15 +585,20 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   private async sweepDeadlines(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     const now = new Date();
-    const jobs = await this.jobModel
-      .find({
-        'routing.version': 2,
-        status: { $in: ['queued', 'processing'] },
-        deadlineAt: { $lte: now },
-      })
-      .limit(this.queueRepairBatchSize)
-      .lean<JobEntity[]>();
-    for (const job of jobs) {
+    const expiredJobs = await this.pg.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.routingVersion, 2),
+          inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          eq(jobs.completionPending, false),
+          lte(jobs.deadlineAt, now),
+        ),
+      )
+      .limit(this.queueRepairBatchSize);
+
+    for (const job of expiredJobs) {
       signal?.throwIfAborted();
       const background = job.routing?.lane === 'background';
       const noEligibleClaimBot =
@@ -562,35 +606,38 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
         job.routing?.assignmentMode === 'claim' &&
         !job.botUserFriendCode &&
         job.cabinetFriendship?.status === 'pending';
-      const result = await this.jobModel.updateOne(
-        {
-          id: job.id,
-          'routing.deliveryEpoch': job.routing?.deliveryEpoch,
-          status: { $in: ['queued', 'processing'] },
-          deadlineAt: { $lte: now },
-          completionPending:
-            job.completionPending === true ? true : { $ne: true },
-        },
-        {
-          $set: {
-            status: background ? 'canceled' : 'failed',
-            errorCode: background
-              ? null
-              : noEligibleClaimBot
-                ? 'cabinet_bot_unavailable'
-                : 'job_deadline_exceeded',
-            error: background
-              ? 'Background DXNet job expired'
-              : noEligibleClaimBot
-                ? 'No eligible cabinet Bot became available before deadline'
-                : 'DXNet job deadline exceeded',
-            completionPending: false,
-            runAt: null,
-            updatedAt: now,
-          },
-        },
-      );
-      if (result.modifiedCount > 0) {
+      const deliveryEpoch = job.routing?.deliveryEpoch;
+      const updated = await this.pg.db
+        .update(jobs)
+        .set({
+          status: background ? 'canceled' : 'failed',
+          errorCode: background
+            ? null
+            : noEligibleClaimBot
+              ? 'cabinet_bot_unavailable'
+              : 'job_deadline_exceeded',
+          error: background
+            ? 'Background DXNet job expired'
+            : noEligibleClaimBot
+              ? 'No eligible cabinet Bot became available before deadline'
+              : 'DXNet job deadline exceeded',
+          completionPending: false,
+          runAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(jobs.id, job.id),
+            deliveryEpoch !== undefined
+              ? sql`(${jobs.routing}->>'deliveryEpoch')::int = ${deliveryEpoch}`
+              : sql`${jobs.routing}->>'deliveryEpoch' IS NULL`,
+            inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+            lte(jobs.deadlineAt, now),
+            eq(jobs.completionPending, false),
+          ),
+        )
+        .returning({ id: jobs.id });
+      if (updated.length > 0) {
         await this.removeCurrentDelivery(job).catch((err) => {
           this.logger.warn(
             `failed to remove deadlined DXNet delivery ${job.id}: ${errorMessage(err)}`,

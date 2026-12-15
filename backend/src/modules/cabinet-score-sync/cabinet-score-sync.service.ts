@@ -13,8 +13,11 @@ import {
 
 import { RedisService } from '../../common/redis/redis.service';
 import { ProberExportService } from '../prober-export/services/prober-export.service';
-import type { SdgbJobEntity } from '../sdgb-worker/schemas/sdgb-job.schema';
-import { SdgbMusicScorePersistError } from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
+import type { SdgbJobEntity } from '../sdgb-worker/sdgb-job.types';
+import {
+  SdgbMusicScorePersistError,
+  type SdgbMusicScorePersistContext,
+} from '../sdgb-worker/services/sdgb-nats-music-score-runner.service';
 import {
   SdgbJobService,
   type SdgbJobView,
@@ -23,6 +26,8 @@ import { SyncService } from '../sync/services/sync.service';
 import { UsersService } from '../users/services/users.service';
 
 const CREATE_LOCK_TTL_MS = 10_000;
+
+export type CabinetScorePersistContext = SdgbMusicScorePersistContext;
 
 @Injectable()
 export class CabinetScoreSyncService implements OnModuleInit {
@@ -37,15 +42,21 @@ export class CabinetScoreSyncService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.sdgbJobs.registerMusicScorePersister((job, result) =>
-      this.persistNatsMusicScoreResult(job, result),
+    this.sdgbJobs.registerMusicScorePersister(
+      (job, result, ctx?: CabinetScorePersistContext) =>
+        this.persistNatsMusicScoreResult(job, result, ctx),
     );
   }
 
   async persistNatsMusicScoreResult(
     job: SdgbJobEntity,
     rawResult: GetMusicScoreResult,
-  ): Promise<{ syncId: string; scoreCount: number }> {
+    ctx?: CabinetScorePersistContext,
+  ): Promise<{
+    syncId: string;
+    scoreCount: number;
+    hasUnresolvedCharts?: boolean;
+  }> {
     const result = GetMusicScoreResultSchema.parse(rawResult);
     if (!job.ownerUserId || !job.ownerFriendCode) {
       throw new SdgbMusicScorePersistError(
@@ -66,6 +77,36 @@ export class CabinetScoreSyncService implements OnModuleInit {
       sourceId: job.id,
       musicDetails: result.musicDetails,
       ownerUserId: job.ownerUserId,
+      ...(ctx
+        ? {
+            txHooks: {
+              beforeCommit: (tx) => ctx.lockExecutionInTx(tx),
+              afterCommitInTx: async (tx, committed) => {
+                if (!committed.sync?.id) {
+                  throw new SdgbMusicScorePersistError(
+                    'NO_SCORE_DATA',
+                    'no usable scores',
+                  );
+                }
+                const marked = await ctx.markCompletedInTx(tx, {
+                  syncId: committed.sync.id,
+                  scoreCount: Array.isArray(committed.sync.scores)
+                    ? committed.sync.scores.length
+                    : 0,
+                  ...(committed.hasUnresolvedCharts
+                    ? { hasUnresolvedCharts: true }
+                    : {}),
+                });
+                if (!marked) {
+                  throw new SdgbMusicScorePersistError(
+                    'EXECUTION_TOKEN_LOST',
+                    'sdgb job execution token is no longer active',
+                  );
+                }
+              },
+            },
+          }
+        : {}),
     });
     if (!sync?.id) {
       throw new SdgbMusicScorePersistError('NO_SCORE_DATA', 'no usable scores');
@@ -82,6 +123,7 @@ export class CabinetScoreSyncService implements OnModuleInit {
     return {
       syncId: sync.id,
       scoreCount: Array.isArray(sync.scores) ? sync.scores.length : 0,
+      ...(sync.hasUnresolvedCharts ? { hasUnresolvedCharts: true } : {}),
     };
   }
 

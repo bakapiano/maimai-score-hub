@@ -1,45 +1,150 @@
 /* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { PgDialect } from 'drizzle-orm/pg-core';
+
+import {
+  autoUpdateFcfsStaged,
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+} from '../../../common/pg/schema';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import {
   AutoUpdateFcfsWindowService,
   latestClosedFcfsWindow,
 } from './auto-update-fcfs-window.service';
 
-function queryResult<T>(value: T) {
-  const query: Record<string, jest.Mock> = {};
-  query.sort = jest.fn(() => query);
-  query.limit = jest.fn(() => query);
-  query.lean = jest.fn(() => query);
-  query.exec = jest.fn().mockResolvedValue(value);
-  return query;
-}
-
 function createHarness() {
-  const stateModel = {
-    find: jest.fn(() => queryResult([])),
-    aggregate: jest.fn(() => ({
-      exec: jest.fn().mockResolvedValue([
-        {
-          pendingUsers: 12,
-          dueUsers: 8,
-          pendingCidCount: 40,
-          oldestDueAgeMs: 120_000,
-          dueAgePercentilesMs: [30_000, 90_000],
+  const selectByTable = new Map<unknown, unknown[][]>();
+  const insertedRuns: unknown[] = [];
+  const insertedTasks: unknown[] = [];
+  const insertedStaged: unknown[] = [];
+  const executedSqls: unknown[] = [];
+  const orderByArgs: unknown[][] = [];
+  const updatedStates: Array<Record<string, unknown>> = [];
+  const updatedTasks: Array<Record<string, unknown>> = [];
+  const updatedRuns: Array<Record<string, unknown>> = [];
+  let stagedReturningOverride: Array<{ friendCode: string }> | null = null;
+  let existingUsersOverride: string[] | null = null;
+  let taskUpdateReturningOverride: Array<{ id: string }> | null = null;
+  let stateUpdateReturningOverride: Array<{ friendCode: string }> | null = null;
+
+  const queueSelect = (table: unknown, rows: unknown[]) => {
+    const existing = selectByTable.get(table) ?? [];
+    existing.push(rows);
+    selectByTable.set(table, existing);
+  };
+
+  const db = {
+    select: jest.fn(() => {
+      let table: unknown = null;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        from: jest.fn((t: unknown) => {
+          table = t;
+          return builder;
+        }),
+        where: jest.fn(() => builder),
+        orderBy: jest.fn((...args: unknown[]) => {
+          orderByArgs.push(args);
+          return builder;
+        }),
+        limit: jest.fn(() => builder),
+        then: (onfulfilled, onrejected) => {
+          const rows = selectByTable.get(table)?.shift() ?? [];
+          return Promise.resolve(rows).then(onfulfilled, onrejected);
         },
-      ]),
-    })),
-    bulkWrite: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+      } as never;
+      return builder;
+    }),
+    insert: jest.fn((table: unknown) => {
+      let vals: unknown;
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        values: jest.fn((v: unknown) => {
+          vals = v;
+          if (table === autoUpdateRuns) {
+            insertedRuns.push(v);
+          } else if (table === autoUpdateTasks) {
+            insertedTasks.push(v);
+          } else if (table === autoUpdateFcfsStaged) {
+            insertedStaged.push(v);
+          }
+          return builder;
+        }),
+        onConflictDoNothing: jest.fn(() => builder),
+        returning: jest.fn(() => {
+          if (table === autoUpdateFcfsStaged && stagedReturningOverride) {
+            return Promise.resolve(stagedReturningOverride);
+          }
+          return Promise.resolve(Array.isArray(vals) ? vals : [vals]);
+        }),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
+    update: jest.fn((table: unknown) => {
+      const builder: Record<string, jest.Mock> & PromiseLike<unknown[]> = {
+        set: jest.fn((patch: Record<string, unknown>) => {
+          if (table === autoUpdateProbeStates) {
+            updatedStates.push(patch);
+          } else if (table === autoUpdateTasks) {
+            updatedTasks.push(patch);
+          } else if (table === autoUpdateRuns) {
+            updatedRuns.push(patch);
+          }
+          return builder;
+        }),
+        where: jest.fn(() => builder),
+        returning: jest.fn(() => {
+          if (table === autoUpdateTasks) {
+            if (taskUpdateReturningOverride !== null) {
+              return Promise.resolve(taskUpdateReturningOverride);
+            }
+            return Promise.resolve([{ id: 'fcfs-task' }]);
+          }
+          if (table === autoUpdateProbeStates) {
+            if (stateUpdateReturningOverride !== null) {
+              return Promise.resolve(stateUpdateReturningOverride);
+            }
+            return Promise.resolve([{ friendCode: 'friend-a' }]);
+          }
+          return Promise.resolve([]);
+        }),
+        then: (onfulfilled, onrejected) =>
+          Promise.resolve([]).then(onfulfilled, onrejected),
+      } as never;
+      return builder;
+    }),
+    execute: jest.fn((query: unknown) => {
+      executedSqls.push(query);
+      const sqlText = new PgDialect().sqlToQuery(query as never).sql;
+      if (sqlText.includes('FOR KEY SHARE')) {
+        const codes = existingUsersOverride ?? ['friend-a'];
+        return Promise.resolve({
+          rows: codes.map((friend_code) => ({ friend_code })),
+        });
+      }
+      return Promise.resolve({ rowCount: 1 });
+    }),
   };
-  const taskModel = {
-    find: jest.fn(() => queryResult([])),
-    create: jest.fn().mockResolvedValue({}),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
+
+  const withTransaction = jest.fn(
+    async <T>(fn: (tx: typeof db) => Promise<T>): Promise<T> => fn(db),
+  );
+
+  const pg = {
+    db,
+    withTransaction,
+    query: jest.fn().mockResolvedValue([
+      {
+        pending_users: 12,
+        due_users: 8,
+        pending_cid_count: 40,
+        oldest_due_age_ms: 120_000,
+        due_age_percentiles_ms: [30_000, 90_000],
+      },
+    ]),
   };
-  const runsModel = {
-    findOne: jest.fn(() => queryResult(null)),
-    create: jest.fn().mockResolvedValue({}),
-    updateOne: jest.fn().mockResolvedValue({ modifiedCount: 1 }),
-  };
+
   const jobs = {
     getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue(null),
     findById: jest.fn().mockResolvedValue(null),
@@ -99,9 +204,7 @@ function createHarness() {
   };
   return {
     service: new AutoUpdateFcfsWindowService(
-      stateModel as any,
-      taskModel as any,
-      runsModel as any,
+      pg as any,
       jobs as any,
       scoreChanges as any,
       botStatus as any,
@@ -110,9 +213,30 @@ function createHarness() {
       leases as any,
       redis as any,
     ),
-    stateModel,
-    taskModel,
-    runsModel,
+    pg,
+    db,
+    withTransaction,
+    queueSelect,
+    insertedRuns,
+    insertedTasks,
+    insertedStaged,
+    executedSqls,
+    orderByArgs,
+    updatedStates,
+    updatedTasks,
+    updatedRuns,
+    setStagedReturning: (rows: Array<{ friendCode: string }>) => {
+      stagedReturningOverride = rows;
+    },
+    setExistingUsers: (codes: string[]) => {
+      existingUsersOverride = codes;
+    },
+    setTaskUpdateReturning: (rows: Array<{ id: string }>) => {
+      taskUpdateReturningOverride = rows;
+    },
+    setStateUpdateReturning: (rows: Array<{ friendCode: string }>) => {
+      stateUpdateReturningOverride = rows;
+    },
     jobs,
     scoreChanges,
     botStatus,
@@ -137,7 +261,7 @@ describe('latestClosedFcfsWindow', () => {
 
 describe('AutoUpdateFcfsWindowService', () => {
   it('keeps the producer dormant behind the rollout gate', async () => {
-    const { service, timing, leases, stateModel, taskModel } = createHarness();
+    const { service, timing, leases, db } = createHarness();
     timing.fcfsEnabled = false;
 
     await expect(
@@ -146,12 +270,17 @@ describe('AutoUpdateFcfsWindowService', () => {
       changedUsers: 0,
     });
     expect(leases.run).not.toHaveBeenCalled();
-    expect(stateModel.find).not.toHaveBeenCalled();
-    expect(taskModel.find).not.toHaveBeenCalled();
+    expect(db.select).not.toHaveBeenCalled();
   });
 
-  it('stages exact-chart ids from score and DX score changes', async () => {
-    const { service, stateModel, runsModel } = createHarness();
+  it('stages exact-chart ids via ledger + batched UPDATE FROM inside a transaction (C12)', async () => {
+    const {
+      service,
+      withTransaction,
+      insertedRuns,
+      insertedStaged,
+      executedSqls,
+    } = createHarness();
     const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
 
     const count = await (service as any).stageWindow(
@@ -160,33 +289,177 @@ describe('AutoUpdateFcfsWindowService', () => {
     );
 
     expect(count).toBe(1);
-    expect(stateModel.bulkWrite).toHaveBeenCalledWith(
-      [
-        expect.objectContaining({
-          updateOne: expect.objectContaining({
-            filter: { friendCode: 'friend-a', enabled: true },
-            update: expect.objectContaining({
-              $addToSet: {
-                pendingFcfsMusicIds: { $each: ['17_3', '18_4'] },
-              },
-            }),
-          }),
-        }),
-      ],
-      { ordered: false },
-    );
-    expect(runsModel.create).toHaveBeenCalledWith(
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(insertedStaged).toHaveLength(1);
+    expect(insertedStaged[0]).toEqual([
+      expect.objectContaining({
+        bucketKey: 'fcfs-score-window:2026-08-18T02:30',
+        friendCode: 'friend-a',
+      }),
+    ]);
+    expect(executedSqls).toHaveLength(2);
+    const lockSql = new PgDialect().sqlToQuery(executedSqls[0] as never).sql;
+    expect(lockSql).toContain('FOR KEY SHARE');
+    const sqlText = new PgDialect().sqlToQuery(executedSqls[1] as never).sql;
+    expect(sqlText).toContain('WITH batch AS');
+    expect(sqlText).toContain('FROM batch');
+    expect(insertedRuns[0]).toEqual(
       expect.objectContaining({
         bucketKey: 'fcfs-score-window:2026-08-18T02:30',
       }),
     );
   });
 
-  it('uses the unique half-hour run marker as the multi-instance fence', async () => {
-    const { service, runsModel, scoreChanges, stateModel } = createHarness();
-    runsModel.findOne.mockReturnValue(
-      queryResult({ status: 'completed' }) as never,
+  it('skips probe-state updates on replayed running window when ledger claims zero new users (C12)', async () => {
+    const { service, queueSelect, setStagedReturning, executedSqls } =
+      createHarness();
+    queueSelect(autoUpdateRuns, [{ status: 'running' }]);
+    setStagedReturning([]);
+    const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
+
+    const count = await (service as any).stageWindow(
+      window,
+      new Date('2026-08-18T02:47:00.000Z'),
     );
+
+    expect(count).toBe(0);
+    expect(executedSqls).toHaveLength(1);
+    expect(new PgDialect().sqlToQuery(executedSqls[0] as never).sql).toContain(
+      'FOR KEY SHARE',
+    );
+  });
+
+  it('filters out deleted users via deterministic FOR KEY SHARE lock before staging ledger rows (B-R3-05)', async () => {
+    const {
+      service,
+      scoreChanges,
+      setExistingUsers,
+      insertedStaged,
+      executedSqls,
+    } = createHarness();
+    scoreChanges.changedScoreChartsByFriendBetween.mockResolvedValueOnce([
+      { friendCode: 'friend-z', musicIds: ['17_3'] },
+      { friendCode: 'friend-a', musicIds: ['18_4'] },
+    ]);
+    setExistingUsers(['friend-a']);
+    const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
+
+    const count = await (service as any).stageWindow(
+      window,
+      new Date('2026-08-18T02:47:00.000Z'),
+    );
+
+    expect(count).toBe(1);
+    const lockQuery = new PgDialect().sqlToQuery(executedSqls[0] as never);
+    expect(lockQuery.sql).toContain('ORDER BY friend_code ASC');
+    expect(lockQuery.sql).toContain('FOR KEY SHARE');
+    expect(lockQuery.params).toEqual(['friend-a', 'friend-z']);
+    expect(insertedStaged).toHaveLength(1);
+    expect(insertedStaged[0]).toEqual([
+      expect.objectContaining({
+        friendCode: 'friend-a',
+      }),
+    ]);
+  });
+
+  it('cancels FCFS task and disables probe state when jobs.create throws DxnetAutoUpdateIneligibleException (C-R3-07)', async () => {
+    const { service, jobs, updatedTasks, updatedStates } = createHarness();
+    jobs.create.mockRejectedValueOnce(new DxnetAutoUpdateIneligibleException());
+    const now = new Date('2026-08-18T02:47:00.000Z');
+    const state = {
+      friendCode: 'friend-opted-out',
+      cabinetUserId: 42,
+      pendingFcfsMusicIds: ['17_3'],
+      fcfsErrorCount: 0,
+    };
+
+    await expect(
+      (service as any).dispatchState(state, now, 8, 4),
+    ).resolves.toBe('deferred');
+    expect(jobs.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedCabinetUserId: 42,
+      }),
+    );
+    expect(updatedTasks.at(-1)).toMatchObject({
+      status: 'canceled',
+      metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
+    });
+    expect(updatedStates.at(-1)).toMatchObject({
+      enabled: false,
+    });
+  });
+
+  it('sorts due FCFS states with NULLS FIRST so first-time users are not starved (C11)', async () => {
+    const { service, queueSelect, orderByArgs } = createHarness();
+    queueSelect(autoUpdateTasks, []);
+    queueSelect(autoUpdateProbeStates, []);
+
+    await (service as any).runDrain(new Date('2026-08-18T02:47:00.000Z'));
+
+    const dialect = new PgDialect();
+    const probeOrder = orderByArgs.at(-1) ?? [];
+    expect(probeOrder).toHaveLength(2);
+    expect(dialect.sqlToQuery(probeOrder[0] as never).sql).toContain(
+      'ASC NULLS FIRST',
+    );
+    expect(dialect.sqlToQuery(probeOrder[1] as never).sql).toContain(
+      'ASC NULLS FIRST',
+    );
+  });
+
+  it('does not restore pending musicIds in requeueTask when processing task CAS loses (C8)', async () => {
+    const {
+      service,
+      withTransaction,
+      setTaskUpdateReturning,
+      updatedStates,
+      updatedTasks,
+      observability,
+    } = createHarness();
+    setTaskUpdateReturning([]);
+    const now = new Date('2026-08-18T03:20:00.000Z');
+    const task = {
+      id: 'fcfs-task',
+      type: 'fcfs_enrichment',
+      friendCode: 'friend-a',
+      status: 'processing',
+      createdAt: new Date('2026-08-18T03:00:00.000Z'),
+      updatedAt: new Date('2026-08-18T03:00:00.000Z'),
+      metrics: { musicIds: ['17_3'], failureCount: 0 },
+    };
+
+    await (service as any).requeueTask(task, now, 'job aborted', 'fcfs-job');
+
+    expect(withTransaction).toHaveBeenCalledTimes(1);
+    expect(updatedTasks).toHaveLength(1);
+    expect(updatedStates).toHaveLength(0);
+    expect(observability.recordJobTimelineEvent).not.toHaveBeenCalled();
+  });
+
+  it('defers dispatchState without inserting task or calling jobs.create when probe-state claim affects 0 rows (C-R2-10)', async () => {
+    const { service, setStateUpdateReturning, insertedTasks, jobs } =
+      createHarness();
+    setStateUpdateReturning([]);
+    const now = new Date('2026-08-18T02:47:00.000Z');
+    const state = {
+      friendCode: 'friend-disabled',
+      cabinetUserId: 42,
+      pendingFcfsMusicIds: ['17_3'],
+      fcfsErrorCount: 0,
+    };
+
+    await expect(
+      (service as any).dispatchState(state, now, 8, 4),
+    ).resolves.toBe('deferred');
+    expect(insertedTasks).toHaveLength(0);
+    expect(jobs.create).not.toHaveBeenCalled();
+  });
+
+  it('uses the unique half-hour run marker as the multi-instance fence', async () => {
+    const { service, queueSelect, scoreChanges, updatedStates } =
+      createHarness();
+    queueSelect(autoUpdateRuns, [{ status: 'completed' }]);
     const window = latestClosedFcfsWindow(new Date('2026-08-18T02:47:00.000Z'));
 
     await expect(
@@ -198,11 +471,11 @@ describe('AutoUpdateFcfsWindowService', () => {
     expect(
       scoreChanges.changedScoreChartsByFriendBetween,
     ).not.toHaveBeenCalled();
-    expect(stateModel.bulkWrite).not.toHaveBeenCalled();
+    expect(updatedStates).toHaveLength(0);
   });
 
   it('dispatches a background targeted fcfsOnly update_score', async () => {
-    const { service, jobs, stateModel, observability } = createHarness();
+    const { service, jobs, updatedStates, observability } = createHarness();
     const now = new Date('2026-08-18T02:47:00.000Z');
     const state = {
       friendCode: 'friend-a',
@@ -229,21 +502,11 @@ describe('AutoUpdateFcfsWindowService', () => {
         }),
       }),
     );
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: 'friend-a' },
-      {
-        $pullAll: { pendingFcfsMusicIds: ['17_3', '18_4'] },
-        $set: {
-          nextFcfsUpdateAt: new Date('2026-08-18T03:17:00.000Z'),
-        },
-      },
-    );
-    expect(stateModel.updateOne).not.toHaveBeenCalledWith(
-      { friendCode: 'friend-a' },
-      expect.objectContaining({
-        $set: expect.objectContaining({ lastFcfsUpdateAt: now }),
-      }),
-    );
+    expect(updatedStates[0]).toMatchObject({
+      nextFcfsUpdateAt: new Date('2026-08-18T03:17:00.000Z'),
+    });
+    expect(updatedStates[0]).toHaveProperty('pendingFcfsMusicIds');
+    expect(updatedStates[0]).not.toHaveProperty('lastFcfsUpdateAt');
     expect(observability.recordJobTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: 'fcfs-job',
@@ -259,7 +522,7 @@ describe('AutoUpdateFcfsWindowService', () => {
   });
 
   it('limits each job to 32 music ids and schedules the next chunk soon', async () => {
-    const { service, jobs, stateModel } = createHarness();
+    const { service, jobs, updatedStates } = createHarness();
     const now = new Date('2026-08-18T02:47:00.000Z');
     const pendingFcfsMusicIds = Array.from(
       { length: 40 },
@@ -280,20 +543,21 @@ describe('AutoUpdateFcfsWindowService', () => {
         musicIds: pendingFcfsMusicIds.slice(0, 32),
       }),
     );
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: 'friend-a' },
-      expect.objectContaining({
-        $pullAll: { pendingFcfsMusicIds: pendingFcfsMusicIds.slice(0, 32) },
-        $set: {
-          nextFcfsUpdateAt: new Date('2026-08-18T02:52:00.000Z'),
-        },
-      }),
-    );
+    expect(updatedStates[0]).toMatchObject({
+      nextFcfsUpdateAt: new Date('2026-08-18T02:52:00.000Z'),
+    });
+    expect(updatedStates[0]).toHaveProperty('pendingFcfsMusicIds');
   });
 
   it('marks the task completed only after its DXNet job completes', async () => {
-    const { service, taskModel, jobs, stateModel, observability } =
-      createHarness();
+    const {
+      service,
+      queueSelect,
+      jobs,
+      updatedStates,
+      updatedTasks,
+      observability,
+    } = createHarness();
     const now = new Date('2026-08-18T03:20:00.000Z');
     const task = {
       id: 'fcfs-task',
@@ -304,7 +568,7 @@ describe('AutoUpdateFcfsWindowService', () => {
       updatedAt: new Date('2026-08-18T03:00:00.000Z'),
       metrics: { musicIds: ['17_3'], dxnetJobId: 'fcfs-job' },
     };
-    taskModel.find.mockReturnValue(queryResult([task]) as never);
+    queueSelect(autoUpdateTasks, [task]);
     jobs.findById.mockResolvedValue({
       id: 'fcfs-job',
       status: 'completed',
@@ -313,21 +577,11 @@ describe('AutoUpdateFcfsWindowService', () => {
     await expect((service as any).reconcileProcessingTasks(now)).resolves.toBe(
       1,
     );
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: 'friend-a' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          lastFcfsUpdateAt: now,
-          fcfsErrorCount: 0,
-        }),
-      }),
-    );
-    expect(taskModel.updateOne).toHaveBeenCalledWith(
-      { id: 'fcfs-task', status: 'processing' },
-      expect.objectContaining({
-        $set: expect.objectContaining({ status: 'completed' }),
-      }),
-    );
+    expect(updatedStates[0]).toMatchObject({
+      lastFcfsUpdateAt: now,
+      fcfsErrorCount: 0,
+    });
+    expect(updatedTasks[0]).toMatchObject({ status: 'completed' });
     expect(observability.recordJobTimelineEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: 'fcfs-job',
@@ -338,7 +592,8 @@ describe('AutoUpdateFcfsWindowService', () => {
   });
 
   it('puts music ids back into pending when the DXNet job fails', async () => {
-    const { service, taskModel, jobs, stateModel } = createHarness();
+    const { service, queueSelect, jobs, updatedStates, updatedTasks } =
+      createHarness();
     const now = new Date('2026-08-18T03:20:00.000Z');
     const task = {
       id: 'fcfs-task',
@@ -353,7 +608,7 @@ describe('AutoUpdateFcfsWindowService', () => {
         failureCount: 0,
       },
     };
-    taskModel.find.mockReturnValue(queryResult([task]) as never);
+    queueSelect(autoUpdateTasks, [task]);
     jobs.findById.mockResolvedValue({
       id: 'fcfs-job',
       status: 'failed',
@@ -363,27 +618,15 @@ describe('AutoUpdateFcfsWindowService', () => {
     await expect((service as any).reconcileProcessingTasks(now)).resolves.toBe(
       1,
     );
-    expect(stateModel.updateOne).toHaveBeenCalledWith(
-      { friendCode: 'friend-a' },
-      expect.objectContaining({
-        $addToSet: {
-          pendingFcfsMusicIds: { $each: ['17_3', '18_4'] },
-        },
-        $set: expect.objectContaining({
-          fcfsErrorCount: 1,
-          nextFcfsUpdateAt: new Date('2026-08-18T03:50:00.000Z'),
-        }),
-      }),
-    );
-    expect(taskModel.updateOne).toHaveBeenCalledWith(
-      { id: 'fcfs-task', status: 'processing' },
-      expect.objectContaining({
-        $set: expect.objectContaining({
-          status: 'failed',
-          lastError: 'job aborted',
-        }),
-      }),
-    );
+    expect(updatedStates[0]).toMatchObject({
+      fcfsErrorCount: 1,
+      nextFcfsUpdateAt: new Date('2026-08-18T03:50:00.000Z'),
+    });
+    expect(updatedStates[0]).toHaveProperty('pendingFcfsMusicIds');
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'failed',
+      lastError: 'job aborted',
+    });
   });
 
   it('uses the shared leaky bucket for producer pacing', async () => {

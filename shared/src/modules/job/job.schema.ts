@@ -220,7 +220,7 @@ export const JobPatchBodySchema = z.object({
   runAt: z.string().nullable().optional(),
   updatedAt: z.string().optional(),
   scoreProgress: ScoreProgressSchema.nullable().optional(),
-  addCompletedDiff: z.number().int().min(0).optional(),
+  addCompletedDiff: z.number().int().min(0).max(14).optional(),
   updateScoreDuration: z.number().nullable().optional(),
   execution: DxnetExecutionRequestSchema,
 });

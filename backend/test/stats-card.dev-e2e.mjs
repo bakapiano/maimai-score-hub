@@ -11,7 +11,7 @@ import {
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MongoClient, ObjectId } from 'mongodb';
+import { Pool } from 'pg';
 import { chromium } from 'playwright-core';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -22,7 +22,8 @@ mkdirSync(output, { recursive: true });
 const children = [];
 const logs = [];
 let browser;
-let mongo;
+let pgPool;
+let pgAdminPool;
 let successful = false;
 const fixtures = ['799999999999901', '799999999999902'];
 const profile = {
@@ -204,38 +205,33 @@ function noPrivateData(svg) {
 
 try {
   const settings = localSettings();
-  const user =
-    process.env.STATS_CARD_E2E_MONGO_USER ?? settings.MONGO_USER ?? '';
-  const password =
-    process.env.STATS_CARD_E2E_MONGO_PASSWORD ?? settings.MONGO_PASSWORD ?? '';
-  const authSource = settings.MONGO_AUTH_SOURCE ?? 'admin';
-  const mongoPort = Number(process.env.STATS_CARD_E2E_MONGO_PORT ?? 27017);
-  const mongoUri =
-    'mongodb://' +
-    (user && password
-      ? encodeURIComponent(user) + ':' + encodeURIComponent(password) + '@'
-      : '') +
-    '127.0.0.1:' +
-    mongoPort +
-    '/?authSource=' +
-    encodeURIComponent(authSource);
-  mongo = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 3000 });
-  await mongo.connect();
-  const db = mongo.db(database);
-  const userIds = fixtures.map(() => new ObjectId());
-  await db.collection('userentities').insertMany(
-    fixtures.map((friendCode, index) => ({
-      _id: userIds[index],
-      friendCode,
-      profile,
-      autoUpdate: false,
-      divingFishImportToken: 'private-import-token',
-      cabinetUserId: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })),
+  const pgUser =
+    process.env.STATS_CARD_E2E_PG_USER ?? settings.PG_USER ?? 'maimai';
+  const pgPassword =
+    process.env.STATS_CARD_E2E_PG_PASSWORD ??
+    settings.PG_PASSWORD ??
+    'maimai-local-dev';
+  const pgPort = Number(
+    process.env.STATS_CARD_E2E_PG_PORT ?? settings.PG_PORT ?? 55432,
   );
-  // The collection name is derived from the existing UserEntity Mongoose model.
+  pgAdminPool = new Pool({
+    host: '127.0.0.1',
+    port: pgPort,
+    user: pgUser,
+    password: pgPassword,
+    database: 'postgres',
+  });
+  await pgAdminPool.query(`CREATE DATABASE "${database}"`);
+  pgPool = new Pool({
+    host: '127.0.0.1',
+    port: pgPort,
+    user: pgUser,
+    password: pgPassword,
+    database,
+  });
+  const countTable = async (name) =>
+    Number((await pgPool.query(`SELECT count(*)::text AS c FROM ${name}`)).rows[0].c);
+  const userIds = fixtures.map(() => randomBytes(12).toString('hex'));
   const redisPort = await freePort();
   const redisExe =
     process.env.STATS_CARD_E2E_REDIS_BIN ??
@@ -272,12 +268,11 @@ try {
     ...process.env,
     NODE_ENV: 'test',
     HOST: '127.0.0.1',
-    MONGO_HOST: '127.0.0.1',
-    MONGO_PORT: String(mongoPort),
-    MONGO_DB: database,
-    MONGO_USER: user,
-    MONGO_PASSWORD: password,
-    MONGO_AUTH_SOURCE: authSource,
+    PG_HOST: '127.0.0.1',
+    PG_PORT: String(pgPort),
+    PG_DB: database,
+    PG_USER: pgUser,
+    PG_PASSWORD: pgPassword,
     REDIS_URL: 'redis://127.0.0.1:' + redisPort,
     REDIS_HOST: '127.0.0.1',
     REDIS_PORT: String(redisPort),
@@ -331,8 +326,15 @@ try {
     ready(front),
   ]);
   console.log(
-    'Ready: two real backend replicas, Vite, isolated MongoDB and Redis',
+    'Ready: two real backend replicas, Vite, isolated PostgreSQL 17 and Redis',
   );
+  for (let index = 0; index < fixtures.length; index += 1) {
+    await pgPool.query(
+      `INSERT INTO users (id, friend_code, profile, auto_update, diving_fish_import_token)
+       VALUES ($1, $2, $3::jsonb, false, 'private-import-token')`,
+      [userIds[index], fixtures[index], JSON.stringify(profile)],
+    );
+  }
   const login = await json(baseA, '/auth/login-requests', '', 'POST', {
     friendCode: fixtures[0],
     method: 'bot_sends_request',
@@ -365,7 +367,7 @@ try {
   assert.equal(privatePreview.status, 200);
   assert.equal(privatePreview.headers.get('cache-control'), 'no-store');
   noPrivateData(await privatePreview.text());
-  assert.equal(await db.collection('stats_card_shares').countDocuments(), 0);
+  assert.equal(await countTable('stats_card_shares'), 0);
   console.log(
     'PASS private preview, authentication, explicit opt-in and identity override rejection',
   );
@@ -407,7 +409,7 @@ try {
   await page.getByRole('button', { name: '舞萌名片外链', exact: true }).click();
   await page.getByRole('dialog').waitFor();
   await previewReady(page);
-  assert.equal(await db.collection('stats_card_shares').countDocuments(), 0);
+  assert.equal(await countTable('stats_card_shares'), 0);
   const dialog = page.getByRole('dialog');
   assert.equal(
     await dialog
@@ -660,37 +662,45 @@ try {
     400,
   );
   assert.equal((await image(baseA, code, 'custom')).status, 400);
-  const artifacts = db.collection('stats_card_artifacts');
-  assert.equal(await artifacts.countDocuments(), 2);
+  assert.equal(await countTable('stats_card_artifacts'), 2);
   for (const value of [15433, 15434, 15435]) {
-    await db
-      .collection('userentities')
-      .updateOne({ _id: userIds[0] }, { $set: { 'profile.rating': value } });
+    await pgPool.query(
+      `UPDATE users SET profile = jsonb_set(profile, '{rating}', to_jsonb($2::int)) WHERE id = $1`,
+      [userIds[0], value],
+    );
     const refreshed = await image(baseB, code, 'light', {
       'If-None-Match': etag,
     });
     assert.equal(refreshed.status, 200);
     assert.notEqual(refreshed.response.headers.get('etag'), etag);
     assert.equal(
-      await artifacts.countDocuments(),
+      await countTable('stats_card_artifacts'),
       2,
       'Historical artifacts accumulated',
     );
   }
   writeFileSync(path.join(output, 'card-light.svg'), light.body);
   writeFileSync(path.join(output, 'card-dark.svg'), dark.body);
-  const stored = await artifacts.findOne({ theme: 'light' });
+  const stored = (
+    await pgPool.query(
+      `SELECT svg_gzip FROM stats_card_artifacts WHERE theme = 'light' LIMIT 1`,
+    )
+  ).rows[0];
   console.log(
     'SVG bytes: ' +
       Buffer.byteLength(light.body) +
       '; stored gzip bytes: ' +
-      stored.svgGzip.buffer.length,
+      stored.svg_gzip.length,
   );
-  const indexes = await artifacts.indexes();
+  const idxRes = await pgPool.query(
+    `SELECT indexdef FROM pg_indexes WHERE tablename = 'stats_card_artifacts'`,
+  );
   assert.ok(
-    indexes.some(
-      (index) =>
-        index.unique && index.key.shareId === 1 && index.key.theme === 1,
+    idxRes.rows.some(
+      (r) =>
+        r.indexdef.includes('UNIQUE INDEX') &&
+        r.indexdef.includes('share_id') &&
+        r.indexdef.includes('theme'),
     ),
   );
   assert.equal((await json(baseA, '/me', token, 'DELETE')).status, 200);
@@ -698,8 +708,8 @@ try {
     (await image(baseB, code, 'light', { 'If-None-Match': etag })).status,
     404,
   );
-  assert.equal(await db.collection('stats_card_shares').countDocuments(), 0);
-  assert.equal(await artifacts.countDocuments(), 0);
+  assert.equal(await countTable('stats_card_shares'), 0);
+  assert.equal(await countTable('stats_card_artifacts'), 0);
   console.log(
     'PASS ETag/HEAD, two-theme bounded storage, fresh profiles, latest-only replacement and account deletion',
   );
@@ -715,7 +725,7 @@ try {
   );
   assert.ok(simultaneous.every((result) => result.status === 200));
   assert.equal(new Set(simultaneous.map((result) => result.body.code)).size, 1);
-  assert.equal(await db.collection('stats_card_shares').countDocuments(), 1);
+  assert.equal(await countTable('stats_card_shares'), 1);
   const secondCode = simultaneous[0].body.code;
   const coldReads = await Promise.all(
     Array.from({ length: 12 }, (_, i) =>
@@ -723,9 +733,9 @@ try {
     ),
   );
   assert.ok(coldReads.every((result) => result.status === 200));
-  assert.equal(await artifacts.countDocuments(), 2);
+  assert.equal(await countTable('stats_card_artifacts'), 2);
   assert.equal((await json(baseB, '/me', secondToken, 'DELETE')).status, 200);
-  assert.equal(await artifacts.countDocuments(), 0);
+  assert.equal(await countTable('stats_card_artifacts'), 0);
   console.log(
     'PASS concurrent opt-in and cold rendering across two replicas without duplicate rows',
   );
@@ -742,14 +752,15 @@ try {
   for (const log of logs) {
     log.end();
   }
-  if (mongo) {
-    // Exact loopback, run-scoped test database only. Never drop any user's dev DB.
+  if (pgPool) {
+    await pgPool.end().catch(() => undefined);
+  }
+  if (pgAdminPool) {
     assert.match(database, /^msh_stats_card_e2e_[a-f0-9]{12}$/);
-    await mongo
-      .db(database)
-      .dropDatabase()
+    await pgAdminPool
+      .query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
       .catch(() => undefined);
-    await mongo.close();
+    await pgAdminPool.end().catch(() => undefined);
   }
   if (!successful) {
     console.error('E2E failed; diagnostic logs retained at ' + output);

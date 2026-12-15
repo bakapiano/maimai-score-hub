@@ -4673,6 +4673,7 @@ paths:
                 addCompletedDiff:
                   type: integer
                   minimum: 0
+                  maximum: 14
                 updateScoreDuration:
                   type: number
                   nullable: true

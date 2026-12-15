@@ -4,20 +4,19 @@ import {
   Injectable,
   forwardRef,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, eq, isNotNull } from 'drizzle-orm';
 
+import { PgService } from '../../../common/pg/pg.service';
+import { jobs } from '../../../common/pg/schema';
 import { BotFriendSnapshotService } from '../../bots/services/bot-friend-snapshot.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { UsersService } from '../../users/services/users.service';
-import { JobEntity } from '../schemas/job.schema';
 import { FRIENDSHIP_PROOF_MAX_AGE_MS } from './job.constants';
 
 @Injectable()
 export class JobFriendshipService {
   constructor(
-    @InjectModel(JobEntity.name)
-    private readonly jobModel: Model<JobEntity>,
+    private readonly pg: PgService,
     @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
     private readonly botFriendSnapshot: BotFriendSnapshotService,
@@ -34,16 +33,22 @@ export class JobFriendshipService {
       return null;
     }
 
-    const proof = await this.jobModel
-      .findOne({
-        id: input.friendshipJobId,
-        friendCode: input.friendCode,
-        jobType: 'send_friend_request',
-        status: 'completed',
-        botUserFriendCode: { $ne: null },
+    const [proof] = await this.pg.db
+      .select({
+        botUserFriendCode: jobs.botUserFriendCode,
+        updatedAt: jobs.updatedAt,
       })
-      .lean<JobEntity | null>()
-      .exec();
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.id, input.friendshipJobId),
+          eq(jobs.friendCode, input.friendCode),
+          eq(jobs.jobType, 'send_friend_request'),
+          eq(jobs.status, 'completed'),
+          isNotNull(jobs.botUserFriendCode),
+        ),
+      )
+      .limit(1);
 
     if (!proof?.botUserFriendCode) {
       throw new BadRequestException({

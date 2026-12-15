@@ -5,6 +5,8 @@ DEPLOY_PATH="${1:?DEPLOY_PATH required}"
 SOURCE_ARCHIVE="${2:?SOURCE_ARCHIVE required}"
 RELEASE="${3:?RELEASE required}"
 CONFIRM_DXNET_V2_CUTOVER="${4:-false}"
+ALLOW_FRESH_PG_BOOTSTRAP="${5:-false}"
+STOP_LEGACY_MONGO_REPLICAS="${6:-false}"
 
 test -n "$DEPLOY_PATH"
 test -f "$SOURCE_ARCHIVE"
@@ -52,6 +54,14 @@ if [ ! -f backend/.env ]; then
   echo "❌ backend/.env is missing on target host; refusing to deploy"
   exit 1
 fi
+if ! grep -qE '^PG_PASSWORD=.+' backend/.env; then
+  echo "❌ PG_PASSWORD is missing or empty in backend/.env; refusing to deploy PostgreSQL stack"
+  exit 1
+fi
+if [ -f deploy/scripts/maimai-pg-backup.sh ]; then
+  sudo install -m 700 -o root -g root deploy/scripts/maimai-pg-backup.sh \
+    /usr/local/sbin/maimai-pg-backup.sh
+fi
 if [ ! -f backend/assets/fonts/ResourceHanRoundedCN-Bold.ttf ]; then
   echo "❌ backend/assets/fonts/ResourceHanRoundedCN-Bold.ttf is missing; refusing to build incomplete backend image"
   exit 1
@@ -64,7 +74,7 @@ cd backend
 sudo docker builder prune --force --keep-storage=2GB || true
 sudo $COMPOSE_CMD build backend || { echo "❌ Build failed"; exit 1; }
 
-sudo $COMPOSE_CMD up -d mongo redis nats
+sudo $COMPOSE_CMD up -d postgres redis nats
 
 wait_service_healthy() {
   local service="$1"
@@ -85,9 +95,9 @@ wait_service_healthy() {
   return 1
 }
 
-if ! wait_service_healthy mongo; then
-  echo "❌ MongoDB did not become healthy within 150s"
-  sudo $COMPOSE_CMD logs --tail=100 mongo
+if ! wait_service_healthy postgres; then
+  echo "❌ PostgreSQL did not become healthy within 150s"
+  sudo $COMPOSE_CMD logs --tail=100 postgres
   exit 1
 fi
 
@@ -104,8 +114,13 @@ if ! wait_service_healthy nats; then
 fi
 
 sudo $COMPOSE_CMD run -T --rm --no-deps \
-  -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" backend \
-  npm run migrate:dxnet-routing-indexes </dev/null
+  -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" \
+  -e ALLOW_FRESH_PG_BOOTSTRAP="$ALLOW_FRESH_PG_BOOTSTRAP" \
+  backend \
+  npm run migrate:dxnet-routing-indexes </dev/null || {
+    echo "❌ PG cutover / routing readiness hook failed"
+    exit 1
+  }
 
 wait_until_all_healthy() {
   local target_n="$1"
@@ -126,11 +141,32 @@ wait_until_all_healthy() {
   return 1
 }
 
-UNHEALTHY_IDS=$(sudo $COMPOSE_CMD ps -q backend | xargs -r sudo docker inspect --format '{{if eq .State.Health.Status "unhealthy"}}{{.Id}}{{end}}' | grep -v '^$' || true)
-if [ -n "$UNHEALTHY_IDS" ]; then
-  echo "Removing leftover unhealthy containers: $UNHEALTHY_IDS"
-  echo "$UNHEALTHY_IDS" | xargs -r sudo docker rm -f
-fi
+# A-R2-13 / A-R3-03: Enumerate ALL backend containers (running AND stopped)
+# before any cleanup or `up` command so stopped legacy MongoDB containers
+# can never be restarted alongside PostgreSQL by `up --no-recreate`.
+ALL_BACKEND_IDS=$(sudo $COMPOSE_CMD ps -aq backend) || {
+  echo "❌ Failed to enumerate backend containers via '$COMPOSE_CMD ps -aq backend'"
+  exit 1
+}
+LEGACY_MONGO_IDS=""
+PG_RUNNING_COUNT=0
+for cid in $ALL_BACKEND_IDS; do
+  ENV_OUT=$(sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid") || {
+    echo "❌ Failed to inspect backend container $cid"
+    exit 1
+  }
+  if ! printf '%s\n' "$ENV_OUT" | grep -qE '^(PG_HOST|PG_DB|DATABASE_URL)=.+'; then
+    LEGACY_MONGO_IDS="$LEGACY_MONGO_IDS $cid"
+  else
+    STATE_OUT=$(sudo docker inspect --format '{{.State.Running}}' "$cid") || {
+      echo "❌ Failed to inspect running state for backend container $cid"
+      exit 1
+    }
+    if [ "$STATE_OUT" = "true" ]; then
+      PG_RUNNING_COUNT=$((PG_RUNNING_COUNT + 1))
+    fi
+  fi
+done
 
 roll_one_replica() {
   echo "── rolling one replica ──"
@@ -165,12 +201,50 @@ roll_one_replica() {
   fi
 }
 
-roll_one_replica
-roll_one_replica
+if [ -n "$(echo "$LEGACY_MONGO_IDS" | tr -d ' ')" ]; then
+  if [ "$STOP_LEGACY_MONGO_REPLICAS" != "true" ]; then
+    echo "❌ Refusing rollout: legacy MongoDB backend container(s) exist (running or stopped: $LEGACY_MONGO_IDS)."
+    echo "   Remove legacy containers first or pass STOP_LEGACY_MONGO_REPLICAS=true after fenced cutover."
+    exit 1
+  fi
+  echo "Stopping and removing legacy MongoDB backend container(s) before starting PG replicas: $LEGACY_MONGO_IDS"
+  for cid in $LEGACY_MONGO_IDS; do
+    sudo docker stop --time=60 "$cid" || true
+    sudo docker rm -f "$cid"
+  done
+  sudo $COMPOSE_CMD up -d --no-deps --force-recreate --scale backend=2 backend
+  if ! wait_until_all_healthy 2; then
+    echo "❌ New PostgreSQL backend replicas did not become healthy within 150s"
+    sudo $COMPOSE_CMD logs --tail=100 backend
+    exit 1
+  fi
+else
+  STALE_PG_IDS=$(sudo $COMPOSE_CMD ps -aq backend | xargs -r sudo docker inspect --format '{{if or (not .State.Running) (eq .State.Health.Status "unhealthy")}}{{.Id}}{{end}}' | grep -v '^$' || true)
+  if [ -n "$STALE_PG_IDS" ]; then
+    echo "Removing leftover stopped/unhealthy PG containers: $STALE_PG_IDS"
+    echo "$STALE_PG_IDS" | xargs -r sudo docker rm -f
+  fi
+  if [ "$PG_RUNNING_COUNT" -lt 2 ]; then
+    sudo $COMPOSE_CMD up -d --no-deps --force-recreate --scale backend=2 backend
+    if ! wait_until_all_healthy 2; then
+      echo "❌ New PostgreSQL backend replicas did not become healthy within 150s"
+      sudo $COMPOSE_CMD logs --tail=100 backend
+      exit 1
+    fi
+  else
+    roll_one_replica
+    roll_one_replica
+  fi
+fi
 
 sudo $COMPOSE_CMD run -T --rm --no-deps \
-  -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" backend \
-  npm run migrate:dxnet-routing-indexes </dev/null
+  -e DXNET_V2_CUTOVER_CONFIRMED="$CONFIRM_DXNET_V2_CUTOVER" \
+  -e ALLOW_FRESH_PG_BOOTSTRAP="$ALLOW_FRESH_PG_BOOTSTRAP" \
+  backend \
+  npm run migrate:dxnet-routing-indexes </dev/null || {
+    echo "❌ Post-rollout PG routing readiness hook failed"
+    exit 1
+  }
 
 sudo $COMPOSE_CMD up -d nginx
 

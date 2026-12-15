@@ -362,3 +362,30 @@ describe('SdgbNatsRpcService stateful get_music_score & cleanup', () => {
     expect(res.cleanupStatus).toBe('succeeded');
   });
 });
+
+describe('SdgbNatsRpcService get_music_score timeout semantics (C-R3-03)', () => {
+  it('normalizes NATS timeout during executeGetMusicScore into outcomeUnknown SdgbNatsRpcError', async () => {
+    const { nats, unsubscribe, rpc } = makeMockNats();
+    nats.request.mockRejectedValueOnce(
+      new SdgbNatsTimeoutError(
+        'sdgb.interactive.stable.get_music_score',
+        60_000,
+      ),
+    );
+
+    await expect(
+      rpc.executeGetMusicScore({
+        jobId: 'job-timeout',
+        qrCode: 'SGWCMAID-TIMEOUT',
+        expectedCabinetUserId: 55555,
+        onProgress: jest.fn(),
+      }),
+    ).rejects.toMatchObject({
+      name: 'SdgbNatsRpcError',
+      code: 'GET_MUSIC_SCORE_TIMEOUT',
+      failureClass: 'timeout',
+      outcomeUnknown: true,
+    });
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});

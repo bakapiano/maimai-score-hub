@@ -1,23 +1,32 @@
+/* eslint-disable max-lines */
 import {
   Injectable,
   Logger,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import type { Model, PipelineStage } from 'mongoose';
 
+import { PgService } from '../../../common/pg/pg.service';
+import {
+  autoUpdateFcfsStaged,
+  autoUpdateProbeStates,
+  autoUpdateRuns,
+  autoUpdateTasks,
+  users,
+  type AutoUpdateProbeStateRow,
+  type AutoUpdateTaskRow,
+  type NewAutoUpdateProbeStateRow,
+} from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
+import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
 import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
-import { AutoUpdateProbeStateEntity } from '../schemas/auto-update-probe-state.schema';
-import { AutoUpdateRunEntity } from '../schemas/auto-update-run.schema';
-import { AutoUpdateTaskEntity } from '../schemas/auto-update-task.schema';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
 const HALF_HOUR_MS = 30 * 60_000;
@@ -60,6 +69,16 @@ export function latestClosedFcfsWindow(now: Date): FcfsScoreWindow {
   };
 }
 
+function sqlTextArray(values: string[]) {
+  if (values.length === 0) {
+    return sql`'{}'::text[]`;
+  }
+  return sql`ARRAY[${sql.join(
+    values.map((v) => sql`${v}`),
+    sql`, `,
+  )}]::text[]`;
+}
+
 @Injectable()
 export class AutoUpdateFcfsWindowService
   implements OnModuleInit, OnModuleDestroy
@@ -69,12 +88,7 @@ export class AutoUpdateFcfsWindowService
   private drainRunning = false;
 
   constructor(
-    @InjectModel(AutoUpdateProbeStateEntity.name)
-    private readonly stateModel: Model<AutoUpdateProbeStateEntity>,
-    @InjectModel(AutoUpdateTaskEntity.name)
-    private readonly taskModel: Model<AutoUpdateTaskEntity>,
-    @InjectModel(AutoUpdateRunEntity.name)
-    private readonly runsModel: Model<AutoUpdateRunEntity>,
+    private readonly pg: PgService,
     private readonly jobs: JobService,
     private readonly scoreChanges: ScoreChangeHistoryService,
     private readonly botStatus: BotStatusService,
@@ -182,26 +196,29 @@ export class AutoUpdateFcfsWindowService
         failed: 0,
       });
     }
-    const states = await this.stateModel
-      .find({
-        enabled: true,
-        'pendingFcfsMusicIds.0': { $exists: true },
-        $and: [
-          {
-            $or: [
-              { nextFcfsUpdateAt: null },
-              { nextFcfsUpdateAt: { $lte: now } },
-            ],
-          },
-          {
-            $or: [{ backoffUntil: null }, { backoffUntil: { $lte: now } }],
-          },
-        ],
-      })
-      .sort({ nextFcfsUpdateAt: 1, pendingFcfsRequestedAt: 1 })
-      .limit(this.timing.fcfsDrainScanLimit)
-      .lean<AutoUpdateProbeStateEntity[]>()
-      .exec();
+    const states = await this.pg.db
+      .select()
+      .from(autoUpdateProbeStates)
+      .where(
+        and(
+          eq(autoUpdateProbeStates.enabled, true),
+          sql`cardinality(${autoUpdateProbeStates.pendingFcfsMusicIds}) > 0`,
+          or(
+            isNull(autoUpdateProbeStates.nextFcfsUpdateAt),
+            lte(autoUpdateProbeStates.nextFcfsUpdateAt, now),
+          ),
+          or(
+            isNull(autoUpdateProbeStates.backoffUntil),
+            lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+        ),
+      )
+      .orderBy(
+        sql`${autoUpdateProbeStates.nextFcfsUpdateAt} ASC NULLS FIRST`,
+        sql`${autoUpdateProbeStates.pendingFcfsRequestedAt} ASC NULLS FIRST`,
+      )
+      .limit(this.timing.fcfsDrainScanLimit);
+
     const results = await this.dispatchStates(
       states,
       now,
@@ -247,13 +264,18 @@ export class AutoUpdateFcfsWindowService
   ): Promise<number> {
     this.assertActive(outerSignal, leaseSignal);
     const bucketKey = `${WINDOW_RUN_PREFIX}:${window.key}`;
-    const existing = await this.runsModel.findOne({ bucketKey }).lean().exec();
+    const [existing] = await this.pg.db
+      .select()
+      .from(autoUpdateRuns)
+      .where(eq(autoUpdateRuns.bucketKey, bucketKey))
+      .limit(1);
     if (existing?.status === 'completed') {
       return 0;
     }
     if (!existing) {
-      try {
-        await this.runsModel.create({
+      const inserted = await this.pg.db
+        .insert(autoUpdateRuns)
+        .values({
           bucketKey,
           triggeredAt: now,
           ranOn: process.env.HOSTNAME || 'unknown',
@@ -262,57 +284,139 @@ export class AutoUpdateFcfsWindowService
           triggered: 0,
           skippedNoChange: 0,
           failed: 0,
-        });
-      } catch (error) {
-        if (this.errorMessage(error).includes('E11000')) {
-          return 0;
-        }
-        throw error;
+        })
+        .onConflictDoNothing()
+        .returning({ bucketKey: autoUpdateRuns.bucketKey });
+      if (inserted.length === 0) {
+        return 0;
       }
     }
+
     const changed = await this.scoreChanges.changedScoreChartsByFriendBetween(
       window.start,
       window.end,
     );
+    let newlyStagedCount = 0;
     for (let offset = 0; offset < changed.length; offset += STAGE_CHUNK_SIZE) {
       this.assertActive(outerSignal, leaseSignal);
-      await this.stateModel.bulkWrite(
-        changed.slice(offset, offset + STAGE_CHUNK_SIZE).map((entry) => ({
-          updateOne: {
-            filter: { friendCode: entry.friendCode, enabled: true },
-            update: {
-              $addToSet: {
-                pendingFcfsMusicIds: { $each: entry.musicIds },
-              },
-              $set: {
-                pendingFcfsWindowStart: window.start,
-                pendingFcfsWindowEnd: window.end,
-                pendingFcfsRequestedAt: now,
-              },
-              $inc: { pendingFcfsCount: 1 },
-            },
-          },
-        })),
-        { ordered: false },
+      const chunk = changed.slice(offset, offset + STAGE_CHUNK_SIZE);
+      if (chunk.length === 0) {
+        continue;
+      }
+      const chunkByFriend = new Map<string, string[]>();
+      for (const entry of chunk) {
+        const existingIds = chunkByFriend.get(entry.friendCode);
+        if (existingIds) {
+          existingIds.push(...entry.musicIds);
+        } else {
+          chunkByFriend.set(entry.friendCode, [...entry.musicIds]);
+        }
+      }
+      const uniqueFriendCodes = [...chunkByFriend.keys()].sort();
+      newlyStagedCount += await this.stageChunkTransaction(
+        bucketKey,
+        window,
+        now,
+        uniqueFriendCodes,
+        chunkByFriend,
       );
     }
-    await this.runsModel.updateOne(
-      { bucketKey },
-      {
-        $set: {
-          status: 'completed',
-          totalUsers: changed.length,
-          triggered: changed.length,
-          skippedNoChange: 0,
-          failed: 0,
-        },
-      },
-    );
-    return changed.length;
+
+    await this.pg.db
+      .update(autoUpdateRuns)
+      .set({
+        status: 'completed',
+        totalUsers: changed.length,
+        triggered: newlyStagedCount,
+        skippedNoChange: 0,
+        failed: 0,
+      })
+      .where(eq(autoUpdateRuns.bucketKey, bucketKey));
+
+    return newlyStagedCount;
+  }
+
+  private async stageChunkTransaction(
+    bucketKey: string,
+    window: FcfsScoreWindow,
+    now: Date,
+    uniqueFriendCodes: string[],
+    chunkByFriend: Map<string, string[]>,
+  ): Promise<number> {
+    return this.pg.withTransaction(async (tx) => {
+      const lockedUsersRaw = await tx.execute(sql`
+        SELECT friend_code
+        FROM ${users}
+        WHERE friend_code = ANY(${sqlTextArray(uniqueFriendCodes)})
+        ORDER BY friend_code ASC
+        FOR KEY SHARE
+      `);
+      const lockedUserRows = Array.isArray(lockedUsersRaw)
+        ? lockedUsersRaw
+        : ((lockedUsersRaw as { rows?: unknown[] })?.rows ?? []);
+      const existingFriendCodes = lockedUserRows
+        .map((row) =>
+          typeof (row as { friend_code?: unknown })?.friend_code === 'string'
+            ? (row as { friend_code: string }).friend_code
+            : null,
+        )
+        .filter((fc): fc is string => fc !== null);
+      if (existingFriendCodes.length === 0) {
+        return 0;
+      }
+
+      const claimedRows = await tx
+        .insert(autoUpdateFcfsStaged)
+        .values(
+          existingFriendCodes.map((friendCode) => ({
+            bucketKey,
+            friendCode,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ friendCode: autoUpdateFcfsStaged.friendCode });
+
+      if (claimedRows.length === 0) {
+        return 0;
+      }
+
+      const payload = claimedRows.map(({ friendCode }) => ({
+        friendCode,
+        musicIds: [...new Set(chunkByFriend.get(friendCode) ?? [])],
+      }));
+
+      await tx.execute(sql`
+        WITH batch AS (
+          SELECT
+            item->>'friendCode' AS friend_code,
+            ARRAY(
+              SELECT jsonb_array_elements_text(item->'musicIds')
+            ) AS added_music_ids
+          FROM jsonb_array_elements(${JSON.stringify(payload)}::jsonb) AS item
+        )
+        UPDATE ${autoUpdateProbeStates} AS s
+        SET
+          pending_fcfs_music_ids = ARRAY(
+            SELECT DISTINCT x
+            FROM unnest(s.pending_fcfs_music_ids || batch.added_music_ids) AS x
+          ),
+          pending_fcfs_window_start = ${window.start},
+          pending_fcfs_window_end = ${window.end},
+          pending_fcfs_requested_at = ${now},
+          pending_fcfs_count = s.pending_fcfs_count + 1,
+          updated_at = ${now}
+        FROM batch
+        WHERE s.friend_code = batch.friend_code
+          AND s.enabled = true
+      `);
+
+      return claimedRows.length;
+    });
   }
 
   private async dispatchStates(
-    states: AutoUpdateProbeStateEntity[],
+    states: AutoUpdateProbeStateRow[],
     now: Date,
     ratePerMinute: number,
     healthyBots: number,
@@ -339,12 +443,17 @@ export class AutoUpdateFcfsWindowService
     now: Date,
     signal?: AbortSignal,
   ): Promise<number> {
-    const tasks = await this.taskModel
-      .find({ type: FCFS_TASK_TYPE, status: 'processing' })
-      .sort({ updatedAt: 1 })
-      .limit(100)
-      .lean<AutoUpdateTaskEntity[]>()
-      .exec();
+    const tasks = await this.pg.db
+      .select()
+      .from(autoUpdateTasks)
+      .where(
+        and(
+          eq(autoUpdateTasks.type, FCFS_TASK_TYPE),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      )
+      .orderBy(asc(autoUpdateTasks.updatedAt))
+      .limit(100);
     let reconciled = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
@@ -356,7 +465,7 @@ export class AutoUpdateFcfsWindowService
   }
 
   private async reconcileTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
   ): Promise<boolean> {
     const trackedJobId = this.metricString(task, 'dxnetJobId');
@@ -376,7 +485,7 @@ export class AutoUpdateFcfsWindowService
   }
 
   private async reconcileTrackedJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     job: JobResponse,
     now: Date,
   ): Promise<boolean> {
@@ -401,36 +510,45 @@ export class AutoUpdateFcfsWindowService
   }
 
   private async markTaskCompleted(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     jobId: string,
     now: Date,
   ): Promise<void> {
-    await Promise.all([
-      this.stateModel.updateOne(
-        { friendCode: task.friendCode },
-        {
-          $set: {
-            lastFcfsUpdateAt: now,
-            fcfsErrorCount: 0,
+    const transitioned = await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'completed',
+          runAt: null,
+          lastError: null,
+          metrics: {
+            ...(task.metrics ?? {}),
+            dxnetJobId: jobId,
+            outcome: 'completed',
           },
-        },
-      ),
-      this.taskModel.updateOne(
-        { id: task.id, status: 'processing' },
-        {
-          $set: {
-            status: 'completed',
-            runAt: null,
-            lastError: null,
-            metrics: {
-              ...(task.metrics ?? {}),
-              dxnetJobId: jobId,
-              outcome: 'completed',
-            },
-          },
-        },
-      ),
-    ]);
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return false;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          lastFcfsUpdateAt: now,
+          fcfsErrorCount: 0,
+        })
+        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      return true;
+    });
+    if (!transitioned) {
+      return;
+    }
     this.observability.recordJobTimelineEvent({
       ts: now,
       jobId,
@@ -450,7 +568,7 @@ export class AutoUpdateFcfsWindowService
   }
 
   private async requeueTask(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     now: Date,
     error: string,
     previousJobId?: string,
@@ -460,39 +578,50 @@ export class AutoUpdateFcfsWindowService
     const retryAt = new Date(
       now.getTime() + this.timing.fcfsRetryDelayMs(failureCount),
     );
-    const stateUpdate: Record<string, unknown> = {
-      $set: {
-        nextFcfsUpdateAt: retryAt,
-        pendingFcfsRequestedAt: now,
-        fcfsErrorCount: failureCount,
-      },
-      $inc: { pendingFcfsCount: 1 },
+    const statePatch: Partial<NewAutoUpdateProbeStateRow> = {
+      nextFcfsUpdateAt: retryAt,
+      pendingFcfsRequestedAt: now,
+      fcfsErrorCount: failureCount,
+      pendingFcfsCount:
+        sql`${autoUpdateProbeStates.pendingFcfsCount} + 1` as unknown as number,
     };
     if (musicIds.length) {
-      stateUpdate.$addToSet = {
-        pendingFcfsMusicIds: { $each: musicIds },
-      };
+      const addedArr = sqlTextArray(musicIds);
+      statePatch.pendingFcfsMusicIds =
+        sql`ARRAY(SELECT DISTINCT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds} || ${addedArr}) AS x)` as unknown as string[];
     }
-    await Promise.all([
-      this.stateModel.updateOne({ friendCode: task.friendCode }, stateUpdate),
-      this.taskModel.updateOne(
-        { id: task.id, status: 'processing' },
-        {
-          $set: {
-            status: 'failed',
-            runAt: null,
-            lastError: error,
-            metrics: {
-              ...(task.metrics ?? {}),
-              dxnetJobId: null,
-              ...(previousJobId ? { previousJobId } : {}),
-              outcome: 'retry_scheduled',
-            },
+
+    const transitioned = await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'failed',
+          runAt: null,
+          lastError: error,
+          metrics: {
+            ...(task.metrics ?? {}),
+            dxnetJobId: null,
+            ...(previousJobId ? { previousJobId } : {}),
+            outcome: 'retry_scheduled',
           },
-        },
-      ),
-    ]);
-    if (previousJobId) {
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return false;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set(statePatch)
+        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      return true;
+    });
+    if (transitioned && previousJobId) {
       this.observability.recordJobTimelineEvent({
         ts: now,
         jobId: previousJobId,
@@ -513,27 +642,30 @@ export class AutoUpdateFcfsWindowService
   }
 
   private async trackJob(
-    task: AutoUpdateTaskEntity,
+    task: AutoUpdateTaskRow,
     jobId: string,
     outcome: string,
   ): Promise<void> {
-    await this.taskModel.updateOne(
-      { id: task.id, status: 'processing' },
-      {
-        $set: {
-          metrics: {
-            ...(task.metrics ?? {}),
-            dxnetJobId: jobId,
-            outcome,
-          },
-          lastError: null,
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        metrics: {
+          ...(task.metrics ?? {}),
+          dxnetJobId: jobId,
+          outcome,
         },
-      },
-    );
+        lastError: null,
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
   private async dispatchState(
-    state: AutoUpdateProbeStateEntity,
+    state: AutoUpdateProbeStateRow,
     now: Date,
     ratePerMinute: number,
     healthyBots: number,
@@ -572,7 +704,7 @@ export class AutoUpdateFcfsWindowService
       failureCount: state.fcfsErrorCount ?? 0,
       outcome: 'claiming',
     };
-    const taskSnapshot = {
+    const taskSnapshot: AutoUpdateTaskRow = {
       id: taskId,
       type: FCFS_TASK_TYPE,
       friendCode: state.friendCode,
@@ -585,22 +717,24 @@ export class AutoUpdateFcfsWindowService
       metrics: taskMetrics,
       createdAt: now,
       updatedAt: now,
-    } as AutoUpdateTaskEntity;
-    await this.taskModel.create(taskSnapshot);
-    await this.stateModel.updateOne(
-      { friendCode: state.friendCode },
-      {
-        $pullAll: { pendingFcfsMusicIds: musicIds },
-        $set: {
-          nextFcfsUpdateAt: new Date(now.getTime() + nextDelayMs),
-        },
-      },
+    };
+    const claimed = await this.claimStateAndInsertTask(
+      state,
+      taskSnapshot,
+      musicIds,
+      now,
+      nextDelayMs,
     );
+    if (!claimed) {
+      return 'deferred';
+    }
+
     try {
       const created = await this.jobs.create({
         friendCode: state.friendCode,
         jobType: 'update_score',
         source: 'auto_update',
+        expectedCabinetUserId: state.cabinetUserId,
         musicIds,
         fcfsOnly: true,
         cancelActiveJobs: false,
@@ -637,6 +771,10 @@ export class AutoUpdateFcfsWindowService
       });
       return 'dispatched';
     } catch (error) {
+      if (error instanceof DxnetAutoUpdateIneligibleException) {
+        await this.cancelOptedOutTask(taskSnapshot, state.friendCode);
+        return 'deferred';
+      }
       const message = this.errorMessage(error);
       await this.requeueTask(taskSnapshot, now, message);
       this.logger.warn(
@@ -644,6 +782,77 @@ export class AutoUpdateFcfsWindowService
       );
       return 'failed';
     }
+  }
+
+  private async cancelOptedOutTask(
+    task: AutoUpdateTaskRow,
+    friendCode: string,
+  ): Promise<void> {
+    await this.pg.withTransaction(async (tx) => {
+      await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'canceled',
+          runAt: null,
+          lastError: 'auto_update disabled by user',
+          metrics: {
+            ...(task.metrics ?? {}),
+            dxnetJobId: null,
+            outcome: 'canceled_opted_out',
+          },
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        );
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({ enabled: false })
+        .where(eq(autoUpdateProbeStates.friendCode, friendCode));
+    });
+  }
+
+  private async claimStateAndInsertTask(
+    state: AutoUpdateProbeStateRow,
+    taskSnapshot: AutoUpdateTaskRow,
+    musicIds: string[],
+    now: Date,
+    nextDelayMs: number,
+  ): Promise<boolean> {
+    const pulledArr = sqlTextArray(musicIds);
+    return this.pg.withTransaction(async (tx) => {
+      const [claimedState] = await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          pendingFcfsMusicIds:
+            sql`ARRAY(SELECT x FROM unnest(${autoUpdateProbeStates.pendingFcfsMusicIds}) AS x WHERE NOT (x = ANY(${pulledArr})))` as unknown as string[],
+          nextFcfsUpdateAt: new Date(now.getTime() + nextDelayMs),
+        })
+        .where(
+          and(
+            eq(autoUpdateProbeStates.friendCode, state.friendCode),
+            eq(autoUpdateProbeStates.cabinetUserId, state.cabinetUserId),
+            eq(autoUpdateProbeStates.enabled, true),
+            or(
+              isNull(autoUpdateProbeStates.nextFcfsUpdateAt),
+              lte(autoUpdateProbeStates.nextFcfsUpdateAt, now),
+            ),
+            or(
+              isNull(autoUpdateProbeStates.backoffUntil),
+              lte(autoUpdateProbeStates.backoffUntil, now),
+            ),
+            sql`${autoUpdateProbeStates.pendingFcfsMusicIds} @> ${pulledArr}`,
+          ),
+        )
+        .returning({ friendCode: autoUpdateProbeStates.friendCode });
+      if (!claimedState) {
+        return false;
+      }
+      await tx.insert(autoUpdateTasks).values(taskSnapshot);
+      return true;
+    });
   }
 
   private acquireProducerSlot(ratePerMinute: number) {
@@ -679,77 +888,45 @@ export class AutoUpdateFcfsWindowService
       if (!won) {
         return;
       }
-      const snapshotPipeline = [
-        {
-          $match: {
-            enabled: true,
-            'pendingFcfsMusicIds.0': { $exists: true },
-          },
-        },
-        {
-          $project: {
-            pendingCidCount: { $size: '$pendingFcfsMusicIds' },
-            due: {
-              $and: [
-                {
-                  $or: [
-                    { $eq: ['$nextFcfsUpdateAt', null] },
-                    { $lte: ['$nextFcfsUpdateAt', now] },
-                  ],
-                },
-                {
-                  $or: [
-                    { $eq: ['$backoffUntil', null] },
-                    { $lte: ['$backoffUntil', now] },
-                  ],
-                },
-              ],
-            },
-            dueAgeMs: {
-              $subtract: [
-                now,
-                {
-                  $ifNull: ['$nextFcfsUpdateAt', '$pendingFcfsRequestedAt'],
-                },
-              ],
-            },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            pendingUsers: { $sum: 1 },
-            dueUsers: { $sum: { $cond: ['$due', 1, 0] } },
-            pendingCidCount: { $sum: '$pendingCidCount' },
-            oldestDueAgeMs: {
-              $max: { $cond: ['$due', '$dueAgeMs', 0] },
-            },
-            dueAgePercentilesMs: {
-              $percentile: {
-                input: { $cond: ['$due', '$dueAgeMs', null] },
-                p: [0.5, 0.95],
-                method: 'approximate',
-              },
-            },
-          },
-        },
-      ] as unknown as PipelineStage[];
-      const [snapshot] = await this.stateModel
-        .aggregate<{
-          pendingUsers: number;
-          dueUsers: number;
-          pendingCidCount: number;
-          oldestDueAgeMs: number;
-          dueAgePercentilesMs: number[];
-        }>(snapshotPipeline)
-        .exec();
+      const [snapshot] = await this.pg.query<{
+        pending_users: number;
+        due_users: number;
+        pending_cid_count: number;
+        oldest_due_age_ms: number;
+        due_age_percentiles_ms: number[] | null;
+      }>(
+        `WITH base AS (
+           SELECT
+             cardinality(pending_fcfs_music_ids)::int AS cid_count,
+             ((next_fcfs_update_at IS NULL OR next_fcfs_update_at <= $1)
+               AND (backoff_until IS NULL OR backoff_until <= $1)) AS is_due,
+             EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(next_fcfs_update_at, pending_fcfs_requested_at))) * 1000 AS due_age_ms
+           FROM auto_update_probe_states
+           WHERE enabled = true
+             AND cardinality(pending_fcfs_music_ids) > 0
+         )
+         SELECT
+           COUNT(*)::int AS pending_users,
+           COUNT(*) FILTER (WHERE is_due)::int AS due_users,
+           COALESCE(SUM(cid_count), 0)::int AS pending_cid_count,
+           COALESCE(MAX(due_age_ms) FILTER (WHERE is_due), 0)::double precision AS oldest_due_age_ms,
+           COALESCE(
+             PERCENTILE_CONT(ARRAY[0.5, 0.95]) WITHIN GROUP (ORDER BY due_age_ms) FILTER (WHERE is_due),
+             ARRAY[]::double precision[]
+           ) AS due_age_percentiles_ms
+         FROM base`,
+        [now],
+      );
+      const percentiles = Array.isArray(snapshot?.due_age_percentiles_ms)
+        ? snapshot.due_age_percentiles_ms.map((v) => Number(v))
+        : [];
       this.recordStructuredEvent('auto_update_fcfs_backlog_snapshot', now, {
-        pendingUsers: snapshot?.pendingUsers ?? 0,
-        dueUsers: snapshot?.dueUsers ?? 0,
-        pendingCidCount: snapshot?.pendingCidCount ?? 0,
-        oldestDueAgeMs: snapshot?.oldestDueAgeMs ?? 0,
-        p50DueAgeMs: snapshot?.dueAgePercentilesMs?.[0] ?? 0,
-        p95DueAgeMs: snapshot?.dueAgePercentilesMs?.[1] ?? 0,
+        pendingUsers: Number(snapshot?.pending_users ?? 0),
+        dueUsers: Number(snapshot?.due_users ?? 0),
+        pendingCidCount: Number(snapshot?.pending_cid_count ?? 0),
+        oldestDueAgeMs: Number(snapshot?.oldest_due_age_ms ?? 0),
+        p50DueAgeMs: percentiles[0] ?? 0,
+        p95DueAgeMs: percentiles[1] ?? 0,
         healthyBots: summary.healthyBots,
         effectiveRatePerMinute: summary.ratePerMinute,
       });
@@ -793,17 +970,17 @@ export class AutoUpdateFcfsWindowService
     }
   }
 
-  private metricString(task: AutoUpdateTaskEntity, key: string): string | null {
+  private metricString(task: AutoUpdateTaskRow, key: string): string | null {
     const value = task.metrics?.[key];
     return typeof value === 'string' ? value : null;
   }
 
-  private metricNumber(task: AutoUpdateTaskEntity, key: string): number | null {
+  private metricNumber(task: AutoUpdateTaskRow, key: string): number | null {
     const value = task.metrics?.[key];
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
   }
 
-  private metricStringArray(task: AutoUpdateTaskEntity, key: string): string[] {
+  private metricStringArray(task: AutoUpdateTaskRow, key: string): string[] {
     const value = task.metrics?.[key];
     return Array.isArray(value)
       ? value.filter((item): item is string => typeof item === 'string')

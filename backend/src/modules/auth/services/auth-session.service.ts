@@ -7,18 +7,15 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { InjectModel } from '@nestjs/mongoose';
 import type { AuthSessionSummary } from '@maimai-score-hub/shared';
-import type { Model } from 'mongoose';
-import { isValidObjectId, Types } from 'mongoose';
+import { and, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import { createHash, randomBytes } from 'node:crypto';
 
+import { isEntityId, newEntityId } from '../../../common/pg/ids';
+import { PgService } from '../../../common/pg/pg.service';
+import { authSessions } from '../../../common/pg/schema';
 import { RedisService } from '../../../common/redis/redis.service';
 import { UsersService } from '../../users/services/users.service';
-import {
-  AuthSessionEntity,
-  type AuthSessionDocument,
-} from '../schemas/auth-session.schema';
 
 export type SessionMeta = {
   userAgent?: string | null;
@@ -62,13 +59,7 @@ function parseDurationToSeconds(raw: string, fallbackSeconds: number): number {
   const amount = Number.parseInt(match[1], 10);
   const unit = match[2].toLowerCase();
   const multiplier =
-    unit === 's'
-      ? 1
-      : unit === 'm'
-        ? 60
-        : unit === 'h'
-          ? 3600
-          : 86_400;
+    unit === 's' ? 1 : unit === 'm' ? 60 : unit === 'h' ? 3600 : 86_400;
   return amount > 0 ? amount * multiplier : fallbackSeconds;
 }
 
@@ -83,46 +74,44 @@ function sanitizeUserAgent(userAgent?: string | null): string | null {
   return trimmed.slice(0, MAX_USER_AGENT_LENGTH);
 }
 
+const OS_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/iPhone/i, 'iPhone'],
+  [/iPad/i, 'iPad'],
+  [/Android/i, 'Android'],
+  [/Windows/i, 'Windows'],
+  [/Macintosh|Mac OS X/i, 'macOS'],
+  [/CrOS/i, 'Chromebook'],
+  [/Linux/i, 'Linux'],
+];
+
+const CLIENT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/MicroMessenger/i, '微信'],
+  [/QQ\//i, 'QQ'],
+  [/EdgA?\/|Edge\//i, 'Edge'],
+  [/Firefox\/|FxiOS\//i, 'Firefox'],
+  [/; wv\)/i, 'App'],
+  [/Chrome\/|CriOS\//i, 'Chrome'],
+  [/Safari\//i, 'Safari'],
+];
+
+function matchFirstPattern(
+  ua: string,
+  patterns: ReadonlyArray<readonly [RegExp, string]>,
+): string {
+  for (const [pattern, label] of patterns) {
+    if (pattern.test(ua)) {
+      return label;
+    }
+  }
+  return '';
+}
+
 export function parseDeviceLabel(userAgent?: string | null): string {
   if (!userAgent || !userAgent.trim()) {
     return '未知设备';
   }
-  const ua = userAgent;
-
-  let os = '';
-  if (/iPhone/i.test(ua)) {
-    os = 'iPhone';
-  } else if (/iPad/i.test(ua)) {
-    os = 'iPad';
-  } else if (/Android/i.test(ua)) {
-    os = 'Android';
-  } else if (/Windows/i.test(ua)) {
-    os = 'Windows';
-  } else if (/Macintosh|Mac OS X/i.test(ua)) {
-    os = 'macOS';
-  } else if (/CrOS/i.test(ua)) {
-    os = 'Chromebook';
-  } else if (/Linux/i.test(ua)) {
-    os = 'Linux';
-  }
-
-  let client = '';
-  if (/MicroMessenger/i.test(ua)) {
-    client = '微信';
-  } else if (/QQ\//i.test(ua)) {
-    client = 'QQ';
-  } else if (/EdgA?\/|Edge\//i.test(ua)) {
-    client = 'Edge';
-  } else if (/Firefox\/|FxiOS\//i.test(ua)) {
-    client = 'Firefox';
-  } else if (/; wv\)/i.test(ua)) {
-    client = 'App';
-  } else if (/Chrome\/|CriOS\//i.test(ua)) {
-    client = 'Chrome';
-  } else if (/Safari\//i.test(ua)) {
-    client = 'Safari';
-  }
-
+  const os = matchFirstPattern(userAgent, OS_PATTERNS);
+  const client = matchFirstPattern(userAgent, CLIENT_PATTERNS);
   if (os && client) {
     return `${os} · ${client}`;
   }
@@ -137,8 +126,7 @@ export class AuthSessionService {
   private readonly refreshTokenTtlMs: number;
 
   constructor(
-    @InjectModel(AuthSessionEntity.name)
-    private readonly sessionModel: Model<AuthSessionDocument>,
+    private readonly pg: PgService,
     private readonly jwt: JwtService,
     private readonly users: UsersService,
     private readonly redis: RedisService,
@@ -167,13 +155,15 @@ export class AuthSessionService {
     friendCode: string,
     meta: SessionMeta = {},
   ): Promise<IssuedSessionPair> {
-    const ownerId = this.toObjectId(userId);
+    const ownerId = this.assertUserId(userId);
     const now = new Date();
+    const sessionId = newEntityId(now);
     const rawRefreshToken = generateRawRefreshToken();
     const userAgent = sanitizeUserAgent(meta.userAgent);
     const deviceLabel = parseDeviceLabel(userAgent);
 
-    const created = await this.sessionModel.create({
+    await this.pg.db.insert(authSessions).values({
+      id: sessionId,
       userId: ownerId,
       tokenHash: sha256Hex(rawRefreshToken),
       previousTokenHash: null,
@@ -185,7 +175,6 @@ export class AuthSessionService {
       revokedAt: null,
     });
 
-    const sessionId = String(created._id);
     const token = await this.signAccessToken(userId, friendCode, sessionId);
     return {
       token,
@@ -220,7 +209,15 @@ export class AuthSessionService {
     const nextHash = sha256Hex(nextRefreshToken);
     const nextExpiresAt = new Date(now.getTime() + this.refreshTokenTtlMs);
     const userAgent = sanitizeUserAgent(meta.userAgent);
-    const updateFields: Record<string, unknown> = {
+    const updateFields: {
+      tokenHash: string;
+      previousTokenHash: string;
+      rotatedAt: Date;
+      lastUsedAt: Date;
+      expiresAt: Date;
+      userAgent?: string;
+      deviceLabel?: string;
+    } = {
       tokenHash: nextHash,
       previousTokenHash: tokenHash,
       rotatedAt: now,
@@ -232,17 +229,17 @@ export class AuthSessionService {
       updateFields.deviceLabel = parseDeviceLabel(userAgent);
     }
 
-    const rotated = await this.sessionModel
-      .findOneAndUpdate(
-        {
-          tokenHash,
-          revokedAt: null,
-          expiresAt: { $gt: now },
-        },
-        { $set: updateFields },
-        { new: true },
+    const [rotated] = await this.pg.db
+      .update(authSessions)
+      .set(updateFields)
+      .where(
+        and(
+          eq(authSessions.tokenHash, tokenHash),
+          isNull(authSessions.revokedAt),
+          gt(authSessions.expiresAt, now),
+        ),
       )
-      .lean();
+      .returning();
 
     if (!rotated) {
       const racedGrace = await this.readGraceEntry(tokenHash);
@@ -253,31 +250,40 @@ export class AuthSessionService {
         };
       }
 
-      const reused = await this.sessionModel
-        .findOne({ previousTokenHash: tokenHash, revokedAt: null })
-        .select('_id rotatedAt')
-        .lean();
+      const [reused] = await this.pg.db
+        .select({
+          id: authSessions.id,
+          rotatedAt: authSessions.rotatedAt,
+        })
+        .from(authSessions)
+        .where(
+          and(
+            eq(authSessions.previousTokenHash, tokenHash),
+            isNull(authSessions.revokedAt),
+          ),
+        )
+        .limit(1);
       if (reused) {
         const rotatedAgeMs = reused.rotatedAt
           ? now.getTime() - new Date(reused.rotatedAt).getTime()
           : Infinity;
         if (rotatedAgeMs > ROTATION_GRACE_SECONDS * 1000) {
-          await this.revokeByIdInternal(reused._id);
+          await this.revokeByIdInternal(reused.id);
           this.logger.warn(
-            `Detected rotated refresh token reuse for session ${String(reused._id)}; session revoked.`,
+            `Detected rotated refresh token reuse for session ${reused.id}; session revoked.`,
           );
         }
       }
       throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
 
-    const sessionId = String(rotated._id);
-    const userId = String(rotated.userId);
+    const sessionId = rotated.id;
+    const userId = rotated.userId;
     let user: Awaited<ReturnType<UsersService['getById']>>;
     try {
       user = await this.users.getById(userId);
     } catch {
-      await this.revokeByIdInternal(rotated._id);
+      await this.revokeByIdInternal(rotated.id);
       throw new UnauthorizedException('账号不存在或已删除');
     }
 
@@ -359,25 +365,25 @@ export class AuthSessionService {
     const trimmed = rawRefreshToken?.trim();
     if (trimmed) {
       const hash = sha256Hex(trimmed);
-      const found = await this.sessionModel
-        .findOneAndUpdate(
-          {
-            $or: [{ tokenHash: hash }, { previousTokenHash: hash }],
-            revokedAt: null,
-          },
-          { $set: { revokedAt: new Date() } },
-          { new: true },
+      const found = await this.pg.db
+        .update(authSessions)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            or(
+              eq(authSessions.tokenHash, hash),
+              eq(authSessions.previousTokenHash, hash),
+            ),
+            isNull(authSessions.revokedAt),
+          ),
         )
-        .select('_id')
-        .lean();
-      if (found) {
-        await this.markSessionRevoked(String(found._id));
-      }
+        .returning({ id: authSessions.id });
+      await Promise.all(found.map((row) => this.markSessionRevoked(row.id)));
       return { ok: true as const };
     }
 
-    if (currentSid && isValidObjectId(currentSid)) {
-      await this.revokeByIdInternal(new Types.ObjectId(currentSid));
+    if (currentSid && isEntityId(currentSid)) {
+      await this.revokeByIdInternal(currentSid);
     }
     return { ok: true as const };
   }
@@ -386,22 +392,25 @@ export class AuthSessionService {
     userId: string,
     currentSid?: string,
   ): Promise<AuthSessionSummary[]> {
-    const ownerId = this.toObjectId(userId);
+    const ownerId = this.assertUserId(userId);
     const now = new Date();
-    const rows = await this.sessionModel
-      .find({
-        userId: ownerId,
-        revokedAt: null,
-        expiresAt: { $gt: now },
-      })
-      .sort({ lastUsedAt: -1 })
-      .lean();
+    const rows = await this.pg.db
+      .select()
+      .from(authSessions)
+      .where(
+        and(
+          eq(authSessions.userId, ownerId),
+          isNull(authSessions.revokedAt),
+          gt(authSessions.expiresAt, now),
+        ),
+      )
+      .orderBy(desc(authSessions.lastUsedAt));
 
     return rows.map((row) => ({
-      id: String(row._id),
+      id: row.id,
       deviceLabel: row.deviceLabel,
       userAgent: row.userAgent ?? null,
-      current: Boolean(currentSid && String(row._id) === currentSid),
+      current: Boolean(currentSid && row.id === currentSid),
       createdAt: new Date(row.createdAt).toISOString(),
       lastUsedAt: new Date(row.lastUsedAt).toISOString(),
       expiresAt: new Date(row.expiresAt).toISOString(),
@@ -409,23 +418,25 @@ export class AuthSessionService {
   }
 
   async revokeSession(userId: string, sessionId: string) {
-    const ownerId = this.toObjectId(userId);
-    if (!isValidObjectId(sessionId)) {
+    const ownerId = this.assertUserId(userId);
+    if (!isEntityId(sessionId)) {
       throw new NotFoundException('登录设备不存在');
     }
-    const targetId = new Types.ObjectId(sessionId);
-    const updated = await this.sessionModel
-      .findOneAndUpdate(
-        { _id: targetId, userId: ownerId, revokedAt: null },
-        { $set: { revokedAt: new Date() } },
-        { new: true },
+    const [updated] = await this.pg.db
+      .update(authSessions)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          eq(authSessions.id, sessionId),
+          eq(authSessions.userId, ownerId),
+          isNull(authSessions.revokedAt),
+        ),
       )
-      .select('_id')
-      .lean();
+      .returning({ id: authSessions.id });
     if (!updated) {
       throw new NotFoundException('登录设备不存在或已下线');
     }
-    await this.markSessionRevoked(String(updated._id));
+    await this.markSessionRevoked(updated.id);
     return { ok: true as const };
   }
 
@@ -433,45 +444,48 @@ export class AuthSessionService {
     userId: string,
     keepSid?: string,
   ): Promise<{ ok: true; revokedCount: number }> {
-    const ownerId = this.toObjectId(userId);
-    const filter: Record<string, unknown> = {
-      userId: ownerId,
-      revokedAt: null,
-    };
-    if (keepSid && isValidObjectId(keepSid)) {
-      filter._id = { $ne: new Types.ObjectId(keepSid) };
+    const ownerId = this.assertUserId(userId);
+    const conditions = [
+      eq(authSessions.userId, ownerId),
+      isNull(authSessions.revokedAt),
+    ];
+    if (keepSid && isEntityId(keepSid)) {
+      conditions.push(ne(authSessions.id, keepSid));
     }
 
-    const targets = await this.sessionModel.find(filter).select('_id').lean();
-    if (targets.length === 0) {
+    const revoked = await this.pg.db
+      .update(authSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(...conditions))
+      .returning({ id: authSessions.id });
+    if (revoked.length === 0) {
       return { ok: true as const, revokedCount: 0 };
     }
 
-    const ids = targets.map((t) => t._id);
-    const result = await this.sessionModel.updateMany(
-      { _id: { $in: ids }, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
-    );
-    await Promise.all(
-      ids.map((id) => this.markSessionRevoked(String(id))),
-    );
-    return { ok: true as const, revokedCount: result.modifiedCount ?? 0 };
+    await Promise.all(revoked.map((row) => this.markSessionRevoked(row.id)));
+    return { ok: true as const, revokedCount: revoked.length };
   }
 
   async deleteAllForUser(userId: string): Promise<number> {
-    if (!isValidObjectId(userId)) {
+    if (!isEntityId(userId)) {
       return 0;
     }
-    const ownerId = new Types.ObjectId(userId);
-    const active = await this.sessionModel
-      .find({ userId: ownerId, revokedAt: null })
-      .select('_id')
-      .lean();
-    await Promise.all(
-      active.map((row) => this.markSessionRevoked(String(row._id))),
-    );
-    const res = await this.sessionModel.deleteMany({ userId: ownerId });
-    return res.deletedCount ?? 0;
+    const deleted = await this.pg.db
+      .delete(authSessions)
+      .where(eq(authSessions.userId, userId))
+      .returning({ id: authSessions.id, revokedAt: authSessions.revokedAt });
+    const activeIds = deleted
+      .filter((row) => row.revokedAt === null)
+      .map((row) => row.id);
+    await this.markSessionsRevoked(activeIds);
+    return deleted.length;
+  }
+
+  async markSessionsRevoked(sessionIds: ReadonlyArray<string>): Promise<void> {
+    if (sessionIds.length === 0) {
+      return;
+    }
+    await Promise.all(sessionIds.map((id) => this.markSessionRevoked(id)));
   }
 
   async isSessionRevoked(sid: string): Promise<boolean> {
@@ -504,12 +518,12 @@ export class AuthSessionService {
     );
   }
 
-  private async revokeByIdInternal(id: Types.ObjectId): Promise<void> {
-    await this.sessionModel.updateOne(
-      { _id: id, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
-    );
-    await this.markSessionRevoked(String(id));
+  private async revokeByIdInternal(id: string): Promise<void> {
+    await this.pg.db
+      .update(authSessions)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(authSessions.id, id), isNull(authSessions.revokedAt)));
+    await this.markSessionRevoked(id);
   }
 
   private async markSessionRevoked(sid: string): Promise<void> {
@@ -601,10 +615,10 @@ export class AuthSessionService {
     return this.redis.key(`auth:legacy:used:${legacyHash}`);
   }
 
-  private toObjectId(id: string): Types.ObjectId {
-    if (!isValidObjectId(id)) {
+  private assertUserId(id: string): string {
+    if (!isEntityId(id)) {
       throw new BadRequestException('Invalid user id');
     }
-    return new Types.ObjectId(id);
+    return id;
   }
 }

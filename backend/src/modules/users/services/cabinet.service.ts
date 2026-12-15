@@ -1,13 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
-
-import { SyncEntity } from '../../sync/schemas/sync.schema';
-import type { SyncDocument, SyncScore } from '../../sync/schemas/sync.schema';
-import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import type { SdgbWorkerMusicEntry } from '@maimai-score-hub/shared';
+import { eq } from 'drizzle-orm';
+
+import { PgService } from '../../../common/pg/pg.service';
+import { userScores } from '../../../common/pg/schema';
 import { decodeQrImage } from '../../../common/qr-decode';
 import { CabinetIdentityMatcherService } from '../../auth/services/cabinet-identity-matcher.service';
+import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 
 /**
  * Accounts with fewer than four stored score rows use the name + B50 rating
@@ -16,6 +15,13 @@ import { CabinetIdentityMatcherService } from '../../auth/services/cabinet-ident
  */
 const MAX_SCORE_MATCH_ROWS = 10;
 const MIN_SCORES_FOR_SCORE_MATCH = 4;
+
+type LocalCabinetScore = {
+  musicId: string;
+  chartIndex: number;
+  score: string | null;
+  dxScore: string | null;
+};
 
 export type CabinetBindResult =
   | { ok: true; cabinetUserId: number }
@@ -75,8 +81,7 @@ export class CabinetService {
   private readonly logger = new Logger(CabinetService.name);
 
   constructor(
-    @InjectModel(SyncEntity.name)
-    private readonly syncModel: Model<SyncDocument>,
+    private readonly pg: PgService,
     private readonly sdgb: SdgbJobDispatcher,
     private readonly identityMatcher: CabinetIdentityMatcherService,
   ) {}
@@ -105,11 +110,15 @@ export class CabinetService {
     qrCode: string,
     ownerUserId?: string,
   ): Promise<CabinetBindResult> {
-    const sync = await this.syncModel
-      .findOne({ friendCode })
-      .sort({ createdAt: -1 })
-      .lean();
-    const localScores: SyncScore[] = sync?.scores ?? [];
+    const localScores: LocalCabinetScore[] = await this.pg.db
+      .select({
+        musicId: userScores.musicId,
+        chartIndex: userScores.chartIndex,
+        score: userScores.score,
+        dxScore: userScores.dxScore,
+      })
+      .from(userScores)
+      .where(eq(userScores.friendCode, friendCode));
 
     const scan = await this.sdgb.scanQr(
       { qrCode },
@@ -171,17 +180,17 @@ export class CabinetService {
   }
 
   /**
-   * Build a (cid → musicId-int) map so we can compare prober scores (whose
+   * Build a (cid -> musicId-int) map so we can compare prober scores (whose
    * musicId is a string with letter prefixes for some categories) against
    * the cabinet's numeric musicId.
    *
-   * The MusicEntity.id is the canonical string id used throughout the
+   * The MusicRow.id is the canonical string id used throughout the
    * prober codebase. The cabinet uses a numeric variant. For DX/standard
    * charts the numeric id is just `Number(music.id)`, so we filter to
    * those that parse as integers — the rest can never match.
    */
   private countMatchingRows(
-    localScores: SyncScore[],
+    localScores: LocalCabinetScore[],
     cabinetMusic: SdgbWorkerMusicEntry[],
     earlyExitAt: number = MAX_SCORE_MATCH_ROWS,
   ): number {

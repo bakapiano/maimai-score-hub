@@ -4,7 +4,7 @@ import {
 } from '@maimai-score-hub/shared';
 import type * as Shared from '@maimai-score-hub/shared';
 import { getRating } from '../../../common/rating';
-import type { ChartPayload } from '../../music/schemas/music.schema';
+import type { ChartPayload } from '../../music/music.types';
 import {
   CabinetIdentityMatcherService,
   type CabinetIdentityScan,
@@ -63,7 +63,23 @@ function ratingHarness(chartRows: readonly CabinetRatingChart[]) {
     music: [...music.values()],
   };
   const snapshot = { get: jest.fn() };
-  const attempts = { create: jest.fn().mockResolvedValue({}) };
+  const insertValues = jest.fn().mockResolvedValue(undefined);
+  const updateSet = jest.fn().mockReturnValue({
+    where: jest.fn().mockResolvedValue(undefined),
+  });
+  const pg = {
+    db: {
+      select: jest.fn(() => ({
+        from: jest.fn(() => Promise.resolve([...catalog.values()])),
+      })),
+      insert: jest.fn(() => ({
+        values: insertValues,
+      })),
+      update: jest.fn(() => ({
+        set: updateSet,
+      })),
+    },
+  };
   const jobs = {
     createIdentityResolution: jest.fn((input: { jobId: string }) =>
       Promise.resolve({ jobId: input.jobId }),
@@ -74,13 +90,10 @@ function ratingHarness(chartRows: readonly CabinetRatingChart[]) {
     {} as never,
     snapshot as never,
     jobs as never,
-    {
-      find: () => ({ lean: () => Promise.resolve([...catalog.values()]) }),
-    } as never,
-    attempts as never,
+    pg as never,
     {} as never,
   );
-  return { service, catalog, scan, snapshot, attempts };
+  return { service, catalog, scan, snapshot, insertValues, updateSet };
 }
 
 describe('CabinetIdentityMatcherService shared current-catalog B50', () => {
@@ -211,11 +224,11 @@ describe('CabinetIdentityMatcherService October 8 regression replays', () => {
   it.each(['login', 'cabinet_binding'] as const)(
     'enqueues %s with the shared rating',
     async (purpose) => {
-      const { service, scan, attempts } = ratingHarness(
+      const { service, scan, insertValues } = ratingHarness(
         QR_BINDING_WITH_REMOVED_SONGS.charts,
       );
       await service.startClaimResolution(scan, { purpose });
-      expect(attempts.create).toHaveBeenCalledWith(
+      expect(insertValues).toHaveBeenCalledWith(
         expect.objectContaining({ purpose, computedRating: 9767 }),
       );
     },
@@ -239,7 +252,6 @@ describe('CabinetIdentityMatcherService claim snapshot fencing', () => {
           ],
         }),
       } as never,
-      {} as never,
       {} as never,
       {} as never,
       {} as never,

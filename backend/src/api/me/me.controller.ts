@@ -39,7 +39,7 @@ import { UsersService } from '../../modules/users/services/users.service';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { getImportToken } from '../../common/prober/diving-fish/api';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
-import type { ProberExportProvider } from '../../modules/prober-export/schemas/prober-export-job.schema';
+import type { ProberExportProvider } from '../../common/pg/schema';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
 import { MetricsService } from '../../modules/observability/services/metrics.service';
 

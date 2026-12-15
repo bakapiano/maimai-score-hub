@@ -1,23 +1,22 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { and, asc, desc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type {
   ScoreChange,
   ScoreChangeHistoryQuery,
   ScoreChangeHistoryResponse,
-  ScoreHistoryFeedQuery,
-  ScoreHistoryFeedResponse,
   ScoreHistoryCalendarQuery,
   ScoreHistoryCalendarResponse,
+  ScoreHistoryFeedQuery,
+  ScoreHistoryFeedResponse,
 } from '@maimai-score-hub/shared';
-import { Types, type Model, type QueryFilter } from 'mongoose';
 
-import {
-  ScoreChangeEntity,
-  type ScoreChangeDocument,
-} from '../schemas/score-change.schema';
+import { isEntityId, PgService } from '../../../common/pg';
+import { scoreChanges, type ScoreChangeRow } from '../../../common/pg/schema';
 
-type ScoreChangeRow = ScoreChangeEntity & { _id: Types.ObjectId };
-type HistoryCursor = { observedAt: Date; objectId: Types.ObjectId };
+type HistoryCursor =
+  | { kind: 'pg'; observedAt: Date; id: string }
+  | { kind: 'legacy'; observedAt: Date; objectId: string }
+  | { kind: 'legacy_native_tail'; observedAt: Date; id: string };
 export type ChangedScoreChartsByFriend = {
   friendCode: string;
   musicIds: string[];
@@ -25,50 +24,53 @@ export type ChangedScoreChartsByFriend = {
 
 @Injectable()
 export class ScoreChangeHistoryService {
-  constructor(
-    @InjectModel(ScoreChangeEntity.name)
-    private readonly scoreChanges: Model<ScoreChangeDocument>,
-  ) {}
+  constructor(private readonly pg: PgService) {}
 
   async distinctFriendCodesObservedBetween(
     start: Date,
     end: Date,
   ): Promise<string[]> {
-    return this.scoreChanges.distinct('friendCode', {
-      observedAt: { $gte: start, $lt: end },
-    });
+    const rows = await this.pg.db
+      .selectDistinct({ friendCode: scoreChanges.friendCode })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, start),
+          lt(scoreChanges.observedAt, end),
+        ),
+      );
+    return rows.map((row) => row.friendCode);
   }
 
   async changedScoreChartsByFriendBetween(
     start: Date,
     end: Date,
   ): Promise<ChangedScoreChartsByFriend[]> {
-    const rows = await this.scoreChanges.aggregate<{
-      _id: { friendCode: string; musicId: string; chartIndex: number };
-    }>([
-      {
-        $match: {
-          observedAt: { $gte: start, $lt: end },
-          changedFields: { $in: ['score', 'dxScore'] },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            friendCode: '$friendCode',
-            musicId: '$musicId',
-            chartIndex: '$chartIndex',
-          },
-        },
-      },
-      { $sort: { '_id.friendCode': 1, '_id.musicId': 1, '_id.chartIndex': 1 } },
-    ]);
+    const rows = await this.pg.db
+      .selectDistinct({
+        friendCode: scoreChanges.friendCode,
+        musicId: scoreChanges.musicId,
+        chartIndex: scoreChanges.chartIndex,
+      })
+      .from(scoreChanges)
+      .where(
+        and(
+          gte(scoreChanges.observedAt, start),
+          lt(scoreChanges.observedAt, end),
+          sql`${scoreChanges.changedFields} && ARRAY['score', 'dxScore']::text[]`,
+        ),
+      )
+      .orderBy(
+        asc(scoreChanges.friendCode),
+        asc(scoreChanges.musicId),
+        asc(scoreChanges.chartIndex),
+      );
+
     const grouped = new Map<string, string[]>();
     for (const row of rows) {
-      const { friendCode, musicId, chartIndex } = row._id;
-      const ids = grouped.get(friendCode) ?? [];
-      ids.push(`${musicId}_${chartIndex === 10 ? 0 : chartIndex}`);
-      grouped.set(friendCode, ids);
+      const ids = grouped.get(row.friendCode) ?? [];
+      ids.push(`${row.musicId}_${row.chartIndex === 10 ? 0 : row.chartIndex}`);
+      grouped.set(row.friendCode, ids);
     }
     return [...grouped].map(([friendCode, musicIds]) => ({
       friendCode,
@@ -76,69 +78,143 @@ export class ScoreChangeHistoryService {
     }));
   }
 
+  async listRawObservedBetween(
+    friendCode: string,
+    start: Date,
+    end: Date,
+  ): Promise<ScoreChangeRow[]> {
+    return this.pg.db
+      .select()
+      .from(scoreChanges)
+      .where(
+        and(
+          eq(scoreChanges.friendCode, friendCode),
+          gte(scoreChanges.observedAt, start),
+          lt(scoreChanges.observedAt, end),
+        ),
+      )
+      .orderBy(desc(scoreChanges.observedAt), desc(scoreChanges.id));
+  }
+
   async listForUser(
     friendCode: string,
     query: ScoreChangeHistoryQuery,
   ): Promise<ScoreChangeHistoryResponse> {
     const cursor = query.cursor ? this.decodeCursor(query.cursor) : null;
-    const filter: QueryFilter<ScoreChangeDocument> = {
-      friendCode,
-      musicId: query.musicId,
-      chartIndex: query.chartIndex,
-      type: query.type,
-    };
+    const predicates = [
+      eq(scoreChanges.friendCode, friendCode),
+      eq(scoreChanges.musicId, query.musicId),
+      eq(scoreChanges.chartIndex, query.chartIndex),
+      eq(scoreChanges.type, query.type),
+    ];
 
     if (cursor) {
-      filter.$or = [
-        { observedAt: { $lt: cursor.observedAt } },
-        {
-          observedAt: cursor.observedAt,
-          _id: { $lt: cursor.objectId },
-        },
-      ];
+      // Include lte(observedAt, cursor.observedAt) so PG partition pruning skips
+      // all monthly partitions strictly newer than the cursor timestamp.
+      predicates.push(lte(scoreChanges.observedAt, cursor.observedAt));
+      predicates.push(this.buildCursorPredicate(cursor));
     }
 
-    const rows = await this.scoreChanges
-      .find(filter)
-      .sort({ observedAt: -1, _id: -1 })
-      .limit(query.limit + 1)
-      .lean<ScoreChangeRow[]>();
+    const orderByClauses =
+      cursor?.kind === 'legacy'
+        ? [
+            desc(scoreChanges.observedAt),
+            sql`CASE WHEN ${scoreChanges.observedAt} = ${cursor.observedAt} THEN ${scoreChanges.legacyObjectId} END DESC NULLS LAST`,
+            desc(scoreChanges.id),
+          ]
+        : [desc(scoreChanges.observedAt), desc(scoreChanges.id)];
+
+    const rows = await this.pg.db
+      .select()
+      .from(scoreChanges)
+      .where(and(...predicates))
+      .orderBy(...orderByClauses)
+      .limit(query.limit + 1);
+
     const hasMore = rows.length > query.limit;
     const page = hasMore ? rows.slice(0, query.limit) : rows;
     const last = page.at(-1);
 
     return {
       items: page.map((row) => this.toResponse(row)),
-      nextCursor: hasMore && last ? this.encodeCursor(last) : null,
+      nextCursor: hasMore && last ? this.encodeNextCursor(cursor, last) : null,
     };
+  }
+
+  private buildCursorPredicate(cursor: HistoryCursor) {
+    if (cursor.kind === 'legacy') {
+      return or(
+        lt(scoreChanges.observedAt, cursor.observedAt),
+        and(
+          eq(scoreChanges.observedAt, cursor.observedAt),
+          or(
+            lt(scoreChanges.legacyObjectId, cursor.objectId),
+            isNull(scoreChanges.legacyObjectId),
+          ),
+        ),
+      )!;
+    }
+    if (cursor.kind === 'legacy_native_tail') {
+      return or(
+        lt(scoreChanges.observedAt, cursor.observedAt),
+        and(
+          eq(scoreChanges.observedAt, cursor.observedAt),
+          isNull(scoreChanges.legacyObjectId),
+          lt(scoreChanges.id, cursor.id),
+        ),
+      )!;
+    }
+    return or(
+      lt(scoreChanges.observedAt, cursor.observedAt),
+      and(
+        eq(scoreChanges.observedAt, cursor.observedAt),
+        lt(scoreChanges.id, cursor.id),
+      ),
+    )!;
+  }
+
+  private encodeNextCursor(
+    cursor: HistoryCursor | null,
+    last: ScoreChangeRow,
+  ): string {
+    const stillAtCursorMs =
+      cursor !== null &&
+      new Date(last.observedAt).getTime() === cursor.observedAt.getTime();
+    if (cursor?.kind === 'legacy' && stillAtCursorMs) {
+      return last.legacyObjectId
+        ? this.encodeLegacyCursor(last)
+        : this.encodeLegacyNativeTailCursor(last);
+    }
+    if (cursor?.kind === 'legacy_native_tail' && stillAtCursorMs) {
+      return this.encodeLegacyNativeTailCursor(last);
+    }
+    return this.encodeCursor(last);
   }
 
   async listFeedForUser(
     friendCode: string,
     query: ScoreHistoryFeedQuery,
   ): Promise<ScoreHistoryFeedResponse> {
-    const filter: QueryFilter<ScoreChangeDocument> = {
-      friendCode,
-      observedAt: {
-        $gte: new Date(query.start),
-        $lt: new Date(query.end),
-      },
-    };
+    const start = new Date(query.start);
+    const end = new Date(query.end);
 
-    const rows = await this.scoreChanges
-      .find(filter)
-      .sort({ observedAt: -1, _id: -1 })
-      .lean<ScoreChangeRow[]>();
-    const hasEarlier = Boolean(
-      await this.scoreChanges.exists({
-        friendCode,
-        observedAt: { $lt: new Date(query.start) },
-      }),
-    );
+    const [rows, earlier] = await Promise.all([
+      this.listRawObservedBetween(friendCode, start, end),
+      this.pg.db
+        .select({ id: scoreChanges.id })
+        .from(scoreChanges)
+        .where(
+          and(
+            eq(scoreChanges.friendCode, friendCode),
+            lt(scoreChanges.observedAt, start),
+          ),
+        )
+        .limit(1),
+    ]);
 
     return {
       items: rows.map((row) => this.toResponse(row)),
-      hasEarlier,
+      hasEarlier: earlier.length > 0,
     };
   }
 
@@ -147,48 +223,37 @@ export class ScoreChangeHistoryService {
     query: ScoreHistoryCalendarQuery,
   ): Promise<ScoreHistoryCalendarResponse> {
     this.assertTimeZone(query.timeZone);
-    const days = await this.scoreChanges
-      .aggregate<{ _id: string; count: number }>([
-        {
-          $match: {
-            friendCode,
-            observedAt: {
-              $gte: new Date(query.from),
-              $lt: new Date(query.to),
-            },
-          },
-        },
-        {
-          $group: {
-            _id: {
-              $dateToString: {
-                format: '%Y-%m-%d',
-                timezone: query.timeZone,
-                date: {
-                  $dateSubtract: {
-                    startDate: '$observedAt',
-                    unit: 'hour',
-                    amount: query.dayStartHour,
-                    timezone: query.timeZone,
-                  },
-                },
-              },
-            },
-            count: { $sum: 1 },
-          },
-        },
-        { $sort: { _id: -1 } },
-      ])
-      .option({ maxTimeMS: 5000 });
-    const hasEarlier = Boolean(
-      await this.scoreChanges.exists({
-        friendCode,
-        observedAt: { $lt: new Date(query.from) },
-      }),
-    );
+    const from = new Date(query.from);
+    const to = new Date(query.to);
+
+    const [days, earlier] = await Promise.all([
+      this.pg.query<{ day: string; count: number }>(
+        `SELECT
+           to_char((observed_at AT TIME ZONE $4) - make_interval(hours => $5::int), 'YYYY-MM-DD') AS day,
+           count(*)::int AS count
+         FROM score_changes
+         WHERE friend_code = $1
+           AND observed_at >= $2
+           AND observed_at < $3
+         GROUP BY 1
+         ORDER BY 1 DESC`,
+        [friendCode, from, to, query.timeZone, query.dayStartHour],
+      ),
+      this.pg.db
+        .select({ id: scoreChanges.id })
+        .from(scoreChanges)
+        .where(
+          and(
+            eq(scoreChanges.friendCode, friendCode),
+            lt(scoreChanges.observedAt, from),
+          ),
+        )
+        .limit(1),
+    ]);
+
     return {
-      days: days.map((row) => ({ day: row._id, count: row.count })),
-      hasEarlier,
+      days: days.map((row) => ({ day: row.day, count: Number(row.count) })),
+      hasEarlier: earlier.length > 0,
     };
   }
 
@@ -217,7 +282,28 @@ export class ScoreChangeHistoryService {
     return Buffer.from(
       JSON.stringify({
         observedAt: new Date(row.observedAt).toISOString(),
-        objectId: row._id.toHexString(),
+        id: row.id,
+      }),
+      'utf8',
+    ).toString('base64url');
+  }
+
+  private encodeLegacyCursor(row: ScoreChangeRow): string {
+    return Buffer.from(
+      JSON.stringify({
+        observedAt: new Date(row.observedAt).toISOString(),
+        objectId: row.legacyObjectId,
+      }),
+      'utf8',
+    ).toString('base64url');
+  }
+
+  private encodeLegacyNativeTailCursor(row: ScoreChangeRow): string {
+    return Buffer.from(
+      JSON.stringify({
+        observedAt: new Date(row.observedAt).toISOString(),
+        id: row.id,
+        phase: 'legacy_native_tail',
       }),
       'utf8',
     ).toString('base64url');
@@ -235,10 +321,7 @@ export class ScoreChangeHistoryService {
       !value ||
       typeof value !== 'object' ||
       !('observedAt' in value) ||
-      !('objectId' in value) ||
-      typeof value.observedAt !== 'string' ||
-      typeof value.objectId !== 'string' ||
-      !Types.ObjectId.isValid(value.objectId)
+      typeof value.observedAt !== 'string'
     ) {
       throw this.invalidCursor();
     }
@@ -247,10 +330,34 @@ export class ScoreChangeHistoryService {
     if (!Number.isFinite(observedAt.getTime())) {
       throw this.invalidCursor();
     }
-    return {
-      observedAt,
-      objectId: new Types.ObjectId(value.objectId),
-    };
+
+    if ('id' in value && typeof value.id === 'string' && value.id.length > 0) {
+      if ('phase' in value && value.phase !== undefined) {
+        if (value.phase === 'legacy_native_tail') {
+          return {
+            kind: 'legacy_native_tail',
+            observedAt,
+            id: value.id,
+          };
+        }
+        throw this.invalidCursor();
+      }
+      return {
+        kind: 'pg',
+        observedAt,
+        id: value.id,
+      };
+    }
+
+    if ('objectId' in value && isEntityId(value.objectId)) {
+      return {
+        kind: 'legacy',
+        observedAt,
+        objectId: value.objectId,
+      };
+    }
+
+    throw this.invalidCursor();
   }
 
   private invalidCursor(): BadRequestException {

@@ -5,17 +5,14 @@ import {
   OnModuleInit,
   Optional,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 
+import { PgService } from '../../../common/pg/pg.service';
+import { qrLoginAttempts } from '../../../common/pg/schema';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import { UsersService } from '../../users/services/users.service';
-import {
-  QrLoginAttemptEntity,
-  type QrLoginAttemptDocument,
-  type QrLoginStatus,
-} from '../schemas/qr-login-attempt.schema';
+import type { QrLoginAttemptEntity, QrLoginStatus } from '../auth.types';
 import {
   CabinetIdentityMatcherService,
   type PreparedCabinetIdentity,
@@ -96,8 +93,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     private readonly users: UsersService,
     private readonly identityMatcher: CabinetIdentityMatcherService,
     private readonly auth: AuthService,
-    @InjectModel(QrLoginAttemptEntity.name)
-    private readonly attemptModel: Model<QrLoginAttemptDocument>,
+    private readonly pg: PgService,
     private readonly jobs: JobService,
     private readonly leases: RedisLeaseService,
     @Optional() private readonly metrics?: MetricsService,
@@ -177,9 +173,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     const identity = await this.identityMatcher.prepare(scan);
 
     const attemptId = randomUUID();
-    await this.attemptModel.create({
+    await this.pg.db.insert(qrLoginAttempts).values({
       id: attemptId,
-      status: 'pending' as QrLoginStatus,
+      status: 'pending',
       purpose: 'login',
       ownerUserId: null,
       expectedFriendCode: null,
@@ -190,6 +186,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       dxnetJobId: null,
       resolvedFriendCode: null,
       token: null,
+      refreshToken: null,
       error: null,
     });
     this.logger.log(
@@ -203,16 +200,13 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
         `QR-login slow path attemptId=${attemptId} crashed: ${err instanceof Error ? err.message : err}`,
       );
       // Best effort: persist the failure so polling FE sees it.
-      this.attemptModel
-        .updateOne(
-          { id: attemptId },
-          {
-            $set: {
-              status: 'failed',
-              error: err instanceof Error ? err.message : String(err),
-            },
-          },
-        )
+      this.pg.db
+        .update(qrLoginAttempts)
+        .set({
+          status: 'failed',
+          error: err instanceof Error ? err.message : String(err),
+        })
+        .where(eq(qrLoginAttempts.id, attemptId))
         .catch(() => {});
     });
 
@@ -267,12 +261,23 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
   private async setAttemptStatus(
     attemptId: string,
     status: QrLoginStatus,
-    extra: Record<string, unknown> = {},
+    extra: Partial<{
+      botUserFriendCode: string | null;
+      resolvedFriendCode: string | null;
+      token: string | null;
+      refreshToken: string | null;
+      error: string | null;
+    }> = {},
   ): Promise<void> {
-    await this.attemptModel.updateOne(
-      { id: attemptId, status: { $in: ACTIVE_ATTEMPT_STATUSES } },
-      { $set: { status, ...extra } },
-    );
+    await this.pg.db
+      .update(qrLoginAttempts)
+      .set({ status, ...extra })
+      .where(
+        and(
+          eq(qrLoginAttempts.id, attemptId),
+          inArray(qrLoginAttempts.status, ACTIVE_ATTEMPT_STATUSES),
+        ),
+      );
   }
 
   private async findOrCreateQrUser(
@@ -291,31 +296,26 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       awakeningCount: null;
     },
   ) {
-    let user = await this.users.findByFriendCode(friendCode);
-    if (!user) {
-      user = await this.users.create({
-        friendCode,
-        cabinetUserId,
-        profile: placeholderProfile,
-      });
+    const { user, created } = await this.users.findOrCreateByFriendCode({
+      friendCode,
+      cabinetUserId,
+      profile: placeholderProfile,
+    });
+    if (created) {
       this.logger.log(
         `QR-login attemptId=${attemptId} created user fc=${friendCode} cabinetUid=${cabinetUserId}`,
       );
       return user;
     }
     const updates: Record<string, unknown> = {};
-    if (
-      (user as { cabinetUserId?: number | null }).cabinetUserId !==
-      cabinetUserId
-    ) {
+    if (user.cabinetUserId !== cabinetUserId) {
       updates.cabinetUserId = cabinetUserId;
     }
-    if (!(user as { profile?: unknown }).profile) {
+    if (!user.profile) {
       updates.profile = placeholderProfile;
     }
     if (Object.keys(updates).length > 0) {
-      await this.users.update(String(user._id), updates);
-      return (await this.users.findByFriendCode(friendCode))!;
+      return this.users.update(String(user._id), updates);
     }
     return user;
   }
@@ -324,7 +324,15 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
    * FE poll endpoint backing /auth/qr-login/:attemptId.
    */
   async pollAttempt(attemptId: string): Promise<QrLoginPollResult> {
-    let doc = await this.attemptModel.findOne({ id: attemptId }).lean();
+    const findById = async () => {
+      const [row] = await this.pg.db
+        .select()
+        .from(qrLoginAttempts)
+        .where(eq(qrLoginAttempts.id, attemptId))
+        .limit(1);
+      return row ?? null;
+    };
+    let doc = await findById();
     if (!doc) {
       throw new Error('attempt not found');
     }
@@ -333,7 +341,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     }
     if (doc.status !== 'matched' && doc.status !== 'failed') {
       await this.advanceClaimAttemptWithLease(doc);
-      doc = await this.attemptModel.findOne({ id: attemptId }).lean();
+      doc = await findById();
       if (!doc) {
         throw new Error('attempt not found');
       }
@@ -355,21 +363,27 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
   }
 
   async pollCabinetBindingAttempt(attemptId: string, ownerUserId: string) {
-    let doc = await this.attemptModel
-      .findOne({
-        id: attemptId,
-        purpose: 'cabinet_binding',
-        ownerUserId,
-      })
-      .lean();
+    const findBindingAttempt = async () => {
+      const [row] = await this.pg.db
+        .select()
+        .from(qrLoginAttempts)
+        .where(
+          and(
+            eq(qrLoginAttempts.id, attemptId),
+            eq(qrLoginAttempts.purpose, 'cabinet_binding'),
+            eq(qrLoginAttempts.ownerUserId, ownerUserId),
+          ),
+        )
+        .limit(1);
+      return row ?? null;
+    };
+    let doc = await findBindingAttempt();
     if (!doc) {
       throw new Error('attempt not found');
     }
     if (doc.status !== 'matched' && doc.status !== 'failed') {
       await this.advanceClaimAttemptWithLease(doc);
-      doc = await this.attemptModel
-        .findOne({ id: attemptId, purpose: 'cabinet_binding', ownerUserId })
-        .lean();
+      doc = await findBindingAttempt();
       if (!doc) {
         throw new Error('attempt not found');
       }
@@ -388,14 +402,17 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     }
     this.reconcileRunning = true;
     try {
-      const attempts = await this.attemptModel
-        .find({
-          dxnetJobId: { $type: 'string' },
-          status: { $in: ACTIVE_ATTEMPT_STATUSES },
-        })
-        .sort({ updatedAt: 1 })
-        .limit(ATTEMPT_RECONCILE_BATCH_SIZE)
-        .lean<QrLoginAttemptEntity[]>();
+      const attempts = await this.pg.db
+        .select()
+        .from(qrLoginAttempts)
+        .where(
+          and(
+            isNotNull(qrLoginAttempts.dxnetJobId),
+            inArray(qrLoginAttempts.status, ACTIVE_ATTEMPT_STATUSES),
+          ),
+        )
+        .orderBy(asc(qrLoginAttempts.updatedAt))
+        .limit(ATTEMPT_RECONCILE_BATCH_SIZE);
       for (const attempt of attempts) {
         await this.advanceClaimAttemptWithLease(attempt).catch((error) => {
           this.logger.warn(
@@ -453,16 +470,19 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     attempt: QrLoginAttemptEntity,
     job: WorkerJobView,
   ): Promise<void> {
-    await this.attemptModel.updateOne(
-      { id: attempt.id, status: { $in: ACTIVE_ATTEMPT_STATUSES } },
-      {
-        $set: {
-          botUserFriendCode:
-            job.botUserFriendCode ?? attempt.botUserFriendCode ?? null,
-          status: this.claimAttemptStatus(job, attempt.status),
-        },
-      },
-    );
+    await this.pg.db
+      .update(qrLoginAttempts)
+      .set({
+        botUserFriendCode:
+          job.botUserFriendCode ?? attempt.botUserFriendCode ?? null,
+        status: this.claimAttemptStatus(job, attempt.status),
+      })
+      .where(
+        and(
+          eq(qrLoginAttempts.id, attempt.id),
+          inArray(qrLoginAttempts.status, ACTIVE_ATTEMPT_STATUSES),
+        ),
+      );
   }
 
   private claimAttemptStatus(
@@ -488,7 +508,11 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     signal?: AbortSignal,
   ): Promise<void> {
     signal?.throwIfAborted();
-    const current = await this.attemptModel.findOne({ id: attempt.id }).lean();
+    const [current] = await this.pg.db
+      .select()
+      .from(qrLoginAttempts)
+      .where(eq(qrLoginAttempts.id, attempt.id))
+      .limit(1);
     if (!current || !ACTIVE_ATTEMPT_STATUSES.includes(current.status)) {
       return;
     }
@@ -619,13 +643,16 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getRunningRivalNames(): Promise<string[]> {
-    const rows = await this.attemptModel
-      .find({
-        status: { $in: ACTIVE_ATTEMPT_STATUSES },
-        rivalName: { $type: 'string', $ne: '' },
-      })
-      .select('rivalName')
-      .lean();
+    const rows = await this.pg.db
+      .select({ rivalName: qrLoginAttempts.rivalName })
+      .from(qrLoginAttempts)
+      .where(
+        and(
+          inArray(qrLoginAttempts.status, ACTIVE_ATTEMPT_STATUSES),
+          isNotNull(qrLoginAttempts.rivalName),
+          ne(qrLoginAttempts.rivalName, ''),
+        ),
+      );
 
     return [
       ...new Set(
