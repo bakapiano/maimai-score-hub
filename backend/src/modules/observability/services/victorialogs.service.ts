@@ -10,6 +10,7 @@ import { getPositiveInt } from './observability-env';
 
 export type VictoriaLogsStream =
   | 'frontend_js_error'
+  | 'frontend_network_error'
   | 'structured_logs'
   | 'external_api_calls'
   | 'job_timeline';
@@ -41,6 +42,23 @@ export interface VictoriaLogRecord {
   fromStage?: string;
   toStage?: string;
   durationMs?: number;
+  browser?: string;
+  browserVersion?: string;
+  chromiumVersion?: string;
+  os?: string;
+  osVersion?: string;
+  deviceModel?: string;
+  isWebView?: boolean;
+  appClientVersion?: string;
+  userAgent?: string;
+  source?: string;
+  reason?: string;
+  cdnHost?: string;
+  fallbackPath?: string;
+  cdnStatus?: string;
+  fallbackStatus?: string;
+  fallbackOk?: boolean;
+  online?: boolean;
   [extra: string]: unknown;
 }
 
@@ -163,6 +181,34 @@ export class VictoriaLogsService implements OnModuleInit, OnModuleDestroy {
     copyOptionalString(payload, 'toStatus', record.toStatus, 64);
     copyOptionalString(payload, 'fromStage', record.fromStage, 64);
     copyOptionalString(payload, 'toStage', record.toStage, 64);
+    copyOptionalString(payload, 'browser', record.browser, 32);
+    copyOptionalString(payload, 'browserVersion', record.browserVersion, 64);
+    copyOptionalString(payload, 'chromiumVersion', record.chromiumVersion, 16);
+    copyOptionalString(payload, 'os', record.os, 32);
+    copyOptionalString(payload, 'osVersion', record.osVersion, 32);
+    copyOptionalString(payload, 'deviceModel', record.deviceModel, 64);
+    copyOptionalString(
+      payload,
+      'appClientVersion',
+      record.appClientVersion,
+      64,
+    );
+    copyOptionalString(payload, 'userAgent', record.userAgent, 512);
+    copyOptionalString(payload, 'source', record.source, 64);
+    copyOptionalString(payload, 'reason', record.reason, 64);
+    copyOptionalString(payload, 'cdnHost', record.cdnHost, 128);
+    copyOptionalString(payload, 'fallbackPath', record.fallbackPath, 256);
+    copyOptionalString(payload, 'cdnStatus', record.cdnStatus, 16);
+    copyOptionalString(payload, 'fallbackStatus', record.fallbackStatus, 16);
+    if (typeof record.isWebView === 'boolean') {
+      payload.isWebView = record.isWebView;
+    }
+    if (typeof record.fallbackOk === 'boolean') {
+      payload.fallbackOk = record.fallbackOk;
+    }
+    if (typeof record.online === 'boolean') {
+      payload.online = record.online;
+    }
     if (
       typeof record.durationMs === 'number' &&
       Number.isFinite(record.durationMs)

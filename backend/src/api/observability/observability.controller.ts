@@ -31,9 +31,13 @@ export class ObservabilityController {
     @Body(new ZodValidationPipe(RumBatchBodySchema)) body: RumBatchBody,
     @Req() req?: Request,
   ) {
+    const rawUserAgent = req?.headers?.['user-agent'];
+    const userAgent =
+      typeof rawUserAgent === 'string' ? rawUserAgent : undefined;
     return this.ingest.recordFrontendRum(
       body.events,
       this.extractAuthedFriendCode(req),
+      userAgent,
     );
   }
 

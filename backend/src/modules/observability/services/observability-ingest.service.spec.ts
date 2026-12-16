@@ -26,6 +26,8 @@ describe('ObservabilityIngestService (RUM -> Metrics + VictoriaLogs)', () => {
   it('records RUM timings, ignores AbortError as JS error, separates networkError, and ships JS errors to VictoriaLogs', async () => {
     const { service, metrics, vlg, dau } = createIngestHarness();
 
+    const ua =
+      'Mozilla/5.0 (Linux; Android 16; CMS-AL20 Build/HUAWEICMS-AL20; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/114.0.5735.196 Mobile Safari/537.36 MaiScoreHubAndroid/0.3.3';
     const res = service.recordFrontendRum(
       [
         {
@@ -52,13 +54,25 @@ describe('ObservabilityIngestService (RUM -> Metrics + VictoriaLogs)', () => {
           routeTemplate: '/sync',
           networkError: true,
           errorName: 'FailedToFetch',
+          errorMessage: 'Failed to fetch',
+          attrs: {
+            source: 'music_cdn_fallback',
+            reason: 'network_error',
+            cdnHost: 'cdn.maiscorehub.bakapiano.com',
+            fallbackPath: '/api/v1/catalog/music',
+            cdnDurationMs: 42,
+            fallbackStatus: 200,
+            fallbackOk: true,
+            online: true,
+          },
         },
       ],
       '848172199864100',
+      ua,
     );
 
     expect(res).toEqual({ accepted: 3 });
-    expect(vlg.push).toHaveBeenCalledTimes(1);
+    expect(vlg.push).toHaveBeenCalledTimes(2);
     expect(vlg.push).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: 'frontend_js_error',
@@ -68,6 +82,32 @@ describe('ObservabilityIngestService (RUM -> Metrics + VictoriaLogs)', () => {
         errorMessage: 'Cannot read x of undefined',
         traceId: 'trace-abc',
         friendCode: '848172199864100',
+        chromiumVersion: '114',
+        deviceModel: 'CMS-AL20',
+        isWebView: true,
+        appClientVersion: 'MaiScoreHubAndroid/0.3.3',
+      }),
+    );
+    expect(vlg.push).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: 'frontend_network_error',
+        service: 'frontend',
+        level: 'warn',
+        event: 'music_cdn_fallback',
+        route: '/sync',
+        friendCode: '848172199864100',
+        errorName: 'FailedToFetch',
+        source: 'music_cdn_fallback',
+        reason: 'network_error',
+        cdnHost: 'cdn.maiscorehub.bakapiano.com',
+        fallbackPath: '/api/v1/catalog/music',
+        fallbackStatus: '200',
+        fallbackOk: true,
+        online: true,
+        durationMs: 42,
+        chromiumVersion: '114',
+        deviceModel: 'CMS-AL20',
+        appClientVersion: 'MaiScoreHubAndroid/0.3.3',
       }),
     );
     expect(dau.recordActiveUser).toHaveBeenCalledWith(

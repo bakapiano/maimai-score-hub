@@ -14,6 +14,7 @@ import {
 import { DauService } from './dau.service';
 import { MetricsService } from './metrics.service';
 import { getObservabilityEnvironment } from './observability-env';
+import { parseUserAgent, type ParsedUserAgent } from './user-agent.util';
 import { VictoriaLogsService } from './victorialogs.service';
 
 export interface JobTimelineEvent {
@@ -58,11 +59,13 @@ export class ObservabilityIngestService {
   recordFrontendRum(
     events: RumEvent[],
     authedFriendCode?: string | null,
+    userAgent?: string | null,
   ): { accepted: number } {
+    const clientInfo = parseUserAgent(userAgent);
     for (const event of events) {
       const friendCode = authedFriendCode || event.friendCode || '';
       const route = sanitizeDimension(event.routeTemplate, 512);
-      this.fanOutRumEvent(event, route, friendCode);
+      this.fanOutRumEvent(event, route, friendCode, clientInfo);
     }
     return { accepted: events.length };
   }
@@ -284,6 +287,7 @@ export class ObservabilityIngestService {
     event: RumEvent,
     route: string,
     friendCode: string,
+    clientInfo: ParsedUserAgent,
   ): void {
     this.metrics?.recordRumTimings({
       route,
@@ -293,30 +297,83 @@ export class ObservabilityIngestService {
       inpMs: event.inpMs,
       apiWaitMs: event.apiWaitMs,
     });
+    const clientFields = buildRumClientFields(event, clientInfo);
     if (event.jsError && event.errorName !== 'AbortError') {
       this.metrics?.recordRumJsError(route, event.errorName, event.appVersion);
-      this.vlg?.push({
-        _time: toIsoTs(event.ts),
-        _msg: event.errorMessage || event.errorName || 'Frontend JS error',
-        stream: 'frontend_js_error',
-        service: 'frontend',
-        level: 'error',
-        event: event.errorName || 'js_error',
-        route,
-        traceId: event.traceId || undefined,
-        friendCode: friendCode || undefined,
-        errorName: event.errorName || 'Error',
-        errorMessage: event.errorMessage || undefined,
-        errorStack: event.errorStack || undefined,
-        appVersion: event.appVersion || undefined,
-      });
+      this.pushFrontendJsError(event, route, friendCode, clientFields);
     }
     if (event.networkError) {
       this.metrics?.recordRumNetworkError(route, event.errorName);
+      this.pushFrontendNetworkError(event, route, friendCode, clientFields);
     }
     if (friendCode) {
       this.dau?.recordActiveUser('site', friendCode);
     }
+  }
+
+  private pushFrontendJsError(
+    event: RumEvent,
+    route: string,
+    friendCode: string,
+    clientFields: ParsedUserAgent,
+  ): void {
+    this.vlg?.push({
+      _time: toIsoTs(event.ts),
+      _msg: event.errorMessage || event.errorName || 'Frontend JS error',
+      stream: 'frontend_js_error',
+      service: 'frontend',
+      level: 'error',
+      event: event.errorName || 'js_error',
+      route,
+      traceId: event.traceId || undefined,
+      friendCode: friendCode || undefined,
+      errorName: event.errorName || 'Error',
+      errorMessage: event.errorMessage || undefined,
+      errorStack: event.errorStack || undefined,
+      appVersion: event.appVersion || undefined,
+      ...clientFields,
+    });
+  }
+
+  private pushFrontendNetworkError(
+    event: RumEvent,
+    route: string,
+    friendCode: string,
+    clientFields: ParsedUserAgent,
+  ): void {
+    const attrs = event.attrs ?? {};
+    const source = readAttrString(attrs.source);
+    const fallbackOk = readAttrBool(attrs.fallbackOk);
+    const durationMs =
+      readAttrNumber(attrs.cdnDurationMs) ?? readAttrNumber(event.apiWaitMs);
+    this.vlg?.push({
+      _time: toIsoTs(event.ts),
+      _msg:
+        event.errorMessage ||
+        event.errorName ||
+        source ||
+        'Frontend network error',
+      stream: 'frontend_network_error',
+      service: 'frontend',
+      level: fallbackOk === true ? 'warn' : 'error',
+      event: source || event.errorName || 'network_error',
+      route,
+      traceId: event.traceId || undefined,
+      friendCode: friendCode || undefined,
+      errorName: event.errorName || 'NetworkError',
+      errorMessage: event.errorMessage || undefined,
+      appVersion: event.appVersion || undefined,
+      durationMs,
+      source,
+      reason: readAttrString(attrs.reason),
+      cdnHost: readAttrString(attrs.cdnHost),
+      fallbackPath: readAttrString(attrs.fallbackPath),
+      cdnStatus: readAttrCode(attrs.cdnStatus),
+      fallbackStatus: readAttrCode(attrs.fallbackStatus),
+      fallbackOk,
+      online: readAttrBool(attrs.online),
+      ...clientFields,
+    });
   }
 
   private fanOutAnalyticsEvent(
@@ -396,4 +453,46 @@ function isScorePageRoute(route: string): boolean {
     base.startsWith('/app/scores/') ||
     base.startsWith('/scores/')
   );
+}
+
+function buildRumClientFields(
+  event: RumEvent,
+  clientInfo: ParsedUserAgent,
+): ParsedUserAgent {
+  return {
+    browser: clientInfo.browser || event.browser || undefined,
+    browserVersion: clientInfo.browserVersion || undefined,
+    chromiumVersion: clientInfo.chromiumVersion || undefined,
+    os: clientInfo.os || event.os || undefined,
+    osVersion: clientInfo.osVersion || undefined,
+    deviceModel: clientInfo.deviceModel || undefined,
+    isWebView: clientInfo.isWebView,
+    appClientVersion: clientInfo.appClientVersion || undefined,
+    userAgent: clientInfo.userAgent || undefined,
+  };
+}
+
+function readAttrBool(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+function readAttrNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function readAttrString(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function readAttrCode(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(Math.trunc(value));
+  }
+  return readAttrString(value);
 }
