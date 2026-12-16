@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import { ACTIVE_QUEUE_STATUSES, jobs } from '../../../common/pg/schema';
 import type { JobStatus } from '../../job/job.types';
@@ -34,7 +35,7 @@ export class AdminJobQueryService {
         .select()
         .from(jobs)
         .where(inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]))
-        .orderBy(desc(jobs.createdAt))
+        .orderBy(descNullsLast(jobs.createdAt))
         .limit(100),
     ]);
 
@@ -95,7 +96,7 @@ export class AdminJobQueryService {
         .select()
         .from(jobs)
         .where(where)
-        .orderBy(desc(jobs.createdAt))
+        .orderBy(descNullsLast(jobs.createdAt))
         .limit(params.pageSize)
         .offset(offset),
       this.pg.db

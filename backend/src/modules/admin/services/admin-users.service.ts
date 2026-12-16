@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { desc, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import { users } from '../../../common/pg/schema';
 
@@ -19,7 +20,7 @@ export class AdminUsersService {
         updatedAt: users.updatedAt,
       })
       .from(users)
-      .orderBy(desc(users.createdAt), desc(users.id));
+      .orderBy(descNullsLast(users.createdAt), descNullsLast(users.id));
 
     return rows.map((u) => {
       const parsedRating =

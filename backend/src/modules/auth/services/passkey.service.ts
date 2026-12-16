@@ -10,7 +10,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   generateAuthenticationOptions,
@@ -24,6 +24,7 @@ import {
 
 import type { PasskeySummary } from '@maimai-score-hub/shared';
 import { isEntityId, newEntityId } from '../../../common/pg/ids';
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { isPgUniqueViolation, PgService } from '../../../common/pg/pg.service';
 import {
   passkeyCredentials,
@@ -220,7 +221,7 @@ export class PasskeyService {
       })
       .from(passkeyCredentials)
       .where(eq(passkeyCredentials.userId, ownerId))
-      .orderBy(desc(passkeyCredentials.createdAt));
+      .orderBy(descNullsLast(passkeyCredentials.createdAt));
     return rows.map((row) => this.toSummary(row));
   }
 

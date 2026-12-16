@@ -1,8 +1,9 @@
 import { DXNET_PRIORITY } from '@maimai-score-hub/shared';
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import { ACTIVE_QUEUE_STATUSES, sdgbJobs } from '../../../common/pg/schema';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
@@ -167,7 +168,7 @@ export class SdgbJobService {
           ),
         ),
       )
-      .orderBy(desc(sdgbJobs.createdAt))
+      .orderBy(descNullsLast(sdgbJobs.createdAt))
       .limit(1);
     return doc ? toView(doc) : null;
   }

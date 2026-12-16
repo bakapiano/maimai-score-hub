@@ -15,7 +15,7 @@ import {
   type AndroidAppReleasePolicy,
 } from '@maimai-score-hub/shared';
 import { ConfigService } from '@nestjs/config';
-import { and, desc, eq, gt } from 'drizzle-orm';
+import { and, eq, gt } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
@@ -23,6 +23,7 @@ import { resolve } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { isPgUniqueViolation, PgService } from '../../../common/pg/pg.service';
 import {
   androidAppReleasePolicies,
@@ -285,7 +286,7 @@ export class AndroidAppReleaseService {
           eq(androidAppReleases.revoked, false),
         ),
       )
-      .orderBy(desc(androidAppReleases.versionCode));
+      .orderBy(descNullsLast(androidAppReleases.versionCode));
     const selected = candidates.find((candidate) =>
       isAndroidReleaseRolloutSelected(
         candidate.releaseId,
@@ -330,8 +331,8 @@ export class AndroidAppReleaseService {
         ),
       )
       .orderBy(
-        desc(androidAppReleases.versionCode),
-        desc(androidAppReleases.publishedAt),
+        descNullsLast(androidAppReleases.versionCode),
+        descNullsLast(androidAppReleases.publishedAt),
       )
       .limit(1);
     if (!release) {

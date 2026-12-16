@@ -8,10 +8,11 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { AuthSessionSummary } from '@maimai-score-hub/shared';
-import { and, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { isEntityId, newEntityId } from '../../../common/pg/ids';
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import { authSessions } from '../../../common/pg/schema';
 import { RedisService } from '../../../common/redis/redis.service';
@@ -413,7 +414,7 @@ export class AuthSessionService {
           gt(authSessions.expiresAt, now),
         ),
       )
-      .orderBy(desc(authSessions.lastUsedAt));
+      .orderBy(descNullsLast(authSessions.lastUsedAt));
 
     return rows.map((row) => ({
       id: row.id,

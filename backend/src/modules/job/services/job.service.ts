@@ -25,7 +25,6 @@ import {
 import {
   and,
   asc,
-  desc,
   eq,
   inArray,
   isNull,
@@ -38,6 +37,7 @@ import {
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService, type PgExecutor } from '../../../common/pg/pg.service';
 import {
   ACTIVE_QUEUE_STATUSES,
@@ -912,7 +912,7 @@ export class JobService implements OnModuleInit {
           sql`${jobs.context} ->> 'dailyTaskId' = ${dailyTaskId}`,
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
     if (!job?.friendCode) {
       return null;
@@ -932,7 +932,7 @@ export class JobService implements OnModuleInit {
           sql`${jobs.context} ->> 'fcfsTaskId' = ${fcfsTaskId}`,
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
     if (!job?.friendCode) {
       return null;
@@ -954,7 +954,7 @@ export class JobService implements OnModuleInit {
           sql`${jobs.context} ->> 'settledTaskId' = ${settledTaskId}`,
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
     if (!job?.friendCode) {
       return null;
@@ -2168,7 +2168,7 @@ export class JobService implements OnModuleInit {
           inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
 
     return job ? toJobResponse(job) : null;
@@ -2187,7 +2187,7 @@ export class JobService implements OnModuleInit {
           inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
 
     return job ? toJobResponse(job) : null;
@@ -2215,7 +2215,7 @@ export class JobService implements OnModuleInit {
           ),
         ),
       )
-      .orderBy(desc(jobs.createdAt))
+      .orderBy(descNullsLast(jobs.createdAt))
       .limit(1);
     return job ? toJobResponse(job) : null;
   }

@@ -27,7 +27,7 @@ export interface EnsurePartitionsOptions {
   from?: Date;
   /** Latest month (inclusive) that must exist; defaults to now + monthsAhead. */
   to?: Date;
-  /** Months after the current month to pre-create (default 3). */
+  /** Months after the current month to pre-create (default 2). */
   monthsAhead?: number;
   now?: Date;
   /** Per-attempt DDL lock timeout in milliseconds (default 2000ms). */
@@ -277,7 +277,7 @@ async function ensurePartitionsOnClient(
   markDestroy: () => void,
 ): Promise<EnsurePartitionsResult> {
   const now = options.now ?? new Date();
-  const monthsAhead = options.monthsAhead ?? 3;
+  const monthsAhead = options.monthsAhead ?? 2;
   const from = monthStartUtc(options.from ?? now);
   const to = monthStartUtc(options.to ?? addMonthsUtc(now, monthsAhead));
 

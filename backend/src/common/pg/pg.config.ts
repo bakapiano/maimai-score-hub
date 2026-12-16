@@ -50,7 +50,7 @@ export interface PgRuntimeOptions {
  * Tuning: `PG_POOL_MAX` (20), `PG_POOL_MIN` (2), `PG_IDLE_TIMEOUT_MS` (30000),
  * `PG_CONNECT_TIMEOUT_MS` (10000), `PG_STATEMENT_TIMEOUT_MS` (15000),
  * `PG_IDLE_IN_TX_TIMEOUT_MS` (30000), `PG_SSL` (false),
- * `PG_AUTO_MIGRATE` (true), `PG_PARTITION_MONTHS_AHEAD` (3),
+ * `PG_AUTO_MIGRATE` (true), `PG_PARTITION_MONTHS_AHEAD` (2),
  * `PG_RETENTION_ENABLED` (true).
  */
 function readNonEmpty(config: ConfigReader, key: string): string | undefined {
@@ -161,7 +161,7 @@ export function buildPgRuntimeOptions(config: ConfigReader): PgRuntimeOptions {
   return {
     pool,
     autoMigrate: readBool(config, 'PG_AUTO_MIGRATE', true),
-    partitionMonthsAhead: readInt(config, 'PG_PARTITION_MONTHS_AHEAD', 3),
+    partitionMonthsAhead: readInt(config, 'PG_PARTITION_MONTHS_AHEAD', 2),
     retentionEnabled: readBool(config, 'PG_RETENTION_ENABLED', true),
     redactedTarget,
   };
