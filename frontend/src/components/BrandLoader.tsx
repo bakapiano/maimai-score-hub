@@ -5,18 +5,31 @@ import "./BrandLoader.css";
 
 /**
  * Custom Mantine Loader component implementing Scheme B:
- * 4 bottom-aligned rhythm bars with a blue->cyan gradient wave.
+ * 4 bottom-aligned rhythm bars. Uses Mantine's `--loader-color` when an
+ * explicit `color` prop is passed (e.g. orange status icon, button loader),
+ * and falls back to the signature blue->cyan gradient otherwise.
  */
 export const MshBarsLoader: MantineLoaderComponent = forwardRef(
   function MshBarsLoader({ className, style, ...others }, ref) {
     const mergedClass = className
       ? `msh-rhythm-bars ${className}`
       : "msh-rhythm-bars";
+    const loaderColor = (style as Record<string, unknown> | undefined)?.[
+      "--loader-color"
+    ];
+    const hasExplicitColor =
+      typeof loaderColor === "string" && loaderColor.length > 0;
+    const mergedStyle: CSSProperties | undefined = hasExplicitColor
+      ? ({
+          ...style,
+          "--msh-loader-fill": loaderColor,
+        } as CSSProperties)
+      : style;
     return (
       <span
         ref={ref}
         className={mergedClass}
-        style={style}
+        style={mergedStyle}
         role="status"
         aria-label="Loading"
         {...others}
