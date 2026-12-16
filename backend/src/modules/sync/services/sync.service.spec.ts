@@ -2517,3 +2517,351 @@ describe('SyncService Red-Team Round 4 regressions (B-R4-04)', () => {
     expect(harness.getMusicCacheSelectCount()).toBe(1);
   });
 });
+
+function lxnsJsonResponse(status: number, body: Record<string, unknown>) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: () => Promise.resolve(JSON.stringify(body)),
+  } as Response;
+}
+
+function parseLxnsRequestScores(
+  fetchMock: jest.Mock<
+    Promise<Response>,
+    [string | URL | Request, RequestInit?]
+  >,
+  callIndex: number,
+): Array<{ id: number; type: string; level_index: number }> {
+  const init = fetchMock.mock.calls[callIndex]?.[1];
+  const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+  const parsed = JSON.parse(rawBody) as {
+    scores: Array<{ id: number; type: string; level_index: number }>;
+  };
+  return parsed.scores;
+}
+
+function utageScore(musicId: string): SyncScore {
+  return {
+    ...storedScore(),
+    musicId,
+    cid: `${musicId}_0`,
+    chartIndex: 0,
+    type: 'utage',
+  };
+}
+
+function makeLxnsExportMap(entries: Array<[string, string]>, charts: string[]) {
+  return {
+    toDivingFishId: new Map(entries.map(([dfId]) => [dfId, dfId])),
+    divingFishTitleByDbId: new Map<string, string>(),
+    toLxnsId: new Map(entries),
+    lxnsValidCharts: new Set(charts),
+  };
+}
+
+describe('SyncService LXNS export chart-level filter', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('filters out charts missing from lxnsValidCharts even when song id is mapped', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValue(lxnsJsonResponse(200, { success: true }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const proberExportMap = {
+      getMap: jest.fn().mockResolvedValue(
+        makeLxnsExportMap(
+          [
+            ['17', '17'],
+            ['100017', '100017'],
+          ],
+          ['17:standard:3', '100017:utage:0'],
+        ),
+      ),
+      refreshIfStale: jest.fn(),
+    };
+    const service = new SyncService({} as never, proberExportMap as never);
+    const result = await service.exportSnapshotToLxns(
+      {
+        syncId: 'sync-chart-filter',
+        friendCode: '634142510810999',
+        scoreVersion: 1,
+        scores: [
+          storedScore(),
+          { ...storedScore(), cid: '17_4', chartIndex: 4 },
+          {
+            ...storedScore(),
+            musicId: '100017',
+            cid: '100017_10',
+            chartIndex: 10,
+            type: 'utage',
+          },
+        ],
+      },
+      'lxns-token',
+    );
+
+    expect(result).toMatchObject({
+      status: 200,
+      scores: 3,
+      exported: 2,
+      skipped: 1,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(parseLxnsRequestScores(fetchMock, 0)).toEqual([
+      expect.objectContaining({ id: 17, type: 'standard', level_index: 3 }),
+      expect.objectContaining({ id: 100017, type: 'utage', level_index: 0 }),
+    ]);
+  });
+});
+
+describe('SyncService LXNS export stale-catalog refresh', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('refreshes proberExportMap and retries once on LXNS 400 song not found when stale scores are removed', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValueOnce(
+        lxnsJsonResponse(400, {
+          success: false,
+          code: 400,
+          message:
+            'invalid score (id: 110631, type: utage, level_index: 0): song not found',
+        }),
+      )
+      .mockResolvedValueOnce(lxnsJsonResponse(200, { success: true }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const staleMap = makeLxnsExportMap(
+      [
+        ['17', '17'],
+        ['110631', '110631'],
+      ],
+      ['17:standard:3', '110631:utage:0'],
+    );
+    const freshMap = makeLxnsExportMap([['17', '17']], ['17:standard:3']);
+    const proberExportMap = {
+      getMap: jest.fn().mockResolvedValue(staleMap),
+      refreshIfStale: jest.fn().mockResolvedValue(freshMap),
+    };
+
+    const service = new SyncService({} as never, proberExportMap as never);
+    const result = await service.exportSnapshotToLxns(
+      {
+        syncId: 'sync-stale-retry',
+        friendCode: '634142510810999',
+        scoreVersion: 2,
+        scores: [
+          storedScore(),
+          {
+            ...storedScore(),
+            musicId: '110631',
+            cid: '110631_0',
+            chartIndex: 0,
+            type: 'utage',
+          },
+        ],
+      },
+      'lxns-token',
+    );
+
+    expect(proberExportMap.refreshIfStale).toHaveBeenCalledTimes(1);
+    expect(proberExportMap.refreshIfStale).toHaveBeenCalledWith({
+      knownMap: staleMap,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      status: 200,
+      scores: 2,
+      exported: 1,
+      skipped: 1,
+    });
+    expect(parseLxnsRequestScores(fetchMock, 1)).toEqual([
+      expect.objectContaining({ id: 17, type: 'standard', level_index: 3 }),
+    ]);
+  });
+
+  it('does not retry on LXNS 400 song not found when refreshed map removes nothing', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValue(
+        lxnsJsonResponse(400, {
+          success: false,
+          code: 400,
+          message:
+            'invalid score (id: 1639, type: dx, level_index: 2): song not found',
+        }),
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const map = makeLxnsExportMap([['11639', '1639']], ['1639:dx:2']);
+    const proberExportMap = {
+      getMap: jest.fn().mockResolvedValue(map),
+      refreshIfStale: jest.fn().mockResolvedValue(map),
+    };
+
+    const service = new SyncService({} as never, proberExportMap as never);
+    await expect(
+      service.exportSnapshotToLxns(
+        {
+          syncId: 'sync-no-change',
+          friendCode: '634142510810999',
+          scoreVersion: 3,
+          scores: [
+            {
+              ...storedScore(),
+              musicId: '11639',
+              cid: '11639_2',
+              chartIndex: 2,
+              type: 'dx',
+            },
+          ],
+        },
+        'lxns-token',
+      ),
+    ).rejects.toThrow(/song not found/);
+
+    expect(proberExportMap.refreshIfStale).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SyncService LXNS export stale-catalog edge cases', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  it('returns skipped without retrying upload when refresh filters out all scores', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValueOnce(
+        lxnsJsonResponse(400, {
+          success: false,
+          code: 400,
+          message:
+            'invalid score (id: 110631, type: utage, level_index: 0): song not found',
+        }),
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const staleMap = makeLxnsExportMap(
+      [['110631', '110631']],
+      ['110631:utage:0'],
+    );
+    const freshMap = makeLxnsExportMap([], []);
+    const proberExportMap = {
+      getMap: jest.fn().mockResolvedValue(staleMap),
+      refreshIfStale: jest.fn().mockResolvedValue(freshMap),
+    };
+
+    const service = new SyncService({} as never, proberExportMap as never);
+    const result = await service.exportSnapshotToLxns(
+      {
+        syncId: 'sync-all-filtered',
+        friendCode: '634142510810999',
+        scoreVersion: 4,
+        scores: [utageScore('110631')],
+      },
+      'lxns-token',
+    );
+
+    expect(result).toEqual({
+      status: 'skipped',
+      reason: 'no scores supported by lxns',
+      scores: 1,
+      exported: 0,
+      skipped: 1,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh proberExportMap on non-song-not-found 4xx errors', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValue(
+        lxnsJsonResponse(400, {
+          success: false,
+          code: 400,
+          message:
+            'invalid score (id: 1229, type: dx, level_index: 2): achievements out of range',
+        }),
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const proberExportMap = {
+      getMap: jest
+        .fn()
+        .mockResolvedValue(
+          makeLxnsExportMap([['17', '17']], ['17:standard:3']),
+        ),
+      refreshIfStale: jest.fn(),
+    };
+
+    const service = new SyncService({} as never, proberExportMap as never);
+    await expect(
+      service.exportSnapshotToLxns(
+        {
+          syncId: 'sync-other-400',
+          friendCode: '634142510810999',
+          scoreVersion: 5,
+          scores: [storedScore()],
+        },
+        'lxns-token',
+      ),
+    ).rejects.toThrow(/achievements out of range/);
+
+    expect(proberExportMap.refreshIfStale).not.toHaveBeenCalled();
+  });
+
+  it('rethrows the original LXNS 400 error if refreshIfStale throws', async () => {
+    const fetchMock = jest
+      .fn<Promise<Response>, [string | URL | Request, RequestInit?]>()
+      .mockResolvedValue(
+        lxnsJsonResponse(400, {
+          success: false,
+          code: 400,
+          message:
+            'invalid score (id: 110631, type: utage, level_index: 0): song not found',
+        }),
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const proberExportMap = {
+      getMap: jest
+        .fn()
+        .mockResolvedValue(
+          makeLxnsExportMap([['110631', '110631']], ['110631:utage:0']),
+        ),
+      refreshIfStale: jest
+        .fn()
+        .mockRejectedValue(new Error('diving-fish responded 502')),
+    };
+
+    const service = new SyncService({} as never, proberExportMap as never);
+    await expect(
+      service.exportSnapshotToLxns(
+        {
+          syncId: 'sync-refresh-fail',
+          friendCode: '634142510810999',
+          scoreVersion: 6,
+          scores: [utageScore('110631')],
+        },
+        'lxns-token',
+      ),
+    ).rejects.toThrow(/song not found/);
+  });
+});

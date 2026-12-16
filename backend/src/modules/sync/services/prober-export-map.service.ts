@@ -16,17 +16,33 @@ import { observeFetch } from '../../../common/observability/external-call-record
 const DIVING_FISH_MUSIC_URL =
   'https://www.diving-fish.com/api/maimaidxprober/music_data';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_MIN_REFRESH_INTERVAL_MS = 60 * 1000;
+
+export function makeLxnsChartKey(
+  lxnsId: string | number,
+  type: string,
+  levelIndex: number,
+): string {
+  return `${String(lxnsId)}:${type}:${levelIndex}`;
+}
+
 export type ProberExportMap = {
   toDivingFishId: Map<string, string>;
   toLxnsId: Map<string, string>;
   divingFishTitleByDbId: Map<string, string>;
+  lxnsValidCharts: Set<string>;
 };
 
 @Injectable()
 export class ProberExportMapService {
   private readonly logger = new Logger(ProberExportMapService.name);
-  private cache: { value: ProberExportMap; expiresAt: number } | null = null;
+  private cache: {
+    value: ProberExportMap;
+    builtAt: number;
+    expiresAt: number;
+  } | null = null;
   private buildInFlight: Promise<ProberExportMap> | null = null;
+  private lastRefreshAttemptAt = 0;
 
   async getMap(): Promise<ProberExportMap> {
     const now = Date.now();
@@ -34,10 +50,50 @@ export class ProberExportMapService {
       return this.cache.value;
     }
 
+    return this.startBuild();
+  }
+
+  async refreshIfStale(options?: {
+    knownMap?: ProberExportMap;
+    minIntervalMs?: number;
+  }): Promise<ProberExportMap> {
+    const now = Date.now();
+    const minIntervalMs =
+      options?.minIntervalMs ?? DEFAULT_MIN_REFRESH_INTERVAL_MS;
+
+    if (
+      this.cache &&
+      options?.knownMap &&
+      this.cache.value !== options.knownMap &&
+      this.cache.expiresAt > now
+    ) {
+      return this.cache.value;
+    }
+
+    if (this.buildInFlight) {
+      return this.buildInFlight;
+    }
+
+    if (
+      this.cache &&
+      this.cache.expiresAt > now &&
+      now - Math.max(this.cache.builtAt, this.lastRefreshAttemptAt) <
+        minIntervalMs
+    ) {
+      return this.cache.value;
+    }
+
+    this.logger.warn('Refreshing prober export map due to stale catalog error');
+    return this.startBuild();
+  }
+
+  private startBuild(): Promise<ProberExportMap> {
     if (!this.buildInFlight) {
+      this.lastRefreshAttemptAt = Date.now();
       this.buildInFlight = this.buildMap()
         .then((value) => {
-          this.cache = { value, expiresAt: Date.now() + CACHE_TTL_MS };
+          const builtAt = Date.now();
+          this.cache = { value, builtAt, expiresAt: builtAt + CACHE_TTL_MS };
           return value;
         })
         .finally(() => {
@@ -97,6 +153,7 @@ export class ProberExportMapService {
     const toDivingFishId = new Map<string, string>();
     const toLxnsId = new Map<string, string>();
     const divingFishTitleByDbId = new Map<string, string>();
+    const lxnsValidCharts = new Set<string>();
 
     for (const [id, doc] of dfById) {
       toDivingFishId.set(id, id);
@@ -105,14 +162,34 @@ export class ProberExportMapService {
     for (const [dfId, lxnsId] of dfToLxns) {
       toLxnsId.set(dfId, lxnsId);
     }
+    for (const song of lxnsRaw.songs ?? []) {
+      const diffs = song.difficulties;
+      if (!diffs) {
+        continue;
+      }
+      for (const diff of diffs.standard ?? []) {
+        lxnsValidCharts.add(
+          makeLxnsChartKey(song.id, 'standard', diff.difficulty),
+        );
+      }
+      for (const diff of diffs.dx ?? []) {
+        lxnsValidCharts.add(makeLxnsChartKey(song.id, 'dx', diff.difficulty));
+      }
+      for (const diff of diffs.utage ?? []) {
+        lxnsValidCharts.add(
+          makeLxnsChartKey(song.id, 'utage', diff.difficulty),
+        );
+      }
+    }
 
     this.logger.log(
-      `Prober export map ready: toDivingFish=${toDivingFishId.size}, toLxns=${toLxnsId.size}`,
+      `Prober export map ready: toDivingFish=${toDivingFishId.size}, toLxns=${toLxnsId.size}, lxnsCharts=${lxnsValidCharts.size}`,
     );
     return {
       toDivingFishId,
       toLxnsId,
       divingFishTitleByDbId,
+      lxnsValidCharts,
     };
   }
 
