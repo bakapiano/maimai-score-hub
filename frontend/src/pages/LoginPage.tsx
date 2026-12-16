@@ -1135,6 +1135,9 @@ export default function LoginPage() {
                     <Tabs.Panel value="password" pt="md">
                       <AppCard>
                         <Stack gap="md">
+                          <Text size="xs" c="dimmed">
+                            仅支持已在本站「设置 → 账号安全」中配置过密码的账号（非水鱼 / 落雪密码）；首次使用请先通过微信扫码或好友码登录。
+                          </Text>
                           <Stack gap={6}>
                             <Text size="sm" fw={500}>
                               账号类型

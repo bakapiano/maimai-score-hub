@@ -291,4 +291,41 @@ describe('CabinetIdentityMatcherService claim snapshot fencing', () => {
       botFriendCode: '999999999999999',
     });
   });
+
+  it('matches rivalName trimmed of leading/trailing full-width spaces (\\u3000)', async () => {
+    const refreshedAt = new Date('2026-08-09T00:00:02.000Z');
+    const service = new CabinetIdentityMatcherService(
+      {} as never,
+      {} as never,
+      {
+        get: jest.fn().mockResolvedValue({
+          updatedAt: refreshedAt,
+          friends: [
+            {
+              friendCode: '644441758417004',
+              userName: 'Ｕｔｏｐｉａ',
+              rating: 15_242,
+            },
+          ],
+        }),
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    await expect(
+      service.resolveAttemptSnapshot(
+        {
+          ...attempt,
+          rivalName: '\u3000Ｕｔｏｐｉａ\u3000',
+          computedRating: 15_242,
+        } as never,
+        refreshedAt,
+      ),
+    ).resolves.toEqual({
+      kind: 'found',
+      friendCode: '644441758417004',
+      botFriendCode: '999999999999999',
+    });
+  });
 });

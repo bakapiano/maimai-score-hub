@@ -36,6 +36,7 @@ type GraceEntry = {
 const DEFAULT_ACCESS_TOKEN_TTL = '7d';
 const DEFAULT_REFRESH_TOKEN_TTL_DAYS = 180;
 const ROTATION_GRACE_SECONDS = 30;
+const ROTATION_GRACE_POLL_DELAYS_MS = [50, 100, 150] as const;
 const MAX_USER_AGENT_LENGTH = 300;
 
 function sha256Hex(value: string): string {
@@ -267,7 +268,15 @@ export class AuthSessionService {
         const rotatedAgeMs = reused.rotatedAt
           ? now.getTime() - new Date(reused.rotatedAt).getTime()
           : Infinity;
-        if (rotatedAgeMs > ROTATION_GRACE_SECONDS * 1000) {
+        if (rotatedAgeMs <= ROTATION_GRACE_SECONDS * 1000) {
+          const waitedGrace = await this.waitForGraceEntry(tokenHash);
+          if (waitedGrace && !(await this.isSessionRevoked(waitedGrace.sid))) {
+            return {
+              token: waitedGrace.token,
+              refreshToken: waitedGrace.refreshToken,
+            };
+          }
+        } else {
           await this.revokeByIdInternal(reused.id);
           this.logger.warn(
             `Detected rotated refresh token reuse for session ${reused.id}; session revoked.`,
@@ -544,6 +553,19 @@ export class AuthSessionService {
     } catch {
       return null;
     }
+  }
+
+  private async waitForGraceEntry(
+    tokenHash: string,
+  ): Promise<GraceEntry | null> {
+    for (const delayMs of ROTATION_GRACE_POLL_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const entry = await this.readGraceEntry(tokenHash);
+      if (entry) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   private async writeGraceEntry(

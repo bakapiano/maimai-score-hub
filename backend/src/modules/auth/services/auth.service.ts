@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   NotFoundException,
   Optional,
@@ -64,12 +65,13 @@ export class AuthService {
     }
 
     if (method === 'user_sends_request') {
-      const result = await this.jobs.create({
-        friendCode: normalized,
-        jobType: 'accept_friend_request',
-      });
+      const result = await this.createLoginJob(
+        normalized,
+        'accept_friend_request',
+      );
       const botFriendCode = result.job.botUserFriendCode;
       if (!botFriendCode) {
+        this.metrics?.recordAuthLogin('dxnet_qr', 'failed', 'no_bot');
         throw new BadRequestException('当前没有可用的 Bot');
       }
 
@@ -81,12 +83,25 @@ export class AuthService {
       };
     }
 
-    const result = await this.jobs.create({
-      friendCode: normalized,
-      jobType: 'send_friend_request',
-    });
+    const result = await this.createLoginJob(normalized, 'send_friend_request');
 
     return { ...result, userId: user._id };
+  }
+
+  private async createLoginJob(
+    friendCode: string,
+    jobType: 'accept_friend_request' | 'send_friend_request',
+  ) {
+    try {
+      return await this.jobs.create({ friendCode, jobType });
+    } catch (err) {
+      this.metrics?.recordAuthLogin(
+        'dxnet_qr',
+        'failed',
+        extractLoginJobErrorCode(err),
+      );
+      throw err;
+    }
   }
 
   async checkStatus(jobId: string, meta?: SessionMeta) {
@@ -209,4 +224,20 @@ export class AuthService {
       user: { ...safeUser, id: userId, friendCode: user.friendCode },
     };
   }
+}
+
+function extractLoginJobErrorCode(err: unknown): string {
+  if (err instanceof HttpException) {
+    const response = err.getResponse();
+    if (
+      response &&
+      typeof response === 'object' &&
+      'code' in response &&
+      typeof (response as { code?: unknown }).code === 'string' &&
+      (response as { code: string }).code.trim()
+    ) {
+      return (response as { code: string }).code.trim();
+    }
+  }
+  return 'request_failed';
 }

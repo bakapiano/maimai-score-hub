@@ -283,9 +283,11 @@ export class CabinetIdentityMatcherService {
     rivalName: string,
     rating: number,
   ): string {
+    const normalizedRivalName = rivalName.trim();
     const matches = friends.filter(
       (candidate) =>
-        candidate.userName === rivalName && candidate.rating === rating,
+        (candidate.userName ?? '').trim() === normalizedRivalName &&
+        candidate.rating === rating,
     );
     if (matches.length === 0) {
       const sample = friends

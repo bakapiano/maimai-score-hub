@@ -1,4 +1,5 @@
 import { apiUrl } from "../api/baseUrl";
+import { coordinateSessionRefresh } from "./authRefreshCoordinator";
 import {
   decodeJwtPayload,
   isLegacyAccessToken,
@@ -90,67 +91,16 @@ export function clearStoredSessionTokens() {
 }
 
 async function performRefresh(): Promise<string | null> {
-  const refreshToken = readRefreshToken();
-  const accessToken = readAccessToken();
-
-  if (refreshToken) {
-    try {
-      const res = await fetch(apiUrl("/auth/refresh"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken }),
-      });
-      if (res.ok) {
-        const body = (await res.json()) as {
-          token?: string;
-          refreshToken?: string;
-        };
-        if (body.token && body.refreshToken) {
-          persistSessionTokens(body.token, body.refreshToken);
-          notifyListeners(body.token);
-          return body.token;
-        }
-        return null;
-      }
-      if (res.status === 401 || res.status === 403) {
-        clearStoredSessionTokens();
-        notifyListeners(null);
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  if (accessToken && isLegacyAccessToken(accessToken)) {
-    try {
-      const res = await fetch(apiUrl("/auth/upgrade"), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (res.ok) {
-        const body = (await res.json()) as {
-          token?: string;
-          refreshToken?: string;
-        };
-        if (body.token && body.refreshToken) {
-          persistSessionTokens(body.token, body.refreshToken);
-          notifyListeners(body.token);
-          return body.token;
-        }
-        return null;
-      }
-      if (res.status === 401 || res.status === 403) {
-        // Legacy token may already be expired or upgraded elsewhere.
-        return null;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
+  return coordinateSessionRefresh({
+    readAccessToken,
+    readRefreshToken,
+    persistSessionTokens,
+    clearStoredSessionTokens,
+    notifyListeners,
+    isLegacyAccessToken,
+    refreshUrl: apiUrl("/auth/refresh"),
+    upgradeUrl: apiUrl("/auth/upgrade"),
+  });
 }
 
 export function refreshSessionTokens(): Promise<string | null> {
