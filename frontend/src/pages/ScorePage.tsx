@@ -1,4 +1,5 @@
 import {
+  IconAlertTriangle,
   IconCalendarStar,
   IconChartBar,
   IconHistory,
@@ -28,7 +29,9 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
+import { AppCard } from "../components/AppCard";
 import { BrandLoader } from "../components/BrandLoader";
+import { recordAnalyticsEvent } from "../utils/observability";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { Best50Tab } from "./score/Best50Tab";
 import type { MusicRow } from "../types/music";
@@ -608,24 +611,35 @@ export default function ScorePage() {
 
   if (musics.length === 0 && musicError && activeTab !== "history") {
     return (
-      <Center mih="50dvh">
-        <Stack align="center" gap="sm">
-          <Text fw={600} size="sm">
-            曲库加载失败
-          </Text>
-          <Text size="xs" c="dimmed" ta="center">
-            {musicError}
-          </Text>
-          <Button
-            size="xs"
-            variant="light"
-            leftSection={<IconRefresh size={14} />}
-            onClick={() => void reloadMusics()}
-            loading={musicLoading}
-          >
-            重新加载曲库
-          </Button>
-        </Stack>
+      <Center mih="50dvh" px="md">
+        <AppCard maw={420} w="100%">
+          <Stack align="center" gap="sm" py="sm">
+            <IconAlertTriangle size={28} color="var(--mantine-color-yellow-5)" />
+            <Text fw={600} size="md">
+              曲库加载失败
+            </Text>
+            <Text size="xs" c="dimmed" ta="center">
+              可能是网络或 CDN 临时波动导致，你的成绩数据未丢失，请点击下方按钮重试。
+            </Text>
+            <Text size="xs" c="dimmed" ta="center" style={{ wordBreak: "break-word" }}>
+              {musicError}
+            </Text>
+            <Button
+              size="sm"
+              variant="light"
+              leftSection={<IconRefresh size={15} />}
+              onClick={() => {
+                recordAnalyticsEvent("music_catalog_retry_click", {
+                  tab: activeTab,
+                });
+                void reloadMusics();
+              }}
+              loading={musicLoading}
+            >
+              重新加载曲库
+            </Button>
+          </Stack>
+        </AppCard>
       </Center>
     );
   }

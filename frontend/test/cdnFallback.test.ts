@@ -5,6 +5,7 @@ import type { ApiFetcher, ApiFetcherArgs } from "@ts-rest/core";
 import {
   createCdnFallbackApiFetcher,
   toOriginFallbackPath,
+  type CdnFallbackEvent,
 } from "../src/api/cdnFallback.ts";
 
 const CDN_API = "https://cdn.maiscorehub.bakapiano.com/api/v1";
@@ -140,4 +141,49 @@ test("createCdnFallbackApiFetcher does not fall back on non-GET requests", async
   const res = await fetcher(makeArgs(`${CDN_API}/admin/catalog/music/sync`, "POST"));
   assert.equal(res.status, 500);
   assert.deepEqual(calls, [`${CDN_API}/admin/catalog/music/sync`]);
+});
+
+test("createCdnFallbackApiFetcher emits diagnostic telemetry on fallback success and failure", async () => {
+  const events: CdnFallbackEvent[] = [];
+  const okFetcher = createCdnFallbackApiFetcher(
+    async (args) => {
+      if (args.path.startsWith(CDN_API)) {
+        throw new TypeError("Failed to fetch");
+      }
+      return { status: 200, body: [{ id: "17" }], headers: new Headers() };
+    },
+    CDN_API,
+    ORIGIN_API,
+    (event) => events.push(event),
+  );
+
+  await okFetcher(makeArgs(`${CDN_API}/catalog/music`));
+  assert.equal(events.length, 1);
+  assert.equal(events[0].reason, "network_error");
+  assert.equal(events[0].cdnErrorName, "TypeError");
+  assert.equal(events[0].cdnErrorMessage, "Failed to fetch");
+  assert.equal(events[0].fallbackOk, true);
+  assert.equal(events[0].fallbackStatus, 200);
+
+  const failFetcher = createCdnFallbackApiFetcher(
+    async (args) => {
+      if (args.path.startsWith(CDN_API)) {
+        return { status: 503, body: "Unavailable", headers: new Headers() };
+      }
+      throw new TypeError("Origin down");
+    },
+    CDN_API,
+    ORIGIN_API,
+    (event) => events.push(event),
+  );
+
+  await assert.rejects(
+    () => failFetcher(makeArgs(`${CDN_API}/catalog/music`)),
+    /Origin down/,
+  );
+  assert.equal(events.length, 2);
+  assert.equal(events[1].reason, "non_2xx");
+  assert.equal(events[1].cdnStatus, 503);
+  assert.equal(events[1].fallbackOk, false);
+  assert.equal(events[1].fallbackErrorMessage, "Origin down");
 });
