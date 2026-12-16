@@ -138,6 +138,30 @@ describe('AuthSessionService (PG)', () => {
     );
   });
 
+  it('waits briefly for Redis grace entry when a concurrent refresh just rotated within grace window', async () => {
+    const justRotatedAt = new Date(Date.now() - 15);
+    const { service, updateSet, redis } = makeHarness({
+      updateReturning: [[]],
+      selectRows: [[{ id: SESSION_ID, rotatedAt: justRotatedAt }]],
+    });
+    // Miss before UPDATE, miss immediately after UPDATE, hit on first grace poll.
+    redis.getJson
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        sid: SESSION_ID,
+        token: 'raced-jwt',
+        refreshToken: 'raced-rt',
+      })
+      .mockResolvedValueOnce(null); // isSessionRevoked check
+
+    const res = await service.refreshSession('concurrent-token');
+    expect(res).toEqual({ token: 'raced-jwt', refreshToken: 'raced-rt' });
+    // Session must NOT be revoked when rotated within grace window.
+    expect(updateSet).toHaveBeenCalledTimes(1);
+    expect(redis.setJson).not.toHaveBeenCalled();
+  });
+
   it('revokes session when a rotated refresh token is reused past grace window', async () => {
     const oldRotatedAt = new Date(Date.now() - 120_000);
     const { service, updateSet, redis } = makeHarness({

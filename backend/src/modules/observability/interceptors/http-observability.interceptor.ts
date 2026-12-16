@@ -1,4 +1,5 @@
 import {
+  HttpException,
   Injectable,
   NestInterceptor,
   Optional,
@@ -8,7 +9,7 @@ import {
 import type { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { finalize } from 'rxjs';
+import { catchError, finalize, throwError } from 'rxjs';
 
 import { DauService } from '../services/dau.service';
 import {
@@ -50,25 +51,47 @@ export class HttpObservabilityInterceptor implements NestInterceptor {
     }
 
     const startedAt = performance.now();
+    let recorded = false;
+    let fallbackErrorStatus: number | null = null;
+
+    const recordOnce = (statusCode: number) => {
+      if (skipped || recorded) {
+        return;
+      }
+      recorded = true;
+      this.metrics?.decHttpInFlight(caller);
+      const durationMs = performance.now() - startedAt;
+      const routeTemplate = getRouteTemplate(request);
+      const finalCaller = classifyCaller(path, request);
+      this.metrics?.recordHttpRequest({
+        caller: finalCaller,
+        method: request.method,
+        route: routeTemplate,
+        statusCode,
+        durationMs,
+      });
+      if (request.user?.friendCode) {
+        this.dau?.recordActiveUser('site', request.user.friendCode);
+      }
+    };
+
+    const usesResponseEvents = !skipped && typeof response.once === 'function';
+    if (usesResponseEvents) {
+      response.once('finish', () => recordOnce(response.statusCode));
+      response.once('close', () =>
+        recordOnce(response.writableEnded ? response.statusCode : 499),
+      );
+    }
 
     return next.handle().pipe(
+      catchError((err: unknown) => {
+        fallbackErrorStatus =
+          err instanceof HttpException ? err.getStatus() : 500;
+        return throwError(() => err);
+      }),
       finalize(() => {
-        if (skipped) {
-          return;
-        }
-        this.metrics?.decHttpInFlight(caller);
-        const durationMs = performance.now() - startedAt;
-        const routeTemplate = getRouteTemplate(request);
-        const finalCaller = classifyCaller(path, request);
-        this.metrics?.recordHttpRequest({
-          caller: finalCaller,
-          method: request.method,
-          route: routeTemplate,
-          statusCode: response.statusCode,
-          durationMs,
-        });
-        if (request.user?.friendCode) {
-          this.dau?.recordActiveUser('site', request.user.friendCode);
+        if (!usesResponseEvents) {
+          recordOnce(fallbackErrorStatus ?? response.statusCode);
         }
       }),
     );

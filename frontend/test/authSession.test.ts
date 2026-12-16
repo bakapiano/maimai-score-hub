@@ -1,49 +1,159 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
 
 import {
-  decodeJwtPayload,
-  isLegacyAccessToken,
-  shouldProactivelyRefresh,
-} from "../src/utils/jwtPayload.ts";
+  coordinateSessionRefresh,
+  type RefreshCoordinatorDeps,
+} from "../src/utils/authRefreshCoordinator.ts";
 
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `${header}.${body}.signature`;
+function makeMemoryDeps() {
+  let accessToken: string | null = null;
+  let refreshToken: string | null = null;
+  const notified: Array<string | null> = [];
+
+  const deps: RefreshCoordinatorDeps = {
+    readAccessToken: () => accessToken,
+    readRefreshToken: () => refreshToken,
+    persistSessionTokens: (token, nextRefresh) => {
+      accessToken = token;
+      if (nextRefresh !== undefined) {
+        refreshToken = nextRefresh;
+      }
+    },
+    clearStoredSessionTokens: () => {
+      accessToken = null;
+      refreshToken = null;
+    },
+    notifyListeners: (token) => {
+      notified.push(token);
+    },
+    isLegacyAccessToken: () => false,
+    refreshUrl: "https://api.example.invalid/api/v1/auth/refresh",
+    upgradeUrl: "https://api.example.invalid/api/v1/auth/upgrade",
+  };
+
+  return {
+    deps,
+    notified,
+    getAccess: () => accessToken,
+    getRefresh: () => refreshToken,
+  };
 }
 
-test("identifies legacy JWTs without sid", () => {
-  const legacy = makeJwt({
-    sub: "670000000000000000000001",
-    friendCode: "634142510810999",
-    iat: 1700000000,
-    exp: 1702592000,
-  });
-  const modern = makeJwt({
-    sub: "670000000000000000000001",
-    friendCode: "634142510810999",
-    sid: "670000000000000000000099",
-    typ: "access",
-    iat: 1700000000,
-    exp: 1700604800,
+test("coordinateSessionRefresh reuses newer token rotated by another tab while awaiting Web Lock", async () => {
+  const mem = makeMemoryDeps();
+  mem.deps.persistSessionTokens("old-access", "old-refresh");
+
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error("should not call fetch when another tab already rotated");
+  }) as typeof fetch;
+
+  const origNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      locks: {
+        request: async (_name: string, cb: () => Promise<unknown>) => {
+          mem.deps.persistSessionTokens("tab1-access", "tab1-refresh");
+          return cb();
+        },
+      },
+    },
+    configurable: true,
   });
 
-  assert.equal(isLegacyAccessToken(legacy), true);
-  assert.equal(isLegacyAccessToken(modern), false);
-  assert.equal(isLegacyAccessToken("not-a-jwt"), false);
-  assert.equal(decodeJwtPayload(modern)?.sid, "670000000000000000000099");
+  try {
+    const token = await coordinateSessionRefresh(mem.deps);
+    assert.equal(token, "tab1-access");
+    assert.equal(fetchCalls, 0);
+    assert.equal(mem.getAccess(), "tab1-access");
+    assert.equal(mem.getRefresh(), "tab1-refresh");
+    assert.deepEqual(mem.notified, ["tab1-access"]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origNavigator) {
+      Object.defineProperty(globalThis, "navigator", origNavigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  }
 });
 
-test("detects tokens within proactive refresh window (3 days)", () => {
-  const nowMs = Date.UTC(2026, 10, 28, 12, 0, 0);
-  const nowSec = Math.floor(nowMs / 1000);
+test("coordinateSessionRefresh does not wipe storage on 401 if another tab already saved a newer token", async () => {
+  const mem = makeMemoryDeps();
+  mem.deps.persistSessionTokens("stale-access", "stale-refresh");
 
-  const farToken = makeJwt({ exp: nowSec + 5 * 86_400 });
-  const nearToken = makeJwt({ exp: nowSec + 2 * 86_400 });
-  const expiredToken = makeJwt({ exp: nowSec - 60 });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    mem.deps.persistSessionTokens("fresh-access", "fresh-refresh");
+    return new Response(JSON.stringify({ message: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
 
-  assert.equal(shouldProactivelyRefresh(farToken, nowMs), false);
-  assert.equal(shouldProactivelyRefresh(nearToken, nowMs), true);
-  assert.equal(shouldProactivelyRefresh(expiredToken, nowMs), true);
+  const origNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+  Object.defineProperty(globalThis, "navigator", {
+    value: {},
+    configurable: true,
+  });
+
+  try {
+    const token = await coordinateSessionRefresh(mem.deps);
+    assert.equal(token, "fresh-access");
+    assert.equal(mem.getAccess(), "fresh-access");
+    assert.equal(mem.getRefresh(), "fresh-refresh");
+    assert.deepEqual(mem.notified, ["fresh-access"]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origNavigator) {
+      Object.defineProperty(globalThis, "navigator", origNavigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  }
+});
+
+test("coordinateSessionRefresh still clears storage on 401 when refreshToken has not changed", async () => {
+  const mem = makeMemoryDeps();
+  mem.deps.persistSessionTokens("expired-access", "expired-refresh");
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    })) as typeof fetch;
+
+  const origNavigator = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "navigator",
+  );
+  Object.defineProperty(globalThis, "navigator", {
+    value: {},
+    configurable: true,
+  });
+
+  try {
+    const token = await coordinateSessionRefresh(mem.deps);
+    assert.equal(token, null);
+    assert.equal(mem.getAccess(), null);
+    assert.equal(mem.getRefresh(), null);
+    assert.deepEqual(mem.notified, [null]);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origNavigator) {
+      Object.defineProperty(globalThis, "navigator", origNavigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  }
 });
