@@ -554,21 +554,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(max_over_time(msh_dau_users{type=\"site\"}[1d]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"site\"}[$bucket]))",
           "legendFormat": "全站 (Site)",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "max(max_over_time(msh_dau_users{type=\"score\"}[1d]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"score\"}[$bucket]))",
           "legendFormat": "成绩 (Score)",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "max(max_over_time(msh_dau_users{type=\"sync\"}[1d]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"sync\"}[$bucket]))",
           "legendFormat": "更新 (Sync)",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -1155,51 +1155,51 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[$bucket])))",
           "legendFormat": "微信二维码 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[$bucket])))",
           "legendFormat": "好友验证 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\"}[$bucket])))",
           "legendFormat": "密码 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "D",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\"}[$bucket])))",
           "legendFormat": "Passkey 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "E",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[$bucket])), 1)",
           "legendFormat": "微信二维码 %",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "F",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[$bucket])), 1)",
           "legendFormat": "好友验证 %",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "G",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[$bucket])), 1)",
           "legendFormat": "密码 %",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "H",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[$bucket])), 1)",
           "legendFormat": "Passkey %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -1555,39 +1555,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[$bucket])))",
           "legendFormat": "二维码 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\"}[$bucket])))",
           "legendFormat": "图片识图 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\"}[$bucket])))",
           "legendFormat": "手动 DXNet 量",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "D",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[$bucket])), 1)",
           "legendFormat": "二维码 %",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "E",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[$bucket])), 1)",
           "legendFormat": "图片识图 %",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "F",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[$bucket])), 1)",
           "legendFormat": "手动 DXNet %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -2039,21 +2039,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"cabinet_qr\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -2241,21 +2241,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"dxnet_qr\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"dxnet_qr\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -2443,21 +2443,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"password\",outcome=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"password\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"password\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -2645,21 +2645,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[1d])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_auth_login_total{method=\"passkey\",outcome=\"success\"}[$bucket])) / clamp_min(sum(increase(msh_auth_login_total{method=\"passkey\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -2908,21 +2908,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"cabinet_qr\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"cabinet_qr\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -3110,21 +3110,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"ocr\",status=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"ocr\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"ocr\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -3312,21 +3312,21 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[$bucket])))",
           "legendFormat": "成功",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"failed\"}[1d])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"dxnet\",status=\"failed\"}[$bucket])))",
           "legendFormat": "失败",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[1d])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[1d])), 1)",
+          "expr": "100 * sum(increase(msh_job_total{kind=\"dxnet\",status=\"completed\"}[$bucket])) / clamp_min(sum(increase(msh_job_total{kind=\"dxnet\"}[$bucket])), 1)",
           "legendFormat": "成功率 %",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -3513,39 +3513,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "二维码 P50",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"cabinet_qr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "二维码 P95",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "图片识图 P50",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "D",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"ocr\",status=\"completed\"}[$bucket])))",
           "legendFormat": "图片识图 P95",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "E",
-          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[$bucket])))",
           "legendFormat": "DXNet P50",
-          "interval": "1d"
+          "interval": "$bucket"
         },
         {
           "refId": "F",
-          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[1d])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase(msh_job_duration_seconds_bucket{kind=\"dxnet\",status=\"completed\"}[$bucket])))",
           "legendFormat": "DXNet P95",
-          "interval": "1d"
+          "interval": "$bucket"
         }
       ]
     },
@@ -3971,5 +3971,67 @@
         }
       ]
     }
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "auto": true,
+        "auto_count": 24,
+        "auto_min": "15m",
+        "current": {
+          "selected": true,
+          "text": "auto",
+          "value": "$__auto_interval_bucket"
+        },
+        "hide": 0,
+        "label": "聚合粒度",
+        "name": "bucket",
+        "options": [
+          {
+            "selected": true,
+            "text": "auto",
+            "value": "$__auto_interval_bucket"
+          },
+          {
+            "selected": false,
+            "text": "15m",
+            "value": "15m"
+          },
+          {
+            "selected": false,
+            "text": "30m",
+            "value": "30m"
+          },
+          {
+            "selected": false,
+            "text": "1h",
+            "value": "1h"
+          },
+          {
+            "selected": false,
+            "text": "3h",
+            "value": "3h"
+          },
+          {
+            "selected": false,
+            "text": "6h",
+            "value": "6h"
+          },
+          {
+            "selected": false,
+            "text": "12h",
+            "value": "12h"
+          },
+          {
+            "selected": false,
+            "text": "1d",
+            "value": "1d"
+          }
+        ],
+        "query": "15m,30m,1h,3h,6h,12h,1d",
+        "refresh": 2,
+        "type": "interval"
+      }
+    ]
+  }
 }
