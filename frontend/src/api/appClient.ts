@@ -13,6 +13,7 @@ import {
   type AppStatistics,
 } from "@maimai-score-hub/shared";
 import { API_BASE_URL, apiUrl } from "./baseUrl";
+import { createCdnFallbackApiFetcher } from "./cdnFallback";
 import { CDN_BASE_URL } from "./cdnUrl";
 import { refreshSessionTokens } from "../utils/authSession";
 
@@ -51,14 +52,20 @@ const MUSIC_API_BASE_URL = CDN_BASE_URL
   ? `${CDN_BASE_URL}/api/v1`
   : API_BASE_URL;
 
+const musicTsRestApi = createCdnFallbackApiFetcher(
+  authedTsRestApi,
+  MUSIC_API_BASE_URL,
+  API_BASE_URL,
+);
+
 export const appApi = initClient(appContract as any, withApiBase()) as any;
 export const authApi = initClient(authContract as any, withApiBase()) as any;
 export const usersApi = initClient(usersContract as any, withApiBase()) as any;
 export const syncApi = initClient(syncContract as any, withApiBase()) as any;
-export const musicApi = initClient(
-  musicContract as any,
-  withApiBase(MUSIC_API_BASE_URL),
-) as any;
+export const musicApi = initClient(musicContract as any, {
+  baseUrl: MUSIC_API_BASE_URL,
+  api: musicTsRestApi,
+}) as any;
 export const jobApi = initClient(jobContract as any, withApiBase()) as any;
 
 export async function getHealthStatus() {

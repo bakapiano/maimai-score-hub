@@ -9,6 +9,7 @@ import {
 import {
   Anchor,
   Box,
+  Button,
   Center,
   Group,
   Stack,
@@ -580,7 +581,13 @@ function useScoreSyncData(
 
 export default function ScorePage() {
   const { token, offline, profile } = useAuth();
-  const { musics, loading: musicLoading, ensureAliasesLoaded } = useMusic();
+  const {
+    musics,
+    loading: musicLoading,
+    error: musicError,
+    reload: reloadMusics,
+    ensureAliasesLoaded,
+  } = useMusic();
   const { activeTab, setActiveTab, isPending } = useScoreTab();
   const { scores, lastSyncAt, loading, error, hasSync } = useScoreSyncData(
     token,
@@ -597,6 +604,30 @@ export default function ScorePage() {
   const initialMusicLoading = musicLoading && musics.length === 0;
   if (loading || initialMusicLoading) {
     return <ScorePageLoading />;
+  }
+
+  if (musics.length === 0 && musicError && activeTab !== "history") {
+    return (
+      <Center mih="50dvh">
+        <Stack align="center" gap="sm">
+          <Text fw={600} size="sm">
+            曲库加载失败
+          </Text>
+          <Text size="xs" c="dimmed" ta="center">
+            {musicError}
+          </Text>
+          <Button
+            size="xs"
+            variant="light"
+            leftSection={<IconRefresh size={14} />}
+            onClick={() => void reloadMusics()}
+            loading={musicLoading}
+          >
+            重新加载曲库
+          </Button>
+        </Stack>
+      </Center>
+    );
   }
 
   const showEmptyOverlay = activeTab !== "history" && !hasSync && !error;
