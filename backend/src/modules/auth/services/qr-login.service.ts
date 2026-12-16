@@ -68,6 +68,20 @@ export class QrExpiredError extends Error {
 }
 
 /**
+ * Thrown when the QR-login slow path resolves to a friendCode that is
+ * already bound to a different cabinetUserId. Refusing overwrite prevents
+ * addRival / (name, rating) collisions from hijacking an already-bound account.
+ */
+export class CabinetUserMismatchError extends Error {
+  constructor() {
+    super(
+      '该好友码已绑定其他机台二维码，无法通过登录覆盖现有绑定；请确认二维码或使用好友码登录',
+    );
+    this.name = 'CabinetUserMismatchError';
+  }
+}
+
+/**
  * QR-code login.
  *
  * Two paths:
@@ -227,35 +241,67 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       source: 'qr_login',
       onStage: (stage) => this.setAttemptStatus(attemptId, stage),
     });
+    await this.finalizeLoginForResolvedFriendCode({
+      attemptId,
+      friendCode,
+      cabinetUserId: identity.cabinetUserId,
+      rivalName: identity.rivalName,
+      rating: identity.rating,
+    });
+  }
+
+  private async finalizeLoginForResolvedFriendCode(input: {
+    attemptId: string;
+    friendCode: string;
+    cabinetUserId: number;
+    rivalName: string | null;
+    rating: number | null;
+  }): Promise<void> {
     const placeholderProfile = {
       avatarUrl: null,
       title: null,
       titleColor: null,
-      username: identity.rivalName,
-      rating: identity.rating,
+      username: input.rivalName,
+      rating: input.rating,
       ratingBgUrl: null,
       courseRankUrl: null,
       classRankUrl: null,
       awakeningCount: null,
     };
-    const user = await this.findOrCreateQrUser(
-      attemptId,
-      friendCode,
-      identity.cabinetUserId,
-      placeholderProfile,
-    );
+    let user: Awaited<ReturnType<QrLoginService['findOrCreateQrUser']>>;
+    try {
+      user = await this.findOrCreateQrUser(
+        input.attemptId,
+        input.friendCode,
+        input.cabinetUserId,
+        placeholderProfile,
+      );
+    } catch (err) {
+      if (err instanceof CabinetUserMismatchError) {
+        await this.setAttemptStatus(input.attemptId, 'failed', {
+          error: err.message,
+        });
+        this.metrics?.recordAuthLogin(
+          'cabinet_qr',
+          'failed',
+          'cabinet_user_mismatch',
+        );
+        return;
+      }
+      throw err;
+    }
     const signed = await this.auth.issueTokenForUser(user as never);
     await this.users
       .updateLastActiveAt(String(user._id))
       .catch(() => undefined);
-    await this.setAttemptStatus(attemptId, 'matched', {
-      resolvedFriendCode: friendCode,
+    await this.setAttemptStatus(input.attemptId, 'matched', {
+      resolvedFriendCode: input.friendCode,
       token: signed.token,
       refreshToken: signed.refreshToken,
     });
     this.metrics?.recordAuthLogin('cabinet_qr', 'success');
-    this.dau?.recordActiveUser('login', friendCode);
-    this.dau?.recordActiveUser('site', friendCode);
+    this.dau?.recordActiveUser('login', input.friendCode);
+    this.dau?.recordActiveUser('site', input.friendCode);
   }
 
   private async setAttemptStatus(
@@ -285,8 +331,8 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     friendCode: string,
     cabinetUserId: number,
     placeholderProfile: {
-      username: string;
-      rating: number;
+      username: string | null;
+      rating: number | null;
       avatarUrl: null;
       title: null;
       titleColor: null;
@@ -307,17 +353,37 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       );
       return user;
     }
-    const updates: Record<string, unknown> = {};
-    if (user.cabinetUserId !== cabinetUserId) {
-      updates.cabinetUserId = cabinetUserId;
+    const existingCabinetUserId = user.cabinetUserId;
+    if (
+      existingCabinetUserId !== null &&
+      existingCabinetUserId !== undefined &&
+      existingCabinetUserId !== cabinetUserId
+    ) {
+      this.logger.warn(
+        `QR-login attemptId=${attemptId} refused: friendCode=${friendCode} already bound to cabinetUid=${existingCabinetUserId} (scanned ${cabinetUserId})`,
+      );
+      throw new CabinetUserMismatchError();
     }
-    if (!user.profile) {
-      updates.profile = placeholderProfile;
+    let currentUser = user;
+    if (existingCabinetUserId === null || existingCabinetUserId === undefined) {
+      const bound = await this.users.bindCabinetUserIdIfUnbound(
+        String(user._id),
+        cabinetUserId,
+      );
+      if (!bound) {
+        this.logger.warn(
+          `QR-login attemptId=${attemptId} refused on atomic bind: friendCode=${friendCode} already bound to another cabinetUid (scanned ${cabinetUserId})`,
+        );
+        throw new CabinetUserMismatchError();
+      }
+      currentUser = { ...user, cabinetUserId };
     }
-    if (Object.keys(updates).length > 0) {
-      return this.users.update(String(user._id), updates);
+    if (!currentUser.profile) {
+      return this.users.update(String(currentUser._id), {
+        profile: placeholderProfile,
+      });
     }
-    return user;
+    return currentUser;
   }
 
   /**
@@ -565,35 +631,13 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       await this.completeCabinetBindingClaim(current, friendCode);
       return;
     }
-    const placeholderProfile = {
-      avatarUrl: null,
-      title: null,
-      titleColor: null,
-      username: current.rivalName,
-      rating: current.computedRating,
-      ratingBgUrl: null,
-      courseRankUrl: null,
-      classRankUrl: null,
-      awakeningCount: null,
-    };
-    const user = await this.findOrCreateQrUser(
-      current.id,
+    await this.finalizeLoginForResolvedFriendCode({
+      attemptId: current.id,
       friendCode,
-      current.cabinetUserId,
-      placeholderProfile as never,
-    );
-    const signed = await this.auth.issueTokenForUser(user as never);
-    await this.users
-      .updateLastActiveAt(String(user._id))
-      .catch(() => undefined);
-    await this.setAttemptStatus(current.id, 'matched', {
-      resolvedFriendCode: friendCode,
-      token: signed.token,
-      refreshToken: signed.refreshToken,
+      cabinetUserId: current.cabinetUserId,
+      rivalName: current.rivalName,
+      rating: current.computedRating,
     });
-    this.metrics?.recordAuthLogin('cabinet_qr', 'success');
-    this.dau?.recordActiveUser('login', friendCode);
-    this.dau?.recordActiveUser('site', friendCode);
   }
 
   private async completeCabinetBindingClaim(
