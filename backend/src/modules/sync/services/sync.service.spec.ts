@@ -1527,7 +1527,26 @@ describe('SyncService transactional concurrency handling', () => {
     });
     const selectsAfterWarm = harness.getMusicsSelectCount();
 
-    // Add song 18 to PG catalog WITHOUT bumping Redis revision -> unresolved ID triggers forced reload!
+    // Permanently deleted/unlisted SEGA song IDs MUST NOT trigger redundant musics scans while catalog_meta revision is unchanged
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'unresolved-deleted-song-1',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 991000, dxScore: 1005 }),
+        cabinetDetail({ musicId: 999999, achievement: 1000000, dxScore: 1000 }),
+      ],
+    });
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'unresolved-deleted-song-2',
+      musicDetails: [
+        cabinetDetail({ musicId: 17, achievement: 992000, dxScore: 1010 }),
+        cabinetDetail({ musicId: 999999, achievement: 1000000, dxScore: 1000 }),
+      ],
+    });
+    expect(harness.getMusicCacheSelectCount()).toBe(1);
+
+    // Adding song 18 to PG catalog + bumping authoritative catalog_meta revision immediately reloads and resolves it
     harness.setCatalogRows([
       ...initialCatalog,
       {
@@ -1536,6 +1555,7 @@ describe('SyncService transactional concurrency handling', () => {
         updatedAt: now,
       },
     ]);
+    harness.setCatalogRevision(2);
     const withNewSong = await harness.service.createFromUserMusic({
       friendCode: '634142510810999',
       sourceId: 'new-song-after-catalog-sync',
@@ -1545,11 +1565,12 @@ describe('SyncService transactional concurrency handling', () => {
     });
     expect(withNewSong?.changedChartCount).toBe(1);
     expect(harness.currentScores().map((s) => s.musicId)).toEqual(['17', '18']);
+    expect(harness.getMusicCacheSelectCount()).toBe(2);
     expect(harness.getMusicsSelectCount()).toBeGreaterThan(selectsAfterWarm);
 
-    // Bumping PG catalog_meta revision invalidates local cache even for known songs
+    // Subsequent PG catalog_meta revision bump invalidates local cache even for known songs
     const selectsBeforeBump = harness.getMusicsSelectCount();
-    harness.setCatalogRevision(2);
+    harness.setCatalogRevision(3);
     await harness.service.createFromUserMusic({
       friendCode: '634142510810999',
       sourceId: 'after-pg-rev-bump',
@@ -2463,5 +2484,36 @@ describe('SyncService Red-Team Round 4 regressions (B-R4-04)', () => {
     });
     expect(harness.getMusicCacheSelectCount()).toBe(3);
     harness.setCatalogRevisionError(null);
+  });
+
+  it('coalesces concurrent getMusicCache reloads for the same catalog revision into one musics scan', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+    harness.setCatalogRevision(5);
+
+    await Promise.all([
+      harness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'concurrent-1',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+        ],
+      }),
+      harness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'concurrent-2',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+        ],
+      }),
+      harness.service.createFromUserMusic({
+        friendCode: '634142510810999',
+        sourceId: 'concurrent-3',
+        musicDetails: [
+          cabinetDetail({ musicId: 17, achievement: 1000000, dxScore: 1200 }),
+        ],
+      }),
+    ]);
+
+    expect(harness.getMusicCacheSelectCount()).toBe(1);
   });
 });

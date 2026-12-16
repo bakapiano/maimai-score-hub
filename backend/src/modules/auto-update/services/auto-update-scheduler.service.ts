@@ -1057,9 +1057,6 @@ export class AutoUpdateSchedulerService
     if (!sync) {
       throw new Error('rival music returned no mappable scores');
     }
-    const hasUnresolvedCharts = Boolean(
-      (sync as { hasUnresolvedCharts?: boolean }).hasUnresolvedCharts,
-    );
     const isNewObservedActivity =
       sync.changedChartCount > 0 || hash !== state.lastObservedRivalHash;
     if (sync.changedChartCount > 0) {
@@ -1067,7 +1064,7 @@ export class AutoUpdateSchedulerService
     }
     const probePatch: Partial<NewAutoUpdateProbeStateRow> = {
       tier: 'hot',
-      ...(hasUnresolvedCharts ? {} : { lastRivalHash: hash }),
+      lastRivalHash: hash,
       lastObservedRivalHash: hash,
       lastRivalProbeAt: now,
       ...(isNewObservedActivity

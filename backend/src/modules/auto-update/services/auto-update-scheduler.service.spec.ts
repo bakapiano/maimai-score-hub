@@ -538,7 +538,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     expect(updatedStates).toHaveLength(0);
   });
 
-  it('passes ownerUserId and skips advancing lastRivalHash when sync reports hasUnresolvedCharts (B-R2-01, B-R2-03)', async () => {
+  it('passes ownerUserId and still advances lastRivalHash when sync reports hasUnresolvedCharts so deleted SEGA songs do not pin users in hot tier', async () => {
     const getRivalHash = jest.fn().mockResolvedValue({
       unchanged: false,
       hash: 'hash-new',
@@ -583,7 +583,10 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       }),
       { ownerUserId: 'owner-user-1' },
     );
-    expect(updatedStates[0]).not.toHaveProperty('lastRivalHash');
+    expect(updatedStates[0]).toMatchObject({
+      lastRivalHash: 'hash-new',
+      lastObservedRivalHash: 'hash-new',
+    });
   });
 
   it('forwards prevHash and skips score persistence on unchanged rival probe', async () => {
@@ -819,7 +822,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
       () => new Date('2026-07-05T07:30:00.000Z'),
     );
 
-    // First observation of hash-unresolved: atomically commits observed hash + settled deadline + task completion.
+    // First observation of hash-unresolved: atomically commits lastRivalHash + observed hash + settled deadline + task completion.
     await (service as any).processRivalProbe({
       friendCode: '123456789012345',
       cabinetUserId: 10330503,
@@ -829,16 +832,16 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     });
     expect(withTransaction).toHaveBeenCalledTimes(1);
     expect(updatedStates[0]).toMatchObject({
+      lastRivalHash: 'hash-unresolved',
       lastObservedRivalHash: 'hash-unresolved',
       lastScoreChangedAt: expect.any(Date),
       lastAutoUpdateActivityAt: expect.any(Date),
       pendingFullUpdateAt: expect.any(Date),
     });
-    expect(updatedStates[0]).not.toHaveProperty('lastRivalHash');
     expect(updatedTasks[0]).toMatchObject({ status: 'completed' });
     expect(activity.recordActivitySignal).not.toHaveBeenCalled();
 
-    // Subsequent replay of the same unresolved hash with 0 changed charts: does NOT bump activity or settled deadline.
+    // Subsequent replay of the same observed hash with 0 changed charts (e.g. legacy stuck state): advances lastRivalHash and does NOT bump activity or settled deadline.
     await (service as any).processRivalProbe({
       friendCode: '123456789012345',
       cabinetUserId: 10330503,
@@ -848,9 +851,9 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     });
     expect(withTransaction).toHaveBeenCalledTimes(2);
     expect(updatedStates[1]).toMatchObject({
+      lastRivalHash: 'hash-unresolved',
       lastObservedRivalHash: 'hash-unresolved',
     });
-    expect(updatedStates[1]).not.toHaveProperty('lastRivalHash');
     expect(updatedStates[1]).not.toHaveProperty('lastScoreChangedAt');
     expect(updatedStates[1]).not.toHaveProperty('lastAutoUpdateActivityAt');
     expect(updatedStates[1]).not.toHaveProperty('pendingFullUpdateAt');
