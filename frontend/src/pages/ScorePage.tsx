@@ -1,4 +1,5 @@
 import {
+  IconAlertTriangle,
   IconCalendarStar,
   IconChartBar,
   IconHistory,
@@ -9,6 +10,7 @@ import {
 import {
   Anchor,
   Box,
+  Button,
   Center,
   Group,
   Stack,
@@ -27,7 +29,9 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
+import { AppCard } from "../components/AppCard";
 import { BrandLoader } from "../components/BrandLoader";
+import { recordAnalyticsEvent } from "../utils/observability";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { Best50Tab } from "./score/Best50Tab";
 import type { MusicRow } from "../types/music";
@@ -580,7 +584,13 @@ function useScoreSyncData(
 
 export default function ScorePage() {
   const { token, offline, profile } = useAuth();
-  const { musics, loading: musicLoading, ensureAliasesLoaded } = useMusic();
+  const {
+    musics,
+    loading: musicLoading,
+    error: musicError,
+    reload: reloadMusics,
+    ensureAliasesLoaded,
+  } = useMusic();
   const { activeTab, setActiveTab, isPending } = useScoreTab();
   const { scores, lastSyncAt, loading, error, hasSync } = useScoreSyncData(
     token,
@@ -597,6 +607,41 @@ export default function ScorePage() {
   const initialMusicLoading = musicLoading && musics.length === 0;
   if (loading || initialMusicLoading) {
     return <ScorePageLoading />;
+  }
+
+  if (musics.length === 0 && musicError && activeTab !== "history") {
+    return (
+      <Center mih="50dvh" px="md">
+        <AppCard maw={420} w="100%">
+          <Stack align="center" gap="sm" py="sm">
+            <IconAlertTriangle size={28} color="var(--mantine-color-yellow-5)" />
+            <Text fw={600} size="md">
+              曲库加载失败
+            </Text>
+            <Text size="xs" c="dimmed" ta="center">
+              可能是网络或 CDN 临时波动导致，你的成绩数据未丢失，请点击下方按钮重试。
+            </Text>
+            <Text size="xs" c="dimmed" ta="center" style={{ wordBreak: "break-word" }}>
+              {musicError}
+            </Text>
+            <Button
+              size="sm"
+              variant="light"
+              leftSection={<IconRefresh size={15} />}
+              onClick={() => {
+                recordAnalyticsEvent("music_catalog_retry_click", {
+                  tab: activeTab,
+                });
+                void reloadMusics();
+              }}
+              loading={musicLoading}
+            >
+              重新加载曲库
+            </Button>
+          </Stack>
+        </AppCard>
+      </Center>
+    );
   }
 
   const showEmptyOverlay = activeTab !== "history" && !hasSync && !error;
