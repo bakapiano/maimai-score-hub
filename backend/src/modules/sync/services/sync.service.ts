@@ -54,7 +54,18 @@ import type {
   SyncAutoExportResult,
   SyncScore,
 } from '../sync.types';
-import { ProberExportMapService } from './prober-export-map.service';
+import {
+  makeLxnsChartKey,
+  ProberExportMapService,
+  type ProberExportMap,
+} from './prober-export-map.service';
+
+const LXNS_SONG_NOT_FOUND_RE =
+  /LXNS responded 400\b.*invalid score\b.*song not found/i;
+
+function isLxnsSongNotFoundError(err: unknown): boolean {
+  return err instanceof Error && LXNS_SONG_NOT_FOUND_RE.test(err.message);
+}
 
 type JobLike = {
   id: string;
@@ -2398,6 +2409,25 @@ export class SyncService {
     }));
   }
 
+  private filterLxnsExportableScores(
+    scores: SyncScore[],
+    exportMap: ProberExportMap,
+  ): SyncScore[] {
+    return scores.filter((s) => {
+      const lxnsId = exportMap.toLxnsId.get(s.musicId);
+      if (lxnsId === undefined) {
+        return false;
+      }
+      if (!exportMap.lxnsValidCharts) {
+        return true;
+      }
+      const levelIndex = s.type === 'utage' ? 0 : s.chartIndex;
+      return exportMap.lxnsValidCharts.has(
+        makeLxnsChartKey(lxnsId, s.type, levelIndex),
+      );
+    });
+  }
+
   private async exportLxnsSync(
     sync: SyncForExport,
     importToken: string,
@@ -2410,9 +2440,7 @@ export class SyncService {
     }
 
     const exportMap = await this.proberExportMap.getMap();
-    const exportableScores = scores.filter((s) =>
-      exportMap.toLxnsId.has(s.musicId),
-    );
+    let exportableScores = this.filterLxnsExportableScores(scores, exportMap);
     if (!exportableScores.length) {
       return {
         status: 'skipped',
@@ -2427,7 +2455,77 @@ export class SyncService {
       exportableScores,
       exportMap.toLxnsId,
     );
-    const res = await uploadLxnsScores(payload, importToken, signal, options);
+
+    let res: Awaited<ReturnType<typeof uploadLxnsScores>>;
+    try {
+      res = await uploadLxnsScores(payload, importToken, signal, options);
+    } catch (err) {
+      if (!isLxnsSongNotFoundError(err)) {
+        throw err;
+      }
+
+      let refreshedMap: ProberExportMap;
+      try {
+        refreshedMap = await this.proberExportMap.refreshIfStale({
+          knownMap: exportMap,
+        });
+      } catch (refreshErr) {
+        const refreshMsg =
+          refreshErr instanceof Error ? refreshErr.message : String(refreshErr);
+        this.logger.warn(
+          `Failed to refresh prober export map after LXNS 400 song not found: ${refreshMsg}`,
+        );
+        throw err;
+      }
+
+      const refreshedExportable = this.filterLxnsExportableScores(
+        scores,
+        refreshedMap,
+      );
+      const { scores: refreshedPayload } = convertSyncScoresToLxnsPayload(
+        refreshedExportable,
+        refreshedMap.toLxnsId,
+      );
+      const refreshedKeys = new Set(
+        refreshedPayload.map((item) =>
+          makeLxnsChartKey(item.id, item.type, item.level_index),
+        ),
+      );
+      const removedCount = payload.filter(
+        (item) =>
+          !refreshedKeys.has(
+            makeLxnsChartKey(item.id, item.type, item.level_index),
+          ),
+      ).length;
+      if (removedCount === 0) {
+        throw err;
+      }
+
+      if (!refreshedExportable.length) {
+        this.logger.warn(
+          `LXNS rejected stale catalog score(s) for friendCode=${sync.friendCode}; refreshed map removed all ${removedCount} score(s), skipping upload`,
+        );
+        return {
+          status: 'skipped',
+          reason: 'no scores supported by lxns',
+          scores: scores.length,
+          exported: 0,
+          skipped: scores.length,
+        };
+      }
+
+      this.logger.warn(
+        `LXNS rejected stale catalog score(s) for friendCode=${sync.friendCode}; refreshed map removed ${removedCount} score(s) (${exportableScores.length} -> ${refreshedExportable.length}), retrying upload once`,
+      );
+
+      exportableScores = refreshedExportable;
+      res = await uploadLxnsScores(
+        refreshedPayload,
+        importToken,
+        signal,
+        options,
+      );
+    }
 
     return {
       status: res.status,
