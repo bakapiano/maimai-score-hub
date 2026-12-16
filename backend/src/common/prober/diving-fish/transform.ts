@@ -32,6 +32,7 @@ const VERSION_MAP: Record<string, string> = {
   'maimai でらっくす BUDDiES': '舞萌DX 2024',
   'maimai でらっくす PRiSM': '舞萌DX 2025',
   'maimai でらっくす PRiSM PLUS': '舞萌DX 2026',
+  'maimai でらっくす CiRCLE': '舞萌DX 2027',
 };
 
 function mapVersion(version: string | null | undefined): string | null {

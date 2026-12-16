@@ -65,6 +65,7 @@ export const VERSION_ORDER: string[] = [
   '舞萌DX 2024',
   '舞萌DX 2025',
   '舞萌DX 2026',
+  '舞萌DX 2027',
 ];
 
 /** Version key → plate-style display name (used in exported images) */
@@ -89,6 +90,7 @@ export const VERSION_DISPLAY_NAME: Record<string, string> = {
   '舞萌DX 2024': '双宴代',
   '舞萌DX 2025': '镜彩代',
   '舞萌DX 2026': '舞萌DX 2026',
+  '舞萌DX 2027': '舞萌DX 2027',
   __mai__: '舞代',
 };
 

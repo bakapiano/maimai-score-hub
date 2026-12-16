@@ -22,6 +22,8 @@ export type ChangedScoreChartsByFriend = {
   musicIds: string[];
 };
 
+const EXCLUDE_RATING_ONLY_CHANGE = sql`${scoreChanges.changedFields} <> ARRAY['rating']::text[]`;
+
 @Injectable()
 export class ScoreChangeHistoryService {
   constructor(private readonly pg: PgService) {}
@@ -91,6 +93,7 @@ export class ScoreChangeHistoryService {
           eq(scoreChanges.friendCode, friendCode),
           gte(scoreChanges.observedAt, start),
           lt(scoreChanges.observedAt, end),
+          EXCLUDE_RATING_ONLY_CHANGE,
         ),
       )
       .orderBy(
@@ -109,6 +112,7 @@ export class ScoreChangeHistoryService {
       eq(scoreChanges.musicId, query.musicId),
       eq(scoreChanges.chartIndex, query.chartIndex),
       eq(scoreChanges.type, query.type),
+      EXCLUDE_RATING_ONLY_CHANGE,
     ];
 
     if (cursor) {
@@ -213,6 +217,7 @@ export class ScoreChangeHistoryService {
           and(
             eq(scoreChanges.friendCode, friendCode),
             lt(scoreChanges.observedAt, start),
+            EXCLUDE_RATING_ONLY_CHANGE,
           ),
         )
         .limit(1),
@@ -241,6 +246,7 @@ export class ScoreChangeHistoryService {
          WHERE friend_code = $1
            AND observed_at >= $2
            AND observed_at < $3
+           AND changed_fields <> ARRAY['rating']::text[]
          GROUP BY 1
          ORDER BY 1 DESC`,
         [friendCode, from, to, query.timeZone, query.dayStartHour],
@@ -252,6 +258,7 @@ export class ScoreChangeHistoryService {
           and(
             eq(scoreChanges.friendCode, friendCode),
             lt(scoreChanges.observedAt, from),
+            EXCLUDE_RATING_ONLY_CHANGE,
           ),
         )
         .limit(1),
