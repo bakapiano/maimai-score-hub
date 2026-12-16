@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type {
   ScoreChange,
   ScoreChangeHistoryQuery,
@@ -10,7 +10,7 @@ import type {
   ScoreHistoryFeedResponse,
 } from '@maimai-score-hub/shared';
 
-import { isEntityId, PgService } from '../../../common/pg';
+import { descNullsLast, isEntityId, PgService } from '../../../common/pg';
 import { scoreChanges, type ScoreChangeRow } from '../../../common/pg/schema';
 
 type HistoryCursor =
@@ -93,7 +93,10 @@ export class ScoreChangeHistoryService {
           lt(scoreChanges.observedAt, end),
         ),
       )
-      .orderBy(desc(scoreChanges.observedAt), desc(scoreChanges.id));
+      .orderBy(
+        descNullsLast(scoreChanges.observedAt),
+        descNullsLast(scoreChanges.id),
+      );
   }
 
   async listForUser(
@@ -118,11 +121,14 @@ export class ScoreChangeHistoryService {
     const orderByClauses =
       cursor?.kind === 'legacy'
         ? [
-            desc(scoreChanges.observedAt),
+            descNullsLast(scoreChanges.observedAt),
             sql`CASE WHEN ${scoreChanges.observedAt} = ${cursor.observedAt} THEN ${scoreChanges.legacyObjectId} END DESC NULLS LAST`,
-            desc(scoreChanges.id),
+            descNullsLast(scoreChanges.id),
           ]
-        : [desc(scoreChanges.observedAt), desc(scoreChanges.id)];
+        : [
+            descNullsLast(scoreChanges.observedAt),
+            descNullsLast(scoreChanges.id),
+          ];
 
     const rows = await this.pg.db
       .select()

@@ -2,6 +2,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, gte, inArray } from 'drizzle-orm';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import {
   ACTIVE_QUEUE_STATUSES,
@@ -419,7 +420,7 @@ export class ObservabilityQueryService {
         .select()
         .from(jobs)
         .where(inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]))
-        .orderBy(desc(jobs.createdAt))
+        .orderBy(descNullsLast(jobs.createdAt))
         .limit(100),
     ]);
 
@@ -464,7 +465,7 @@ export class ObservabilityQueryService {
         .select()
         .from(sdgbJobs)
         .where(inArray(sdgbJobs.status, [...ACTIVE_QUEUE_STATUSES]))
-        .orderBy(desc(sdgbJobs.createdAt))
+        .orderBy(descNullsLast(sdgbJobs.createdAt))
         .limit(100),
     ]);
 
@@ -504,7 +505,7 @@ export class ObservabilityQueryService {
         .select()
         .from(proberExportJobs)
         .where(inArray(proberExportJobs.status, [...ACTIVE_QUEUE_STATUSES]))
-        .orderBy(desc(proberExportJobs.createdAt))
+        .orderBy(descNullsLast(proberExportJobs.createdAt))
         .limit(100),
       this.pg.db
         .select({

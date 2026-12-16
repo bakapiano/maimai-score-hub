@@ -61,6 +61,7 @@ fi
 if [ -f deploy/scripts/maimai-pg-backup.sh ]; then
   sudo install -m 700 -o root -g root deploy/scripts/maimai-pg-backup.sh \
     /usr/local/sbin/maimai-pg-backup.sh
+  sudo sed -i 's/\r$//' /usr/local/sbin/maimai-pg-backup.sh
 fi
 if [ ! -f backend/assets/fonts/ResourceHanRoundedCN-Bold.ttf ]; then
   echo "❌ backend/assets/fonts/ResourceHanRoundedCN-Bold.ttf is missing; refusing to build incomplete backend image"

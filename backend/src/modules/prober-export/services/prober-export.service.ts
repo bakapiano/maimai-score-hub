@@ -12,7 +12,6 @@ import { Interval } from '@nestjs/schedule';
 import {
   and,
   asc,
-  desc,
   eq,
   gt,
   inArray,
@@ -26,6 +25,7 @@ import { StringCodec } from 'nats';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 
+import { descNullsLast } from '../../../common/pg/pg-order';
 import {
   PgService,
   type PgExecutor,
@@ -446,7 +446,7 @@ export class ProberExportService implements OnModuleInit {
       .select()
       .from(proberExportJobs)
       .where(eq(proberExportJobs.friendCode, friendCode))
-      .orderBy(desc(proberExportJobs.createdAt))
+      .orderBy(descNullsLast(proberExportJobs.createdAt))
       .limit(Math.min(100, Math.max(1, limit)));
     return docs.map(toView);
   }
