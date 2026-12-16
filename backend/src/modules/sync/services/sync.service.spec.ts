@@ -1701,7 +1701,7 @@ describe('SyncService score change details', () => {
     });
   });
 
-  it('refreshes observedAt when an observation also corrects derived rating', async () => {
+  it('updates derived rating on catalog ds recalculation without emitting score_changes or advancing observedAt', async () => {
     const observedAt = new Date('2026-07-19T00:00:00.000Z');
     const harness = createHarness({
       scores: [
@@ -1729,9 +1729,11 @@ describe('SyncService score change details', () => {
       ],
     });
 
-    expect(result?.commitOutcome).toBe('updated');
+    expect(result?.commitOutcome).toBe('no_change');
+    expect(result?.changedChartCount).toBe(0);
+    expect(harness.scoreChangeBatches).toHaveLength(0);
     expect(harness.currentScores()[0].rating).not.toBe(-1);
-    expect(harness.currentScores()[0].observedAt!.getTime()).toBeGreaterThan(
+    expect(harness.currentScores()[0].observedAt!.getTime()).toBe(
       observedAt.getTime(),
     );
   });

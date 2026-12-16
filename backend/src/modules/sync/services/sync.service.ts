@@ -381,12 +381,24 @@ function computeSyncEtag(input: {
   return `"sync-${input.id}-v${input.scoreVersion}-${digest}"`;
 }
 
+function hasPlayStateChanged(
+  previous: ScoreSnapshot,
+  next: Omit<ScoreSnapshot, 'observedAt'>,
+): boolean {
+  return (
+    previous.score !== next.score ||
+    previous.dxScore !== next.dxScore ||
+    previous.fc !== next.fc ||
+    previous.fs !== next.fs
+  );
+}
+
 /**
  * Last successful submission wins for each explicitly observed field.
  * Partial sources preserve omitted fields during transactional merge.
- * A chart timestamp represents the latest accepted change of that chart;
- * unchanged charts keep their existing observedAt to avoid PG write
- * amplification and preserve LXNS play_time accuracy.
+ * A chart timestamp represents the latest accepted play-state change of that chart;
+ * unchanged charts and rating-only catalog ds recalculations keep their existing
+ * observedAt to avoid PG write amplification and preserve LXNS play_time accuracy.
  */
 function mergeScoreObservation(
   old: ScoreSnapshot | undefined,
@@ -415,7 +427,10 @@ function mergeScoreObservation(
   }
   return {
     ...base,
-    observedAt: fresh.observedAt,
+    observedAt:
+      old && !hasPlayStateChanged(old, base)
+        ? old.observedAt
+        : fresh.observedAt,
   };
 }
 
@@ -1570,7 +1585,10 @@ export class SyncService {
         if (previous.fs !== after.fs) {
           changedFields.push('fs');
         }
-        if (previous.rating !== after.rating) {
+        // Catalog chart-constant (ds) updates can recalculate derived rating
+        // without the player playing the chart. Update user_scores.rating &
+        // profile rating, but never emit a rating-only score_changes entry.
+        if (changedFields.length > 0 && previous.rating !== after.rating) {
           changedFields.push('rating');
         }
       }
