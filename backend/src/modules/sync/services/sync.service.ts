@@ -438,6 +438,10 @@ function mergeScoreObservation(
 export class SyncService {
   private readonly logger = new Logger(SyncService.name);
   private musicCache: MusicCache | null = null;
+  private musicCacheLoad: {
+    revision: number | null;
+    promise: Promise<MusicCache>;
+  } | null = null;
 
   constructor(
     private readonly pg: PgService,
@@ -1706,13 +1710,10 @@ export class SyncService {
     }
   }
 
-  private async getMusicCache(options?: {
-    forceRefresh?: boolean;
-  }): Promise<MusicCache> {
+  private async getMusicCache(): Promise<MusicCache> {
     const now = Date.now();
     const authoritativeRevision = await this.readAuthoritativeCatalogRevision();
     if (
-      !options?.forceRefresh &&
       authoritativeRevision !== null &&
       this.musicCache &&
       now - this.musicCache.at < 5 * 60 * 1000 &&
@@ -1721,6 +1722,35 @@ export class SyncService {
       return this.musicCache;
     }
 
+    if (
+      authoritativeRevision !== null &&
+      this.musicCacheLoad &&
+      this.musicCacheLoad.revision === authoritativeRevision
+    ) {
+      return this.musicCacheLoad.promise;
+    }
+
+    const loadPromise = this.loadMusicCache(authoritativeRevision, now);
+    const loadEntry = {
+      revision: authoritativeRevision,
+      promise: loadPromise,
+    };
+    if (authoritativeRevision !== null) {
+      this.musicCacheLoad = loadEntry;
+    }
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.musicCacheLoad === loadEntry) {
+        this.musicCacheLoad = null;
+      }
+    }
+  }
+
+  private async loadMusicCache(
+    authoritativeRevision: number | null,
+    at: number,
+  ): Promise<MusicCache> {
     const rows = await this.pg.db.select().from(musics);
     const byId = new Map<string, MusicRow>();
     const byTitleKey = new Map<string, MusicRow>();
@@ -1746,14 +1776,22 @@ export class SyncService {
     }
 
     const freshCache: MusicCache = {
-      at: now,
+      at,
       catalogRevision: authoritativeRevision,
       rows,
       byId,
       byTitleKey,
       byCid,
     };
-    this.musicCache = authoritativeRevision !== null ? freshCache : null;
+    if (authoritativeRevision === null) {
+      this.musicCache = null;
+    } else if (
+      !this.musicCache ||
+      this.musicCache.catalogRevision === null ||
+      authoritativeRevision >= this.musicCache.catalogRevision
+    ) {
+      this.musicCache = freshCache;
+    }
     return freshCache;
   }
 
@@ -1768,7 +1806,14 @@ export class SyncService {
     if (!first.hasUnresolved) {
       return first;
     }
-    const refreshedCache = await this.getMusicCache({ forceRefresh: true });
+    const latestRevision = await this.readAuthoritativeCatalogRevision();
+    if (
+      latestRevision !== null &&
+      initialCache.catalogRevision === latestRevision
+    ) {
+      return mapper(initialCache, true);
+    }
+    const refreshedCache = await this.getMusicCache();
     return mapper(refreshedCache, true);
   }
 
