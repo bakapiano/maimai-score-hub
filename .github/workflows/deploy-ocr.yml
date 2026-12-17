@@ -240,8 +240,7 @@ jobs:
               "$RELEASE_DIR/ocr-api/deploy/maimai-score-hub-ocr-tunnel.service" \
               /etc/systemd/system/maimai-score-hub-ocr-tunnel.service
             sudo systemctl daemon-reload
-            sudo systemctl enable maimai-score-hub-ocr.service \
-              maimai-score-hub-ocr-tunnel.service
+            sudo systemctl enable maimai-score-hub-ocr.service
             sudo systemctl restart maimai-score-hub-ocr.service
 
             READY=0
@@ -276,9 +275,15 @@ jobs:
               exit 1
             fi
 
-            sudo systemctl restart maimai-score-hub-ocr-tunnel.service
-            sudo systemctl is-active --quiet maimai-score-hub-ocr.service
-            sudo systemctl is-active --quiet maimai-score-hub-ocr-tunnel.service
+            if grep -q '^NATS_URL=.\+' "$DEPLOY_ROOT/.env"; then
+              sudo systemctl stop maimai-score-hub-ocr-tunnel.service 2>/dev/null || true
+              sudo systemctl disable maimai-score-hub-ocr-tunnel.service 2>/dev/null || true
+              sudo systemctl is-active --quiet maimai-score-hub-ocr.service
+            else
+              sudo systemctl restart maimai-score-hub-ocr-tunnel.service
+              sudo systemctl is-active --quiet maimai-score-hub-ocr.service
+              sudo systemctl is-active --quiet maimai-score-hub-ocr-tunnel.service
+            fi
             rm -f -- "$ENV_BACKUP"
 
             mapfile -t OLD_RELEASES < <(
