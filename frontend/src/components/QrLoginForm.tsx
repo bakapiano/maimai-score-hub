@@ -1,4 +1,4 @@
-import { Alert, Button, Loader, Stack, Text } from "@mantine/core";
+import { Alert, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import {
   HttpClientError,
   PollAborted,
@@ -7,7 +7,12 @@ import {
   fetchForPoll,
   pollWithBackoff,
 } from "../utils/poll";
-import { IconInfoCircle, IconQrcode } from "@tabler/icons-react";
+import {
+  IconInfoCircle,
+  IconLogin2,
+  IconQrcode,
+  IconUserPlus,
+} from "@tabler/icons-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { notifications } from "@mantine/notifications";
@@ -94,12 +99,58 @@ export interface QrLoginFormProps {
   onBusyChange?: (busy: boolean) => void;
   /** Disabled by parent when the friend-code tab has its own job. */
   disabled?: boolean;
+  isRegister?: boolean;
+  onToggleMode?: () => void;
+}
+
+function QrLoginActions({
+  canSubmit,
+  busy,
+  disabled,
+  isRegister,
+  onSubmit,
+  onToggleMode,
+}: {
+  canSubmit: boolean;
+  busy: boolean;
+  disabled?: boolean;
+  isRegister: boolean;
+  onSubmit: () => void;
+  onToggleMode?: () => void;
+}) {
+  return (
+    <Group grow w="100%" gap="sm">
+      <Button
+        onClick={onSubmit}
+        disabled={!canSubmit || busy || disabled}
+        loading={busy}
+        leftSection={<IconQrcode size={16} />}
+      >
+        {isRegister ? "注册账号" : "二维码登录"}
+      </Button>
+      {onToggleMode && (
+        <Button
+          variant="outline"
+          color="gray"
+          disabled={busy || disabled}
+          leftSection={
+            isRegister ? <IconLogin2 size={16} /> : <IconUserPlus size={16} />
+          }
+          onClick={onToggleMode}
+        >
+          {isRegister ? "返回登录" : "注册账号"}
+        </Button>
+      )}
+    </Group>
+  );
 }
 
 export function QrLoginForm({
   onSuccess,
   onBusyChange,
   disabled,
+  isRegister = false,
+  onToggleMode,
 }: QrLoginFormProps) {
   const [qrText, setQrText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -375,15 +426,14 @@ export function QrLoginForm({
           disabled={disabled}
           loading={busy}
         />
-        <Button
-          fullWidth
-          onClick={() => void submit(qrText.trim())}
-          disabled={!qrText.trim() || busy || disabled}
-          loading={busy}
-          leftSection={<IconQrcode size={16} />}
-        >
-          二维码登录
-        </Button>
+        <QrLoginActions
+          canSubmit={Boolean(qrText.trim())}
+          busy={busy}
+          disabled={disabled}
+          isRegister={isRegister}
+          onSubmit={() => void submit(qrText.trim())}
+          onToggleMode={onToggleMode}
+        />
       </Stack>
 
       {progress && (

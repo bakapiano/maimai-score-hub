@@ -7,14 +7,12 @@ import {
   Group,
   Loader,
   Paper,
-  PasswordInput,
   SimpleGrid,
   Stack,
   Tabs,
   Text,
   TextInput,
   Tooltip,
-  useComputedColorScheme,
 } from "@mantine/core";
 import {
   IconInfoCircle,
@@ -23,12 +21,11 @@ import {
   IconId,
   IconLogin2,
   IconKey,
-  IconPassword,
   IconRobot,
   IconQrcode,
   IconSend,
   IconUser,
-  IconWifiOff,
+  IconUserPlus,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -39,6 +36,8 @@ import {
 
 import { ProfileCard, type UserProfile } from "../components/ProfileCard";
 import { AppCard } from "../components/AppCard";
+import { LoginOptionCard } from "../components/LoginOptionCard";
+import { PasswordLoginForm } from "../components/PasswordLoginForm";
 import { QrLoginForm } from "../components/QrLoginForm";
 import {
   FriendRequestAcceptanceAlert,
@@ -48,13 +47,11 @@ import { copyTextToClipboard } from "../utils/clipboard";
 import { formatFriendRequestSentAt } from "../utils/formatDate";
 import { AppHeader } from "../components/AppHeader";
 import { IcpFooter } from "../components/IcpFooter";
-import { PageHeader } from "../components/PageHeader";
 import { authApi, getHealthStatus } from "../api/appClient";
 import { notifications } from "@mantine/notifications";
 import { useAuth } from "../providers/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { hasOfflineData } from "../utils/offlineCache";
-import { FriendCodeGuide } from "../components/FriendCodeGuide";
+import { LoginTutorial } from "../components/RegisterSteps";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { apiUrl } from "../api/baseUrl";
@@ -73,7 +70,6 @@ import {
   type LoginType,
 } from "../utils/loginType";
 
-const PASSWORD_LOGIN_IDENTIFIER_KEY = "passwordLoginIdentifier";
 const LOGIN_METHOD_KEY = "loginMethod";
 const LOGIN_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -110,8 +106,8 @@ type LoginRequestBody = {
 
 type LoginPollOutcome = { kind: "authenticated"; token: string; refreshToken?: string | null } | { kind: "ended"; status: "completed" | "failed" | "canceled"; message: string };
 
-type PasswordLoginIdentifier = "friendCode" | "username";
 type LoginMethod = "bot_sends_request" | "user_sends_request";
+type AuthMode = "login" | "register";
 
 function persistLastLoginAccount(account?: {
   friendCode?: string | number | null;
@@ -126,25 +122,6 @@ function persistLastLoginAccount(account?: {
     if (username) {
       localStorage.setItem("lastUsername", username);
     }
-  } catch {
-    // localStorage may be unavailable.
-  }
-}
-
-function readPasswordLoginIdentifier(): PasswordLoginIdentifier {
-  try {
-    const cached = localStorage.getItem(PASSWORD_LOGIN_IDENTIFIER_KEY);
-    return cached === "friendCode" || cached === "username"
-      ? cached
-      : "username";
-  } catch {
-    return "username";
-  }
-}
-
-function persistPasswordLoginIdentifier(identifier: PasswordLoginIdentifier) {
-  try {
-    localStorage.setItem(PASSWORD_LOGIN_IDENTIFIER_KEY, identifier);
   } catch {
     // localStorage may be unavailable.
   }
@@ -179,71 +156,17 @@ function persistLoginMethod(method: LoginMethod) {
   }
 }
 
-function LoginOptionCard({
-  active,
-  disabled,
-  icon,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  disabled: boolean;
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <Paper
-      component="button"
-      type="button"
-      aria-pressed={active}
-      withBorder
-      p="sm"
-      disabled={disabled}
-      onClick={onClick}
-      style={{
-        width: "100%",
-        textAlign: "left",
-        cursor: disabled ? "not-allowed" : "pointer",
-        opacity: disabled ? 0.6 : 1,
-        borderColor: active
-          ? "var(--mantine-color-blue-6)"
-          : "var(--mantine-color-default-border)",
-        background: active
-          ? "var(--mantine-color-blue-light)"
-          : "var(--mantine-color-body)",
-      }}
-    >
-      <Group gap="sm" wrap="nowrap">
-        <Box
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 8,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-            background: active
-              ? "var(--mantine-color-blue-filled)"
-              : "var(--mantine-color-gray-light)",
-            color: active ? "white" : "var(--mantine-color-dimmed)",
-          }}
-        >
-          {icon}
-        </Box>
-        <Text size="sm" fw={700}>
-          {label}
-        </Text>
-      </Group>
-    </Paper>
-  );
-}
-
 export default function LoginPage() {
-  useDocumentTitle("登录");
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [authMode, setAuthMode] = useState<AuthMode>(() =>
+    searchParams.get("mode") === "register" ? "register" : "login",
+  );
+  const isRegister = authMode === "register";
+  const pageTitle = isRegister
+    ? "注册 maimai score hub"
+    : "登录 maimai score hub";
+  useDocumentTitle(pageTitle);
   const { token, setToken, offline, setOffline } = useAuth();
   const androidLoginAvailable = useAndroidLoginAvailability();
 
@@ -259,28 +182,20 @@ export default function LoginPage() {
       return "";
     }
   });
-  const [passwordFriendCode, setPasswordFriendCode] = useState(() => {
-    try {
-      return localStorage.getItem("lastFriendCode") || "";
-    } catch {
-      return "";
-    }
-  });
-  const [passwordUsername, setPasswordUsername] = useState(() => {
-    try {
-      return localStorage.getItem("lastUsername") || "";
-    } catch {
-      return "";
-    }
-  });
-  const [passwordLoginIdentifier, setPasswordLoginIdentifier] =
-    useState<PasswordLoginIdentifier>(() => readPasswordLoginIdentifier());
-  const [passwordLoginPassword, setPasswordLoginPassword] = useState("");
   const [passwordLoginLoading, setPasswordLoginLoading] = useState(false);
   const [passkeyLoginLoading, setPasskeyLoginLoading] = useState(false);
-  const [loginType, setLoginType] = useState<LoginType>(() =>
-    readLoginType(getAndroidLoginBridge() !== null),
-  );
+  const [loginType, setLoginType] = useState<LoginType>(() => {
+    const initial = readLoginType(getAndroidLoginBridge() !== null);
+    if (
+      searchParams.get("mode") === "register" &&
+      initial !== "android" &&
+      initial !== "friendCode" &&
+      initial !== "qr"
+    ) {
+      return "friendCode";
+    }
+    return initial;
+  });
   useEffect(() => {
     if (androidLoginAvailable) {
       setLoginType("android");
@@ -324,35 +239,6 @@ export default function LoginPage() {
       friendCode,
       loginMethod,
       loading,
-      passkeyLoginLoading,
-      polling,
-      qrBusy,
-    ],
-  );
-
-  const canPasswordLogin = useMemo(
-    () => {
-      const identifier =
-        passwordLoginIdentifier === "friendCode"
-          ? passwordFriendCode.trim()
-          : passwordUsername.trim();
-      return (
-        identifier.length > 0 &&
-        (passwordLoginIdentifier !== "friendCode" ||
-          /^\d{15}$/.test(identifier)) &&
-        passwordLoginPassword.length > 0 &&
-        !passwordLoginLoading &&
-        !passkeyLoginLoading &&
-        !polling &&
-        !qrBusy
-      );
-    },
-    [
-      passwordLoginIdentifier,
-      passwordFriendCode,
-      passwordUsername,
-      passwordLoginPassword,
-      passwordLoginLoading,
       passkeyLoginLoading,
       polling,
       qrBusy,
@@ -642,88 +528,40 @@ export default function LoginPage() {
     }
   };
 
-  const startPasswordLogin = async () => {
-    setPasswordLoginLoading(true);
-    try {
-      const friendCode = passwordFriendCode.trim();
-      const username = passwordUsername.trim();
-      if (
-        passwordLoginIdentifier === "friendCode" &&
-        !/^\d{15}$/.test(friendCode)
-      ) {
-        notifications.show({
-          title: "密码登录失败",
-          message: "请输入 15 位好友码",
-          color: "red",
-        });
-        return;
-      }
-      if (passwordLoginIdentifier === "username" && !username) {
-        notifications.show({
-          title: "密码登录失败",
-          message: "请输入用户名",
-          color: "red",
-        });
-        return;
-      }
+  const handlePasswordLoginSuccess = (input: {
+    token: string;
+    refreshToken: string | null;
+    user?: { friendCode?: string; username?: string | null };
+  }) => {
+    persistLastLoginAccount(input.user);
+    setToken(input.token, input.refreshToken);
+    recordAnalyticsEvent("login_success", { method: "password" });
+    notifications.show({
+      title: "登录成功",
+      message: "欢迎使用 maimai score hub！",
+      color: "green",
+    });
+    navigate("/app", { replace: true });
+  };
 
-      const res = await authApi.passwordLogin({
-        body: {
-          ...(passwordLoginIdentifier === "friendCode"
-            ? { friendCode }
-            : { username }),
-          password: passwordLoginPassword,
-        },
-      });
-
-      if (res.status === 200 && res.body?.token) {
-        const user = res.body.user as
-          | { friendCode?: string; username?: string | null }
-          | undefined;
-        persistLastLoginAccount(user);
-        setToken(String(res.body.token), typeof res.body.refreshToken === "string" ? res.body.refreshToken : null);
-        recordAnalyticsEvent("login_success", { method: "password" });
-        setPasswordLoginPassword("");
-        notifications.show({
-          title: "登录成功",
-          message: "欢迎使用 maimai score hub！",
-          color: "green",
-        });
-        navigate("/app", { replace: true });
-        return;
-      }
-
-      const body = res.body as {
-        message?: string | { message?: string };
-        error?: string;
-      };
-      const message =
-        (typeof body?.message === "object" && body.message?.message) ||
-        (typeof body?.message === "string" && body.message) ||
-        body?.error ||
-        `HTTP ${res.status}`;
-      recordAnalyticsEvent("login_failed", {
-        method: "password",
-        statusCode: res.status,
-      });
-      notifications.show({
-        title: "密码登录失败",
-        message,
-        color: "red",
-      });
-    } catch (err) {
-      recordAnalyticsEvent("login_failed", {
-        method: "password",
-        errorClass: err instanceof Error ? err.name : "Error",
-      });
-      notifications.show({
-        title: "密码登录失败",
-        message: formatRequestErrorMessage(err),
-        color: "red",
-      });
-    } finally {
-      setPasswordLoginLoading(false);
+  const switchAuthMode = (
+    nextMode: AuthMode,
+    options?: {
+      friendCode?: string;
+      source?: "button" | "error_recovery";
+    },
+  ) => {
+    if (options?.friendCode && /^\d{15}$/.test(options.friendCode)) {
+      setFriendCode(options.friendCode);
     }
+    setAuthMode(nextMode);
+    if (nextMode === "register" && loginType !== "friendCode" && loginType !== "qr") {
+      setLoginType("friendCode");
+    }
+    recordAnalyticsEvent("auth_mode_switch", {
+      mode: nextMode,
+      source: options?.source ?? "button",
+    });
   };
 
   const startPasskeyLogin = async () => {
@@ -816,16 +654,6 @@ export default function LoginPage() {
     setPolling(true);
   };
 
-  // Resolve "auto" against system preference so dark-mode-via-system
-  // actually picks dark header colors. useMantineColorScheme returns
-  // the literal "auto" which would fall through to the light branch.
-  const colorScheme = useComputedColorScheme("light");
-
-  const headerBg =
-    colorScheme === "dark"
-      ? "var(--mantine-color-dark-6)"
-      : "var(--mantine-color-gray-0)";
-
   const isUserSendsRequestStage = [
     "wait_user_request",
     "accept_request",
@@ -837,7 +665,7 @@ export default function LoginPage() {
       padding={0}
     >
       <AppShell.Header className="msh-safe-header">
-        <AppHeader showProfile={false} />
+        <AppHeader showProfile={false} title={pageTitle} />
       </AppShell.Header>
 
       <AppShell.Main
@@ -848,19 +676,6 @@ export default function LoginPage() {
           minHeight: "100dvh",
         }}
       >
-        <Box
-          visibleFrom="sm"
-          py="lg"
-          px="md"
-          style={{
-            backgroundColor: headerBg,
-          }}
-        >
-          <Container size="sm" style={{ maxWidth: 600, width: "100%" }}>
-            <PageHeader title="欢迎！" />
-          </Container>
-        </Box>
-
         <Box p="0" mt="lg">
           <Container size="sm" style={{ maxWidth: 600, width: "100%" }}>
             <Stack gap="lg">
@@ -948,7 +763,13 @@ export default function LoginPage() {
                   ) : (
                     <Stack gap="md">
                       <Tabs
-                        value={loginType}
+                        value={
+                          isRegister &&
+                          loginType !== "friendCode" &&
+                          loginType !== "qr"
+                            ? "friendCode"
+                            : loginType
+                        }
                         onChange={(value) => {
                           if (!isOtherLoginType(value)) {return;}
                           setLoginType(value);
@@ -974,14 +795,6 @@ export default function LoginPage() {
                         </Group>
                       </Tabs.Tab>
                       <Tabs.Tab
-                        value="password"
-                      >
-                        <Group gap={2} wrap="nowrap" justify="center">
-                          <IconUser className="msh-login-tab-icon" size={14} />
-                          <span>账号密码</span>
-                        </Group>
-                      </Tabs.Tab>
-                      <Tabs.Tab
                         value="qr"
                       >
                         <Group gap={2} wrap="nowrap" justify="center">
@@ -989,12 +802,24 @@ export default function LoginPage() {
                           <span>二维码</span>
                         </Group>
                       </Tabs.Tab>
-                      <Tabs.Tab value="passkey">
-                        <Group gap={2} wrap="nowrap" justify="center">
-                          <IconKey className="msh-login-tab-icon" size={14} />
-                          <span>网站密钥</span>
-                        </Group>
-                      </Tabs.Tab>
+                      {!isRegister && (
+                        <Tabs.Tab
+                          value="password"
+                        >
+                          <Group gap={2} wrap="nowrap" justify="center">
+                            <IconUser className="msh-login-tab-icon" size={14} />
+                            <span>账号密码</span>
+                          </Group>
+                        </Tabs.Tab>
+                      )}
+                      {!isRegister && (
+                        <Tabs.Tab value="passkey">
+                          <Group gap={2} wrap="nowrap" justify="center">
+                            <IconKey className="msh-login-tab-icon" size={14} />
+                            <span>网站密钥</span>
+                          </Group>
+                        </Tabs.Tab>
+                      )}
                     </Tabs.List>
 
                     <Tabs.Panel value="friendCode" pt="md">
@@ -1090,23 +915,41 @@ export default function LoginPage() {
                               onClick={startLogin}
                               disabled={!canLogin || polling}
                               loading={loading}
-                              leftSection={<IconLogin2 size={16} />}
+                              leftSection={
+                                isRegister ? (
+                                  <IconUserPlus size={16} />
+                                ) : (
+                                  <IconLogin2 size={16} />
+                                )
+                              }
                             >
-                              登录账户
+                              {isRegister ? "注册账号" : "登录账户"}
                             </Button>
-                            {hasOfflineData() && (
-                              <Button
-                                variant="outline"
-                                color="gray"
-                                leftSection={<IconWifiOff size={16} />}
-                                onClick={() => {
-                                  setOffline(true);
-                                  navigate("/app", { replace: true });
-                                }}
-                              >
-                                离线模式
-                              </Button>
-                            )}
+                            <Button
+                              variant="outline"
+                              color="gray"
+                              disabled={
+                                polling ||
+                                loading ||
+                                qrBusy ||
+                                passkeyLoginLoading
+                              }
+                              leftSection={
+                                isRegister ? (
+                                  <IconLogin2 size={16} />
+                                ) : (
+                                  <IconUserPlus size={16} />
+                                )
+                              }
+                              onClick={() =>
+                                switchAuthMode(
+                                  isRegister ? "login" : "register",
+                                  { source: "button" },
+                                )
+                              }
+                            >
+                              {isRegister ? "返回登录" : "注册账号"}
+                            </Button>
                           </Group>
 
                           {polling && jobStatusValue === "queued" && (
@@ -1132,113 +975,6 @@ export default function LoginPage() {
                       </AppCard>
                     </Tabs.Panel>
 
-                    <Tabs.Panel value="password" pt="md">
-                      <AppCard>
-                        <Stack gap="md">
-                          <Text size="xs" c="dimmed">
-                            仅支持已在本站「设置 → 账号安全」中配置过密码的账号（非水鱼 / 落雪密码）；首次使用请先通过微信扫码或好友码登录。
-                          </Text>
-                          <Stack gap={6}>
-                            <Text size="sm" fw={500}>
-                              账号类型
-                            </Text>
-                            <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
-                              <LoginOptionCard
-                                active={passwordLoginIdentifier === "username"}
-                                disabled={
-                                  polling ||
-                                  qrBusy ||
-                                  passwordLoginLoading ||
-                                  passkeyLoginLoading
-                                }
-                                icon={<IconUser size={18} />}
-                                label="用户名"
-                                onClick={() => {
-                                  setPasswordLoginIdentifier("username");
-                                  persistPasswordLoginIdentifier("username");
-                                }}
-                              />
-                              <LoginOptionCard
-                                active={passwordLoginIdentifier === "friendCode"}
-                                disabled={
-                                  polling ||
-                                  qrBusy ||
-                                  passwordLoginLoading ||
-                                  passkeyLoginLoading
-                                }
-                                icon={<IconId size={18} />}
-                                label="好友码"
-                                onClick={() => {
-                                  setPasswordLoginIdentifier("friendCode");
-                                  persistPasswordLoginIdentifier("friendCode");
-                                }}
-                              />
-                            </SimpleGrid>
-                          </Stack>
-                          {passwordLoginIdentifier === "friendCode" ? (
-                            <TextInput
-                              label="好友码"
-                              placeholder="15 位好友码"
-                              inputMode="numeric"
-                              autoComplete="username"
-                              leftSection={<IconId size={16} />}
-                              value={passwordFriendCode}
-                              onChange={(event) => {
-                                const value = event.currentTarget.value;
-                                if (/^\d*$/.test(value) && value.length <= 15) {
-                                  setPasswordFriendCode(value);
-                                }
-                              }}
-                              onKeyDown={(e) => { if (e.key === "Enter" && canPasswordLogin) { void startPasswordLogin(); } }}
-                              disabled={polling || qrBusy || passwordLoginLoading || passkeyLoginLoading}
-                              error={passwordFriendCode && passwordFriendCode.length !== 15 ? "好友码必须是 15 位数字" : null}
-                            />
-                          ) : (
-                            <TextInput
-                              label="用户名"
-                              placeholder="自定义用户名"
-                              autoComplete="username"
-                              leftSection={<IconUser size={16} />}
-                              value={passwordUsername}
-                              onChange={(e) => setPasswordUsername(e.currentTarget.value)}
-                              onKeyDown={(e) => { if (e.key === "Enter" && canPasswordLogin) { void startPasswordLogin(); } }}
-                              disabled={polling || qrBusy || passwordLoginLoading || passkeyLoginLoading}
-                            />
-                          )}
-                          <PasswordInput
-                            label="密码"
-                            placeholder="请输入密码"
-                            autoComplete="current-password"
-                            leftSection={<IconPassword size={16} />}
-                            value={passwordLoginPassword}
-                            onChange={(event) =>
-                              setPasswordLoginPassword(event.currentTarget.value)
-                            }
-                            disabled={
-                              polling ||
-                              qrBusy ||
-                              passwordLoginLoading ||
-                              passkeyLoginLoading
-                            }
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter" && canPasswordLogin) {
-                                void startPasswordLogin();
-                              }
-                            }}
-                          />
-                          <Button
-                            className="msh-login-submit"
-                            onClick={startPasswordLogin}
-                            disabled={!canPasswordLogin}
-                            loading={passwordLoginLoading}
-                            leftSection={<IconLogin2 size={16} />}
-                          >
-                            密码登录
-                          </Button>
-                        </Stack>
-                      </AppCard>
-                    </Tabs.Panel>
-
                     <Tabs.Panel value="qr" pt="md">
                       <AppCard>
                         <QrLoginForm
@@ -1251,37 +987,83 @@ export default function LoginPage() {
                           }}
                           onBusyChange={setQrBusy}
                           disabled={polling || passkeyLoginLoading}
+                          isRegister={isRegister}
+                          onToggleMode={() =>
+                            switchAuthMode(isRegister ? "login" : "register", {
+                              source: "button",
+                            })
+                          }
                         />
                       </AppCard>
                     </Tabs.Panel>
 
-                    <Tabs.Panel value="passkey" pt="md">
-                      <AppCard>
-                        <Stack gap="md">
-                          {!browserSupportsWebAuthn() && (
-                            <Alert
-                              color="yellow"
-                              title="当前浏览器不支持网站密钥"
-                            >
-                              请更换浏览器或使用其他方式登录。
-                            </Alert>
-                          )}
-                          <Button
-                            onClick={() => void startPasskeyLogin()}
-                            loading={passkeyLoginLoading}
-                            disabled={
-                              !browserSupportsWebAuthn() ||
-                              polling ||
-                              qrBusy ||
-                              passwordLoginLoading
+                    {!isRegister && (
+                      <Tabs.Panel value="password" pt="md">
+                        <AppCard>
+                          <PasswordLoginForm
+                            disabled={polling || qrBusy || passkeyLoginLoading}
+                            onBusyChange={setPasswordLoginLoading}
+                            onSuccess={handlePasswordLoginSuccess}
+                            onGoToRegister={(options) =>
+                              switchAuthMode("register", options)
                             }
-                            leftSection={<IconKey size={16} />}
-                          >
-                            使用网站密钥登录
-                          </Button>
-                        </Stack>
-                      </AppCard>
-                    </Tabs.Panel>
+                          />
+                        </AppCard>
+                      </Tabs.Panel>
+                    )}
+
+                    {!isRegister && (
+                      <Tabs.Panel value="passkey" pt="md">
+                        <AppCard>
+                          <Stack gap="md">
+                            <Text size="xs" c="dimmed">
+                              需先在「设置 → 账号安全」绑定网站密钥
+                            </Text>
+                            {!browserSupportsWebAuthn() && (
+                              <Alert
+                                color="yellow"
+                                title="当前浏览器不支持网站密钥"
+                              >
+                                请更换浏览器或使用其他方式登录。
+                              </Alert>
+                            )}
+                            <Group grow w="100%" gap="sm">
+                              <Button
+                                onClick={() => void startPasskeyLogin()}
+                                loading={passkeyLoginLoading}
+                                disabled={
+                                  !browserSupportsWebAuthn() ||
+                                  polling ||
+                                  qrBusy ||
+                                  passwordLoginLoading
+                                }
+                                leftSection={<IconKey size={16} />}
+                              >
+                                网站密钥登录
+                              </Button>
+                              <Button
+                                variant="outline"
+                                color="gray"
+                                disabled={
+                                  polling ||
+                                  qrBusy ||
+                                  passwordLoginLoading ||
+                                  passkeyLoginLoading
+                                }
+                                leftSection={<IconUserPlus size={16} />}
+                                onClick={() =>
+                                  switchAuthMode("register", {
+                                    source: "button",
+                                  })
+                                }
+                              >
+                                注册账号
+                              </Button>
+                            </Group>
+                          </Stack>
+                        </AppCard>
+                      </Tabs.Panel>
+                    )}
                       </Tabs>
                       {androidLoginAvailable && (
                         <Button
@@ -1297,7 +1079,17 @@ export default function LoginPage() {
                     </Stack>
                   )}
 
-                  {loginType !== "android" && <FriendCodeGuide />}
+                  {(loginType === "friendCode" ||
+                    loginType === "qr" ||
+                    isRegister) &&
+                    !(androidLoginAvailable && loginType === "android") && (
+                      <LoginTutorial
+                        key={`${loginType === "qr" ? "qr" : "friendCode"}-${loginMethod}`}
+                        kind={loginType === "qr" ? "qr" : "friendCode"}
+                        friendCodeMethod={loginMethod}
+                        isRegister={isRegister}
+                      />
+                    )}
                 </>
               )}
             </Stack>
