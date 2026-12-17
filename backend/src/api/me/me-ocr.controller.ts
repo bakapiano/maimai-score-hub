@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   Controller,
+  Get,
   HttpCode,
   Logger,
   Optional,
+  Param,
   Post,
   Req,
   UploadedFiles,
@@ -23,6 +25,21 @@ const MAX_IMAGES = 20;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
+const OCR_UPLOAD_INTERCEPTOR = FilesInterceptor('images', MAX_IMAGES, {
+  limits: { fileSize: MAX_IMAGE_BYTES, files: MAX_IMAGES },
+  fileFilter: (_request, file, callback) => {
+    const allowed = ALLOWED_IMAGE_TYPES.has(file.mimetype);
+    callback(
+      allowed
+        ? null
+        : new UnsupportedMediaTypeException(
+            'Only JPEG, PNG and WebP images are accepted',
+          ),
+      allowed,
+    );
+  },
+});
+
 type AuthedRequest = Request & {
   user?: { sub?: string };
 };
@@ -37,28 +54,105 @@ export class MeOcrController {
     @Optional() private readonly metrics?: MetricsService,
   ) {}
 
+  @Post('jobs')
+  @HttpCode(202)
+  @UseInterceptors(OCR_UPLOAD_INTERCEPTOR)
+  async createJob(
+    @Req() req: AuthedRequest,
+    @UploadedFiles() files: Express.Multer.File[] | undefined,
+  ) {
+    const validated = await this.validateFiles(files);
+    const userId = req.user?.sub ?? 'unknown';
+    const startedAt = Date.now();
+    try {
+      return await this.ocr.createJob(userId, validated);
+    } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const errorClass = error instanceof Error ? error.name : 'UnknownError';
+      this.metrics?.recordJobTerminal({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'failed',
+        errorClass,
+        durationSeconds: durationMs / 1000,
+      });
+      this.logger.log({
+        event: 'ocr_recognition_usage',
+        requestCount: 1,
+        imageCount: validated.length,
+        recognizedCount: 0,
+        outcome: 'failed',
+        userId,
+        durationMs,
+        errorClass,
+      });
+      throw error;
+    }
+  }
+
+  @Get('jobs/:jobId')
+  async getJob(@Req() req: AuthedRequest, @Param('jobId') jobId: string) {
+    const userId = req.user?.sub ?? 'unknown';
+    return this.ocr.getJob(userId, jobId);
+  }
+
   @Post('recognize')
   @HttpCode(200)
-  @UseInterceptors(
-    FilesInterceptor('images', MAX_IMAGES, {
-      limits: { fileSize: MAX_IMAGE_BYTES, files: MAX_IMAGES },
-      fileFilter: (_request, file, callback) => {
-        const allowed = ALLOWED_IMAGE_TYPES.has(file.mimetype);
-        callback(
-          allowed
-            ? null
-            : new UnsupportedMediaTypeException(
-                'Only JPEG, PNG and WebP images are accepted',
-              ),
-          allowed,
-        );
-      },
-    }),
-  )
+  @UseInterceptors(OCR_UPLOAD_INTERCEPTOR)
   async recognize(
     @Req() req: AuthedRequest,
     @UploadedFiles() files: Express.Multer.File[] | undefined,
   ) {
+    const validated = await this.validateFiles(files);
+    const userId = req.user?.sub ?? 'unknown';
+    const startedAt = Date.now();
+    try {
+      const result = await this.ocr.recognize(validated, userId);
+      const durationMs = Date.now() - startedAt;
+      this.metrics?.recordJobTerminal({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'completed',
+        durationSeconds: durationMs / 1000,
+      });
+      this.logger.log({
+        event: 'ocr_recognition_usage',
+        requestCount: 1,
+        imageCount: validated.length,
+        recognizedCount: result.results.filter((item) => item.status === 'ok')
+          .length,
+        outcome: 'success',
+        userId,
+        durationMs,
+      });
+      return result;
+    } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      const errorClass = error instanceof Error ? error.name : 'UnknownError';
+      this.metrics?.recordJobTerminal({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'failed',
+        errorClass,
+        durationSeconds: durationMs / 1000,
+      });
+      this.logger.log({
+        event: 'ocr_recognition_usage',
+        requestCount: 1,
+        imageCount: validated.length,
+        recognizedCount: 0,
+        outcome: 'failed',
+        userId,
+        durationMs,
+        errorClass,
+      });
+      throw error;
+    }
+  }
+
+  private async validateFiles(
+    files: Express.Multer.File[] | undefined,
+  ): Promise<Express.Multer.File[]> {
     if (!files?.length) {
       throw new BadRequestException('At least one image is required');
     }
@@ -78,48 +172,6 @@ export class MeOcrController {
         }
       }),
     );
-    const startedAt = Date.now();
-    try {
-      const result = await this.ocr.recognize(files);
-      const durationMs = Date.now() - startedAt;
-      this.metrics?.recordJobTerminal({
-        kind: 'ocr',
-        type: 'recognize',
-        status: 'completed',
-        durationSeconds: durationMs / 1000,
-      });
-      this.logger.log({
-        event: 'ocr_recognition_usage',
-        requestCount: 1,
-        imageCount: files.length,
-        recognizedCount: result.results.filter((item) => item.status === 'ok')
-          .length,
-        outcome: 'success',
-        userId: req.user?.sub ?? 'unknown',
-        durationMs,
-      });
-      return result;
-    } catch (error) {
-      const durationMs = Date.now() - startedAt;
-      const errorClass = error instanceof Error ? error.name : 'UnknownError';
-      this.metrics?.recordJobTerminal({
-        kind: 'ocr',
-        type: 'recognize',
-        status: 'failed',
-        errorClass,
-        durationSeconds: durationMs / 1000,
-      });
-      this.logger.log({
-        event: 'ocr_recognition_usage',
-        requestCount: 1,
-        imageCount: files.length,
-        recognizedCount: 0,
-        outcome: 'failed',
-        userId: req.user?.sub ?? 'unknown',
-        durationMs,
-        errorClass,
-      });
-      throw error;
-    }
+    return files;
   }
 }

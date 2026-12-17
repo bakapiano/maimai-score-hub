@@ -36,9 +36,40 @@ export const OcrBatchRecognitionResponseSchema = z.object({
   results: z.array(OcrRecognitionItemSchema).min(1).max(20),
 });
 
+export const OcrJobStatusSchema = z.enum([
+  "queued",
+  "processing",
+  "completed",
+  "failed",
+]);
+
+export const OcrJobCreatedResponseSchema = z.object({
+  jobId: z.string().min(1),
+  status: OcrJobStatusSchema,
+  totalImages: z.number().int().min(1).max(20),
+  completedImages: z.number().int().nonnegative(),
+  createdAt: z.string().min(1),
+});
+
+export const OcrJobDetailResponseSchema = z.object({
+  jobId: z.string().min(1),
+  status: OcrJobStatusSchema,
+  totalImages: z.number().int().min(1).max(20),
+  completedImages: z.number().int().nonnegative(),
+  results: z.array(OcrRecognitionItemSchema),
+  error: z.string().nullable().optional(),
+  workerId: z.string().nullable().optional(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+  completedAt: z.string().nullable().optional(),
+});
+
 export type OcrDifficulty = z.infer<typeof OcrDifficultySchema>;
 export type OcrCandidate = z.infer<typeof OcrCandidateSchema>;
 export type OcrRecognitionItem = z.infer<typeof OcrRecognitionItemSchema>;
 export type OcrBatchRecognitionResponse = z.infer<
   typeof OcrBatchRecognitionResponseSchema
 >;
+export type OcrJobStatus = z.infer<typeof OcrJobStatusSchema>;
+export type OcrJobCreatedResponse = z.infer<typeof OcrJobCreatedResponseSchema>;
+export type OcrJobDetailResponse = z.infer<typeof OcrJobDetailResponseSchema>;

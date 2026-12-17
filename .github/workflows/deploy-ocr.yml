@@ -55,6 +55,8 @@ jobs:
           # Build isolation needs PyPI; do it on Actions, not the GPU host.
           python -m pip wheel --disable-pip-version-check --no-deps \
             --wheel-dir ocr-api/dist ./ocr-api
+          python -m pip wheel --disable-pip-version-check --no-deps \
+            --wheel-dir ocr-api/dist 'nats-py>=2.9,<3'
           tar -czf /tmp/maimai-score-hub-ocr-${GITHUB_SHA}.tgz ocr-api
           sha256sum /tmp/maimai-score-hub-ocr-${GITHUB_SHA}.tgz
 
@@ -126,6 +128,13 @@ jobs:
             if [ "${#API_WHEELS[@]}" != 1 ] || [ ! -f "${API_WHEELS[0]}" ]; then
               echo "❌ Expected exactly one Actions-built OCR API wheel"
               exit 1
+            fi
+            # Install pure-Python nats-py wheel bundled from Actions when absent,
+            # without touching the provisioned GPU stack.
+            if ! "$PYTHON" -c 'import nats' 2>/dev/null; then
+              "$PYTHON" -m pip install --disable-pip-version-check \
+                --no-index --find-links "$RELEASE_DIR/ocr-api/dist" --no-deps \
+                'nats-py>=2.9,<3'
             fi
             # Verify required runtime dependencies already exist, then replace
             # only this package. Never upgrade the provisioned GPU stack here.

@@ -1,22 +1,22 @@
 import {
   ManualScoreUpdateResponseSchema,
-  OcrBatchRecognitionResponseSchema,
+  OcrJobCreatedResponseSchema,
+  OcrJobDetailResponseSchema,
   type ManualScoreUpdateItem,
   type ManualScoreUpdateResponse,
   type OcrBatchRecognitionResponse,
+  type OcrJobCreatedResponse,
+  type OcrJobDetailResponse,
 } from "@maimai-score-hub/shared";
 
 import { apiUrl } from "./baseUrl";
+import {
+  runScoreOcrPolling,
+  ScoreOcrApiError,
+  type OcrRecognitionProgress,
+} from "./scoreOcrPolling";
 
-export class ScoreOcrApiError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "ScoreOcrApiError";
-    this.status = status;
-  }
-}
+export { ScoreOcrApiError, type OcrRecognitionProgress };
 
 async function readJson(response: Response): Promise<unknown> {
   const text = await response.text();
@@ -44,14 +44,14 @@ function errorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function recognizeScoreImages(input: {
+export async function createScoreOcrJob(input: {
   token: string;
   files: readonly File[];
   signal?: AbortSignal;
-}): Promise<OcrBatchRecognitionResponse> {
+}): Promise<OcrJobCreatedResponse> {
   const form = new FormData();
   input.files.forEach((file) => form.append("images", file, file.name));
-  const response = await fetch(apiUrl("/me/ocr/recognize"), {
+  const response = await fetch(apiUrl("/me/ocr/jobs"), {
     method: "POST",
     headers: { Authorization: `Bearer ${input.token}` },
     body: form,
@@ -64,12 +64,68 @@ export async function recognizeScoreImages(input: {
       errorMessage(payload, `成绩图识别失败 (HTTP ${response.status})`),
     );
   }
-  const parsed = OcrBatchRecognitionResponseSchema.safeParse(payload);
+  const parsed = OcrJobCreatedResponseSchema.safeParse(payload);
   if (!parsed.success) {
-    throw new ScoreOcrApiError(response.status, "成绩图识别结果格式错误");
+    throw new ScoreOcrApiError(response.status, "成绩图识别任务响应格式错误");
   }
   return parsed.data;
 }
+
+export async function getScoreOcrJob(input: {
+  token: string;
+  jobId: string;
+  signal?: AbortSignal;
+}): Promise<OcrJobDetailResponse> {
+  const response = await fetch(
+    apiUrl(`/me/ocr/jobs/${encodeURIComponent(input.jobId)}`),
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${input.token}` },
+      signal: input.signal,
+    },
+  );
+  const payload = await readJson(response);
+  if (!response.ok) {
+    throw new ScoreOcrApiError(
+      response.status,
+      errorMessage(payload, `查询识别进度失败 (HTTP ${response.status})`),
+    );
+  }
+  const parsed = OcrJobDetailResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new ScoreOcrApiError(response.status, "成绩图识别进度格式错误");
+  }
+  return parsed.data;
+}
+
+export async function recognizeScoreImages(input: {
+  token: string;
+  files: readonly File[];
+  signal?: AbortSignal;
+  onProgress?: (progress: OcrRecognitionProgress) => void;
+  pollIntervalMs?: number;
+  maxPollDurationMs?: number;
+}): Promise<OcrBatchRecognitionResponse> {
+  return runScoreOcrPolling({
+    createJob: () =>
+      createScoreOcrJob({
+        token: input.token,
+        files: input.files,
+        signal: input.signal,
+      }),
+    getJob: (jobId) =>
+      getScoreOcrJob({
+        token: input.token,
+        jobId,
+        signal: input.signal,
+      }),
+    signal: input.signal,
+    onProgress: input.onProgress,
+    pollIntervalMs: input.pollIntervalMs,
+    maxPollDurationMs: input.maxPollDurationMs,
+  });
+}
+
 export async function submitRecognizedScores(input: {
   token: string;
   scores: readonly ManualScoreUpdateItem[];
