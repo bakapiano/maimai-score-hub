@@ -24,6 +24,7 @@ type AppHeaderProps = {
   rightSection?: ReactNode;
   profileMenuItems?: ReactNode;
   offline?: boolean;
+  title?: string;
 };
 
 export function AppHeader({
@@ -34,6 +35,7 @@ export function AppHeader({
   rightSection,
   profileMenuItems,
   offline,
+  title = "maimai score hub",
 }: AppHeaderProps) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -113,7 +115,7 @@ export function AppHeader({
             className={classes.brandTitle}
             style={{ minWidth: 0 }}
           >
-            maimai score hub
+            {title}
           </Text>
         </UnstyledButton>
         <Group
@@ -182,7 +184,7 @@ export function AppHeader({
                   />
                 </Box>
                 <Text fw={700} lineClamp={1} style={{ minWidth: 0 }}>
-                  maimai score hub
+                  {title}
                 </Text>
               </UnstyledButton>
             ))}
