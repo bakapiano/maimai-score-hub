@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +43,13 @@ class Settings:
     catalog_initial_delay_seconds: int = 10
     catalog_cover_workers: int = 6
     catalog_build_device: str = "cpu"
+    nats_url: str = ""
+    nats_token: str = ""
+    nats_tls_enabled: bool = False
+    nats_tls_servername: str = ""
+    worker_id: str = ""
+    nats_heartbeat_seconds: int = 10
+    nats_ack_wait_seconds: int = 120
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -52,6 +60,8 @@ class Settings:
             "OCR_PIPELINE_ROOT", DEFAULT_PIPELINE_ROOT
         ).strip()
         catalog_root = os.getenv("OCR_CATALOG_ROOT", "").strip()
+        nats_url = os.getenv("NATS_URL", "").strip()
+        default_worker_id = f"ocr-worker-{socket.gethostname()}"
         return cls(
             mode=mode,
             token=os.getenv("OCR_API_TOKEN", "").strip(),
@@ -84,4 +94,18 @@ class Settings:
             catalog_build_device=os.getenv(
                 "OCR_CATALOG_BUILD_DEVICE", "cpu"
             ).strip(),
+            nats_url=nats_url,
+            nats_token=os.getenv("NATS_TOKEN", "").strip(),
+            nats_tls_enabled=_boolean(
+                "NATS_TLS_ENABLED", nats_url.lower().startswith("tls://")
+            ),
+            nats_tls_servername=os.getenv("NATS_TLS_SERVERNAME", "").strip(),
+            worker_id=os.getenv("OCR_WORKER_ID", "").strip()
+            or default_worker_id,
+            nats_heartbeat_seconds=_positive_int(
+                "OCR_NATS_HEARTBEAT_SECONDS", 10
+            ),
+            nats_ack_wait_seconds=_positive_int(
+                "OCR_NATS_ACK_WAIT_SECONDS", 120
+            ),
         )

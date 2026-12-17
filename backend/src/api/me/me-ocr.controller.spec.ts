@@ -114,4 +114,55 @@ describe('MeOcrController usage logging', () => {
       }),
     );
   });
+
+  it('creates and queries async OCR jobs and records 503 dispatch failures', async () => {
+    const created = {
+      jobId: 'job-1',
+      status: 'queued',
+      totalImages: 1,
+      completedImages: 0,
+      createdAt: '2026-12-17T08:00:00.000Z',
+    };
+    const detail = {
+      ...created,
+      status: 'completed',
+      completedImages: 1,
+      results: [],
+      updatedAt: '2026-12-17T08:00:02.000Z',
+      completedAt: '2026-12-17T08:00:02.000Z',
+    };
+    const ocr = {
+      createJob: jest
+        .fn()
+        .mockResolvedValueOnce(created)
+        .mockRejectedValueOnce(new ServiceUnavailableException('offline')),
+      getJob: jest.fn().mockResolvedValue(detail),
+    };
+    const metrics = { recordJobTerminal: jest.fn() };
+    const controller = new MeOcrController(ocr as never, metrics as never);
+    jest.spyOn(loggerOf(controller), 'log').mockImplementation();
+
+    const files = [await imageFile()];
+    await expect(
+      controller.createJob({ user: { sub: 'u1' } } as never, files),
+    ).resolves.toBe(created);
+    expect(ocr.createJob).toHaveBeenCalledWith('u1', files);
+
+    await expect(
+      controller.getJob({ user: { sub: 'u1' } } as never, 'job-1'),
+    ).resolves.toBe(detail);
+    expect(ocr.getJob).toHaveBeenCalledWith('u1', 'job-1');
+
+    await expect(
+      controller.createJob({ user: { sub: 'u1' } } as never, files),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(metrics.recordJobTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'ocr',
+        type: 'recognize',
+        status: 'failed',
+        errorClass: 'ServiceUnavailableException',
+      }),
+    );
+  });
 });

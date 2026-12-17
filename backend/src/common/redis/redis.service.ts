@@ -81,6 +81,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client.del(key);
   }
 
+  async expire(key: string, ttlSeconds: number): Promise<boolean> {
+    return Boolean(await this.client.expire(key, ttlSeconds));
+  }
+
   async compareAndSetJson(
     key: string,
     expected: unknown,

@@ -7,13 +7,21 @@ import {
   Group,
   Loader,
   Modal,
+  Progress,
   Stack,
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconPhoto, IconUpload, IconX } from "@tabler/icons-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import Lightbox from "yet-another-react-lightbox";
 import Counter from "yet-another-react-lightbox/plugins/counter";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
@@ -23,6 +31,7 @@ import "yet-another-react-lightbox/plugins/counter.css";
 import {
   recognizeScoreImages,
   submitRecognizedScores,
+  type OcrRecognitionProgress,
 } from "../../api/scoreOcr";
 import { useAuth } from "../../providers/AuthContext";
 import type { MusicRow } from "../../types/music";
@@ -92,6 +101,97 @@ function ScoreImageLightbox({
   );
 }
 
+function formatOcrSummaryText(
+  recognizing: boolean,
+  progress: OcrRecognitionProgress | null,
+  fileCount: number,
+): string | null {
+  if (!recognizing) {
+    return null;
+  }
+  if (progress) {
+    return `正在识别 (${progress.completedImages}/${progress.totalImages})`;
+  }
+  return `正在识别 ${fileCount} 张结算截图`;
+}
+
+function OcrUploadSummary({
+  recognizing,
+  summaryText,
+  unavailable,
+  imageResetRef,
+  onSelect,
+}: {
+  recognizing: boolean;
+  summaryText: string | null;
+  unavailable: boolean;
+  imageResetRef: RefObject<(() => void) | null>;
+  onSelect: (selected: File[]) => void;
+}) {
+  return (
+    <SyncStatusSummary
+      color={recognizing ? "blue" : "gray"}
+      label={recognizing ? "识别中" : "等待上传"}
+      text={summaryText}
+      state={recognizing ? "loading" : "idle"}
+      idleIcon={<IconPhoto size={22} />}
+      action={
+        <FileButton
+          onChange={onSelect}
+          accept={ACCEPTED_IMAGES}
+          multiple
+          resetRef={imageResetRef}
+        >
+          {(props) => (
+            <Button
+              {...props}
+              variant="outline"
+              disabled={unavailable}
+              w={{ base: "100%", xs: "auto" }}
+              styles={{ root: { flexShrink: 0 } }}
+            >
+              选择成绩图
+            </Button>
+          )}
+        </FileButton>
+      }
+    />
+  );
+}
+
+function OcrProgressBanner({
+  progress,
+  fileCount,
+}: {
+  progress: OcrRecognitionProgress | null;
+  fileCount: number;
+}) {
+  const label = progress
+    ? progress.status === "queued" && progress.completedImages === 0
+      ? `已入队，等待识别 ${progress.totalImages} 张图片…`
+      : `正在识别成绩图 (${progress.completedImages} / ${progress.totalImages})…`
+    : `正在上传并识别 ${fileCount} 张图片…`;
+
+  return (
+    <Stack align="center" gap="sm" py="xl">
+      <Group justify="center" gap="sm">
+        <Loader size="sm" />
+        <Text>{label}</Text>
+      </Group>
+      {progress && progress.totalImages > 0 ? (
+        <Progress
+          value={Math.round(
+            (progress.completedImages / progress.totalImages) * 100,
+          )}
+          animated
+          w="100%"
+          maw={360}
+        />
+      ) : null}
+    </Stack>
+  );
+}
+
 function OcrModalFooter({
   saving,
   recognizing,
@@ -136,6 +236,7 @@ export function ScoreOcrImport({
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<ScoreOcrDraft[]>([]);
   const [recognizing, setRecognizing] = useState(false);
+  const [progress, setProgress] = useState<OcrRecognitionProgress | null>(null);
   const [saving, setSaving] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -180,6 +281,7 @@ export function ScoreOcrImport({
     setError(null);
     setValidationErrors({});
     setRecognizing(false);
+    setProgress(null);
     setSaving(false);
     setLightboxIndex(null);
     imageResetRef.current?.();
@@ -204,6 +306,7 @@ export function ScoreOcrImport({
       setValidationErrors({});
       setOpened(true);
       setRecognizing(true);
+      setProgress(null);
       recognitionAbort.current?.abort();
       const controller = new AbortController();
       recognitionAbort.current = controller;
@@ -233,6 +336,11 @@ export function ScoreOcrImport({
           token,
           files: uploadFiles,
           signal: controller.signal,
+          onProgress: (nextProgress) => {
+            if (!controller.signal.aborted) {
+              setProgress(nextProgress);
+            }
+          },
         });
         if (!controller.signal.aborted) {
           setDrafts(buildScoreOcrDrafts(response.results, musics));
@@ -251,6 +359,7 @@ export function ScoreOcrImport({
         if (recognitionAbort.current === controller) {
           recognitionAbort.current = null;
           setRecognizing(false);
+          setProgress(null);
         }
       }
     },
@@ -317,35 +426,16 @@ export function ScoreOcrImport({
   }, [drafts, musics, onImported, reset, token]);
 
   const unavailable = disabled || offline || !token;
+  const summaryText = formatOcrSummaryText(recognizing, progress, files.length);
 
   return (
     <>
-      <SyncStatusSummary
-        color={recognizing ? "blue" : "gray"}
-        label={recognizing ? "识别中" : "等待上传"}
-        text={recognizing ? `正在识别 ${files.length} 张结算截图` : null}
-        state={recognizing ? "loading" : "idle"}
-        idleIcon={<IconPhoto size={22} />}
-        action={
-          <FileButton
-            onChange={(selected) => void beginRecognition(selected)}
-            accept={ACCEPTED_IMAGES}
-            multiple
-            resetRef={imageResetRef}
-          >
-            {(props) => (
-              <Button
-                {...props}
-                variant="outline"
-                disabled={unavailable}
-                w={{ base: "100%", xs: "auto" }}
-                styles={{ root: { flexShrink: 0 } }}
-              >
-                选择成绩图
-              </Button>
-            )}
-          </FileButton>
-        }
+      <OcrUploadSummary
+        recognizing={recognizing}
+        summaryText={summaryText}
+        unavailable={unavailable}
+        imageResetRef={imageResetRef}
+        onSelect={(selected) => void beginRecognition(selected)}
       />
 
       <Modal.Root
@@ -394,10 +484,10 @@ export function ScoreOcrImport({
               <Stack gap="md">
                 {error ? <Alert color="red">{error}</Alert> : null}
                 {recognizing ? (
-                  <Group justify="center" py="xl">
-                    <Loader />
-                    <Text>正在识别 {files.length} 张图片…</Text>
-                  </Group>
+                  <OcrProgressBanner
+                    progress={progress}
+                    fileCount={files.length}
+                  />
                 ) : null}
                 {drafts.map((draft, index) => (
                   <ScoreOcrResultEditor

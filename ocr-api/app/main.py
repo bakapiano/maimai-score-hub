@@ -9,6 +9,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from .config import Settings
 from .catalog import CatalogScheduler
 from .models import BatchRecognitionResponse, RecognitionItem
+from .nats_worker import OcrNatsWorker
 from .recognizer import Recognizer, build_recognizer
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -22,13 +23,20 @@ def create_app(
     resolved_recognizer = recognizer or build_recognizer(resolved_settings)
     semaphore = asyncio.Semaphore(resolved_settings.concurrency)
     catalog = CatalogScheduler(resolved_settings, resolved_recognizer)
+    nats_worker = OcrNatsWorker(
+        resolved_settings,
+        resolved_recognizer,
+        semaphore,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await catalog.start()
+        await nats_worker.start()
         try:
             yield
         finally:
+            await nats_worker.stop()
             await catalog.stop()
 
     app = FastAPI(
@@ -37,6 +45,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.catalog = catalog
+    app.state.nats_worker = nats_worker
 
     @app.get("/healthz")
     async def healthz() -> dict[str, object]:
@@ -45,6 +54,7 @@ def create_app(
             "mode": resolved_settings.mode,
             "maxFiles": resolved_settings.max_files,
             "catalog": catalog.status(),
+            "nats": nats_worker.status(),
         }
 
     @app.post("/v1/recognize", response_model=BatchRecognitionResponse)
