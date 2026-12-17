@@ -12,7 +12,7 @@ from .config import Settings
 from .models import RecognitionItem
 from .recognizer import Recognizer
 
-logger = logging.getLogger("ocr.nats_worker")
+logger = logging.getLogger("uvicorn.error")
 
 OCR_JETSTREAM_STREAM = "OCR_JOBS"
 OCR_IMAGE_BUCKET = "ocr_images"
@@ -63,9 +63,14 @@ class OcrNatsWorker:
         return self._enabled
 
     def status(self) -> dict[str, object]:
+        live_connected = (
+            bool(getattr(self._nc, "is_connected", self._connected))
+            if self._nc is not None
+            else False
+        )
         return {
             "enabled": self._enabled,
-            "connected": self._connected,
+            "connected": live_connected,
             "workerId": self._worker_id,
             "activeTasks": len(self._inflight_tasks),
             "processedCount": self._processed_count,
@@ -145,6 +150,8 @@ class OcrNatsWorker:
             "name": self._worker_id,
             "max_reconnect_attempts": -1,
             "reconnect_time_wait": 2,
+            "ping_interval": 10,
+            "max_outstanding_pings": 2,
             "error_cb": self._on_nats_error,
             "disconnected_cb": self._on_nats_disconnected,
             "reconnected_cb": self._on_nats_reconnected,
