@@ -79,7 +79,7 @@ self.addEventListener("fetch", (event) => {
     caches.match(request).then((cachedResponse) => {
       if (cachedResponse) return cachedResponse;
 
-      return fetch(request).then((response) => {
+      const cacheIfOk = (response) => {
         if (response.ok) {
           const responseCopy = response.clone();
           caches
@@ -87,7 +87,25 @@ self.addEventListener("fetch", (event) => {
             .then((cache) => cache.put(request, responseCopy));
         }
         return response;
-      });
+      };
+
+      const fetchOriginFallback = () =>
+        fetch(new Request(`${self.location.origin}${url.pathname}${url.search}`))
+          .then(cacheIfOk);
+
+      return fetch(request)
+        .then((response) => {
+          if (response.ok || !isCdnStaticAsset) {
+            return cacheIfOk(response);
+          }
+          return fetchOriginFallback();
+        })
+        .catch((err) => {
+          if (isCdnStaticAsset) {
+            return fetchOriginFallback();
+          }
+          throw err;
+        });
     }),
   );
 });

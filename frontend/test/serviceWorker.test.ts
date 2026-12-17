@@ -113,3 +113,97 @@ test("service worker activation evicts the previous shell cache", async () => {
   await activation;
   assert.deepEqual(deleted, ["maimai-score-hub-app-v4"]);
 });
+
+function createWorkerWithCustomFetch(
+  customFetch: (input: Request | { url: string }) => Promise<Response>,
+) {
+  const handlers = new Map<string, (event: WorkerEvent) => void>();
+  const writes: { cacheName: string; key: unknown; response: Response }[] = [];
+  runInNewContext(source, {
+    URL,
+    Request,
+    self: {
+      location: { origin: "https://local.test" },
+      addEventListener: (name: string, handler: (event: WorkerEvent) => void) =>
+        handlers.set(name, handler),
+      clients: { claim: async () => {} },
+    },
+    fetch: customFetch,
+    caches: {
+      match: async () => undefined,
+      open: async (cacheName: string) => ({
+        put: async (key: unknown, cachedResponse: Response) => {
+          writes.push({ cacheName, key, response: cachedResponse });
+        },
+      }),
+      keys: async () => ["maimai-score-hub-app-v5"],
+      delete: async () => true,
+    },
+  });
+  return { handlers, writes };
+}
+
+test("service worker falls back CDN /assets/* to same-origin on network error or non-2xx", async () => {
+  const requestedUrls: string[] = [];
+  const { handlers, writes } = createWorkerWithCustomFetch(async (input) => {
+    const reqUrl = typeof input === "string" ? input : input.url;
+    requestedUrls.push(reqUrl);
+    if (reqUrl.startsWith("https://cdn.maiscorehub.bakapiano.com/")) {
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response("origin chunk", { status: 200 });
+  });
+
+  let networkErrResult: Promise<Response> | undefined;
+  handlers.get("fetch")!({
+    request: {
+      method: "GET",
+      url: "https://cdn.maiscorehub.bakapiano.com/assets/index-test.js",
+      mode: "cors",
+      destination: "script",
+    },
+    respondWith: (promise) => {
+      networkErrResult = promise;
+    },
+  });
+
+  const res1 = await networkErrResult!;
+  assert.equal(res1.status, 200);
+  assert.equal(await res1.text(), "origin chunk");
+  assert.deepEqual(requestedUrls, [
+    "https://cdn.maiscorehub.bakapiano.com/assets/index-test.js",
+    "https://local.test/assets/index-test.js",
+  ]);
+  assert.equal(writes.length, 1);
+
+  const non2xxUrls: string[] = [];
+  const w2 = createWorkerWithCustomFetch(async (input) => {
+    const reqUrl = typeof input === "string" ? input : input.url;
+    non2xxUrls.push(reqUrl);
+    if (reqUrl.startsWith("https://cdn.maiscorehub.bakapiano.com/")) {
+      return new Response("Bad Gateway", { status: 502 });
+    }
+    return new Response("origin css", { status: 200 });
+  });
+
+  let non2xxResult: Promise<Response> | undefined;
+  w2.handlers.get("fetch")!({
+    request: {
+      method: "GET",
+      url: "https://cdn.maiscorehub.bakapiano.com/assets/style-test.css",
+      mode: "cors",
+      destination: "style",
+    },
+    respondWith: (promise) => {
+      non2xxResult = promise;
+    },
+  });
+
+  const res2 = await non2xxResult!;
+  assert.equal(res2.status, 200);
+  assert.equal(await res2.text(), "origin css");
+  assert.deepEqual(non2xxUrls, [
+    "https://cdn.maiscorehub.bakapiano.com/assets/style-test.css",
+    "https://local.test/assets/style-test.css",
+  ]);
+});
