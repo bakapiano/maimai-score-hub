@@ -34,3 +34,14 @@ test("standalone PWA boot splash renders immediately without fade-in white flash
     /@media\s*\(display-mode:\s*standalone\)[\s\S]*?#msh-boot-splash\s*\{[^}]*animation:\s*none;[^}]*opacity:\s*1;/,
   );
 });
+
+test("index.html includes CDN entry asset origin fallback, RUM beacon telemetry, and retry UI", () => {
+  assert.match(
+    indexHtml,
+    /https:\/\/cdn\.maiscorehub\.bakapiano\.com\/assets\//,
+  );
+  assert.match(indexHtml, /cdn_boot_asset_fallback/);
+  assert.match(indexHtml, /\/api\/v1\/observability\/rum/);
+  assert.match(indexHtml, /页面资源加载失败/);
+  assert.match(indexHtml, /刷新重试/);
+});

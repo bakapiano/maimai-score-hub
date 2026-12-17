@@ -140,6 +140,168 @@
         <a href="https://beian.miit.gov.cn/" target="_blank" rel="noreferrer">黑ICP备2026002273号-1</a>
       </footer>
     </noscript>
+    <script>
+      (function () {
+        var CDN_PREFIX = "https://cdn.maiscorehub.bakapiano.com/assets/";
+        var retried = {};
+        var reported = {};
+        var root = document.documentElement;
+
+        function isBooting() {
+          return root && root.classList && root.classList.contains("msh-booting");
+        }
+
+        function reportBootEvent(reason, fallbackPath, fallbackOk, message) {
+          var key = reason + "|" + (fallbackPath || "") + "|" + String(fallbackOk);
+          if (reported[key]) return;
+          reported[key] = true;
+          try {
+            var payload = JSON.stringify({
+              events: [
+                {
+                  ts: new Date().toISOString(),
+                  routeTemplate: window.location.pathname || "/",
+                  networkError: true,
+                  errorName: "CdnBootAssetFallback",
+                  errorMessage: message,
+                  attrs: {
+                    source: "cdn_boot_asset_fallback",
+                    reason: reason,
+                    cdnHost: "cdn.maiscorehub.bakapiano.com",
+                    fallbackPath: fallbackPath || "",
+                    fallbackOk: fallbackOk,
+                    online:
+                      typeof navigator !== "undefined" ? Boolean(navigator.onLine) : true,
+                  },
+                },
+              ],
+            });
+            var url = "/api/v1/observability/rum";
+            if (typeof navigator !== "undefined" && navigator.sendBeacon) {
+              var blob = new Blob([payload], { type: "application/json" });
+              if (navigator.sendBeacon(url, blob)) return;
+            }
+            if (typeof fetch === "function") {
+              fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: payload,
+                keepalive: true,
+              }).catch(function () {});
+            }
+          } catch (e) {}
+        }
+
+        function showBootErrorUi() {
+          if (!isBooting()) return;
+          var splash = document.getElementById("msh-boot-splash");
+          if (!splash || splash.getAttribute("data-msh-boot-failed") === "1") return;
+          splash.setAttribute("data-msh-boot-failed", "1");
+          var bars = splash.querySelector(".msh-boot-bars");
+          if (bars && bars.parentNode) bars.parentNode.removeChild(bars);
+          var box = document.createElement("div");
+          box.style.cssText =
+            "max-width:320px;padding:0 20px;text-align:center;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;";
+          var title = document.createElement("div");
+          title.textContent = "页面资源加载失败";
+          title.style.cssText = "font-size:15px;font-weight:600;margin-bottom:6px;";
+          var desc = document.createElement("div");
+          desc.textContent =
+            "可能是当前网络或 DNS 缓存异常导致，请点击刷新重试，或切换网络后再试。";
+          desc.style.cssText = "font-size:12px;opacity:0.72;margin-bottom:14px;";
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = "刷新重试";
+          btn.style.cssText =
+            "padding:8px 18px;border:none;border-radius:8px;background:#228be6;color:#fff;font-size:13px;font-weight:500;cursor:pointer;";
+          btn.onclick = function () {
+            window.location.reload();
+          };
+          box.appendChild(title);
+          box.appendChild(desc);
+          box.appendChild(btn);
+          splash.appendChild(box);
+          reportBootEvent(
+            "boot_failed",
+            window.location.pathname || "/",
+            false,
+            "App did not finish booting after origin fallback",
+          );
+        }
+
+        function fallbackAsset(tagName, cdnUrl, reason) {
+          if (!cdnUrl || cdnUrl.indexOf(CDN_PREFIX) !== 0) return false;
+          var originPath = "/assets/" + cdnUrl.slice(CDN_PREFIX.length);
+          if (retried[originPath]) return false;
+          retried[originPath] = true;
+          reportBootEvent(
+            reason,
+            originPath,
+            true,
+            "CDN " + tagName.toLowerCase() + " failed, falling back to " + originPath,
+          );
+          if (tagName === "SCRIPT") {
+            var s = document.createElement("script");
+            s.type = "module";
+            s.src = originPath;
+            s.setAttribute("data-msh-origin-fallback", "1");
+            s.onerror = function () {
+              reportBootEvent(
+                "origin_script_error",
+                originPath,
+                false,
+                "Origin fallback script also failed: " + originPath,
+              );
+              showBootErrorUi();
+            };
+            document.head.appendChild(s);
+            return true;
+          }
+          if (tagName === "LINK") {
+            var l = document.createElement("link");
+            l.rel = "stylesheet";
+            l.href = originPath;
+            l.setAttribute("data-msh-origin-fallback", "1");
+            document.head.appendChild(l);
+            return true;
+          }
+          return false;
+        }
+
+        window.addEventListener(
+          "error",
+          function (event) {
+            var target = event && event.target;
+            if (!target || !target.tagName) return;
+            var tag = String(target.tagName).toUpperCase();
+            if (tag === "SCRIPT") {
+              fallbackAsset("SCRIPT", target.src, "script_error");
+            } else if (tag === "LINK" && target.rel === "stylesheet") {
+              fallbackAsset("LINK", target.href, "css_error");
+            }
+          },
+          true,
+        );
+
+        window.setTimeout(function () {
+          if (!isBooting()) return;
+          var triggered = false;
+          var scripts = document.querySelectorAll('script[type="module"][src]');
+          for (var i = 0; i < scripts.length; i += 1) {
+            if (fallbackAsset("SCRIPT", scripts[i].src, "boot_timeout")) {
+              triggered = true;
+            }
+          }
+          var links = document.querySelectorAll('link[rel="stylesheet"][href]');
+          for (var j = 0; j < links.length; j += 1) {
+            fallbackAsset("LINK", links[j].href, "boot_timeout");
+          }
+          window.setTimeout(function () {
+            if (isBooting()) showBootErrorUi();
+          }, triggered ? 10000 : 4000);
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
