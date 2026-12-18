@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { validatePasswordLoginInput } from "../src/utils/passwordLoginValidation.ts";
+import {
+  getAccountPasswordError,
+  getAccountUsernameError,
+  validatePasswordLoginInput,
+  validatePasswordSettingsInput,
+} from "../src/utils/passwordLoginValidation.ts";
 
 test("accepts valid username or 15-digit friendCode with 8-72 char password", () => {
   assert.deepEqual(
@@ -74,4 +79,48 @@ test("flags passwords shorter than 8 characters before hitting backend 400", () 
   if (!result.ok) {
     assert.equal(result.code, "invalid_password_length");
   }
+});
+
+test("validates account password settings username and password format before PUT /me/password", () => {
+  assert.equal(getAccountUsernameError("player_01"), null);
+  assert.notEqual(getAccountUsernameError("ab"), null);
+  assert.notEqual(getAccountUsernameError("123456789012345"), null);
+  assert.notEqual(getAccountUsernameError("user@example.com"), null);
+  assert.notEqual(getAccountUsernameError("舞萌玩家"), null);
+
+  assert.equal(getAccountPasswordError("12345678"), null);
+  assert.notEqual(getAccountPasswordError("1234567"), null);
+  assert.notEqual(getAccountPasswordError("a".repeat(73)), null);
+
+  const shortPwd = validatePasswordSettingsInput({
+    accountHasPassword: false,
+    currentPassword: "",
+    newPassword: "short",
+    passwordChanged: true,
+    trimmedUsername: "player_01",
+    usernameChanged: true,
+  });
+  assert.equal(shortPwd?.color, "red");
+  assert.equal(shortPwd?.title, "密码格式不正确");
+
+  const badUser = validatePasswordSettingsInput({
+    accountHasPassword: true,
+    currentPassword: "oldpassword123",
+    newPassword: "",
+    passwordChanged: false,
+    trimmedUsername: "舞萌玩家",
+    usernameChanged: true,
+  });
+  assert.equal(badUser?.color, "red");
+  assert.equal(badUser?.title, "用户名格式不正确");
+
+  const validFirstSet = validatePasswordSettingsInput({
+    accountHasPassword: false,
+    currentPassword: "",
+    newPassword: "password123",
+    passwordChanged: true,
+    trimmedUsername: "player_01",
+    usernameChanged: true,
+  });
+  assert.equal(validFirstSet, null);
 });
