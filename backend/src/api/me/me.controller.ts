@@ -109,6 +109,22 @@ export class MeController {
     @Body(new ZodValidationPipe(UpdateProfileBodySchema))
     body: UpdateProfileBody,
   ) {
+    return this.applyProfileUpdate(req, body);
+  }
+
+  @Put()
+  async updateProfilePut(
+    @Req() req: AuthedRequest,
+    @Body(new ZodValidationPipe(UpdateProfileBodySchema))
+    body: UpdateProfileBody,
+  ) {
+    return this.applyProfileUpdate(req, body);
+  }
+
+  private async applyProfileUpdate(
+    req: AuthedRequest,
+    body: UpdateProfileBody,
+  ) {
     const userId = extractUserId(req);
     if (!userId) {
       throw new BadRequestException('No user context');
