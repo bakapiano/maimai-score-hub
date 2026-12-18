@@ -20,6 +20,11 @@ import { notifications } from "@mantine/notifications";
 import { AppCard } from "./AppCard";
 import { apiUrl } from "../api/baseUrl";
 import { copyTextToClipboard } from "../utils/clipboard";
+import {
+  getAccountPasswordError,
+  getAccountUsernameError,
+  validatePasswordSettingsInput,
+} from "../utils/passwordLoginValidation";
 import { SettingRow, SettingsSectionHeader } from "./SettingsSectionHeader";
 import { useAuth } from "../providers/AuthContext";
 import { useNavigate } from "react-router-dom";
@@ -32,48 +37,11 @@ type AccountSettingsSectionProps = {
   onClose: () => void;
 };
 
-type SaveValidationInput = {
-  accountHasPassword: boolean;
-  currentPassword: string;
-  normalizedUsername: string;
-  passwordChanged: boolean;
-  trimmedUsername: string;
-  usernameChanged: boolean;
-};
-
 type PasswordUpdateBody = {
   username?: string;
   currentPassword?: string;
   newPassword?: string;
 };
-
-function getSaveValidationError(input: SaveValidationInput) {
-  if (!input.usernameChanged && !input.passwordChanged) {
-    return { color: "yellow", message: "没有需要保存的更改" };
-  }
-  if (input.usernameChanged && !input.trimmedUsername) {
-    return {
-      color: "red",
-      title: "用户名不能为空",
-      message: "如需修改用户名，请输入 3-32 位英文字母、数字或下划线。",
-    };
-  }
-  if (!input.accountHasPassword && !input.passwordChanged) {
-    return {
-      color: "red",
-      title: "请先设置密码",
-      message: "首次设置用户名时也需要同时设置密码。",
-    };
-  }
-  if (input.accountHasPassword && !input.currentPassword) {
-    return {
-      color: "red",
-      title: "请输入当前密码",
-      message: "修改用户名或密码需要验证当前密码。",
-    };
-  }
-  return null;
-}
 
 function buildPasswordUpdateBody(input: {
   currentPassword: string;
@@ -190,6 +158,7 @@ function OfflineAccountActions({
 function PasswordSettingsForm({
   accountHasPassword,
   accountUsername,
+  initialUsername,
   currentPassword,
   newPassword,
   savingPassword,
@@ -200,6 +169,7 @@ function PasswordSettingsForm({
 }: {
   accountHasPassword: boolean;
   accountUsername: string;
+  initialUsername: string;
   currentPassword: string;
   newPassword: string;
   savingPassword: boolean;
@@ -208,13 +178,21 @@ function PasswordSettingsForm({
   onNewPasswordChange: (value: string) => void;
   onSavePassword: () => void;
 }) {
+  const usernameChanged =
+    accountUsername.trim().toLowerCase() !== initialUsername;
+  const usernameError = usernameChanged
+    ? getAccountUsernameError(accountUsername)
+    : null;
+  const newPasswordError = getAccountPasswordError(newPassword);
+
   return (
     <SimpleGrid cols={{ base: 1, sm: accountHasPassword ? 3 : 2 }} spacing="xs">
       <TextInput
         label="自定义用户名"
-        placeholder="可选，用于密码登录"
+        placeholder="3–32 位字母、数字或下划线"
         autoComplete="username"
         value={accountUsername}
+        error={usernameError}
         onChange={(event) => onAccountUsernameChange(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !savingPassword) {
@@ -227,6 +205,9 @@ function PasswordSettingsForm({
           label="当前密码"
           autoComplete="current-password"
           value={currentPassword}
+          error={
+            currentPassword.length > 72 ? "当前密码长度不能超过 72 位" : null
+          }
           onChange={(event) =>
             onCurrentPasswordChange(event.currentTarget.value)
           }
@@ -242,13 +223,14 @@ function PasswordSettingsForm({
         label={accountHasPassword ? "新密码" : "设置密码"}
         autoComplete="new-password"
         value={newPassword}
+        error={newPasswordError}
         onChange={(event) => onNewPasswordChange(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !savingPassword) {
             onSavePassword();
           }
         }}
-        placeholder={accountHasPassword ? "不修改密码可留空" : "至少 8 位"}
+        placeholder={accountHasPassword ? "留空则不修改（8–72 位）" : "8–72 位"}
       />
     </SimpleGrid>
   );
@@ -448,10 +430,10 @@ export function AccountSettingsSection({
     const normalizedUsername = trimmedUsername.toLowerCase();
     const usernameChanged = normalizedUsername !== initialUsername;
     const passwordChanged = newPassword.length > 0;
-    const validationError = getSaveValidationError({
+    const validationError = validatePasswordSettingsInput({
       accountHasPassword,
       currentPassword,
-      normalizedUsername,
+      newPassword,
       passwordChanged,
       trimmedUsername,
       usernameChanged,
@@ -553,6 +535,7 @@ export function AccountSettingsSection({
               <PasswordSettingsForm
                 accountHasPassword={accountHasPassword}
                 accountUsername={accountUsername}
+                initialUsername={initialUsername}
                 currentPassword={currentPassword}
                 newPassword={newPassword}
                 savingPassword={savingPassword}
