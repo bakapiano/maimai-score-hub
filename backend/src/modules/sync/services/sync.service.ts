@@ -416,6 +416,7 @@ function mergeScoreObservation(
   fresh: ScoreObservation,
 ): ScoreSnapshot {
   const score = fresh.score === undefined ? (old?.score ?? null) : fresh.score;
+  const fc = fresh.fc === undefined ? (old?.fc ?? null) : fresh.fc;
   const achievement = normalizeAchievement(score);
   const base: Omit<ScoreSnapshot, 'observedAt'> = {
     musicId: fresh.musicId,
@@ -426,11 +427,11 @@ function mergeScoreObservation(
     dxScore:
       fresh.dxScore === undefined ? (old?.dxScore ?? null) : fresh.dxScore,
     score,
-    fc: fresh.fc === undefined ? (old?.fc ?? null) : fresh.fc,
+    fc,
     fs: fresh.fs === undefined ? (old?.fs ?? null) : fresh.fs,
     rating:
       fresh.detailLevel !== null && achievement !== null
-        ? getRating(fresh.detailLevel, achievement)
+        ? getRating(fresh.detailLevel, achievement, fc)
         : null,
   };
   if (old && !hasScoreDataChanged(old, base)) {

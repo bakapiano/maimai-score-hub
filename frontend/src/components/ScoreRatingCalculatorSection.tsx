@@ -63,6 +63,7 @@ const RANK_ASSET: Record<string, string> = {
 type RatingThreshold = {
   achievement: number;
   rating: number;
+  isAp?: boolean;
 };
 
 function getRatingCoefficient(achievement: number) {
@@ -75,13 +76,18 @@ function getRatingCoefficient(achievement: number) {
   return RATING_COEFFICIENT_TABLE[RATING_COEFFICIENT_TABLE.length - 1][1];
 }
 
-function calculateDxRating(chartConstant: number, achievement: number) {
-  return Math.floor(
-    getRatingCoefficient(achievement) *
+function calculateDxRating(
+  chartConstant: number,
+  achievement: number,
+  isAp = false,
+) {
+  const base = Math.floor(
+    (getRatingCoefficient(achievement) *
       chartConstant *
-      Math.min(100.5, achievement) /
+      Math.min(100.5, achievement)) /
       100,
   );
+  return base + (isAp && achievement >= 100 ? 1 : 0);
 }
 
 function buildRatingThresholds(chartConstant: number): RatingThreshold[] {
@@ -97,7 +103,17 @@ function buildRatingThresholds(chartConstant: number): RatingThreshold[] {
     }
   }
 
-  return thresholds.sort((a, b) => b.achievement - a.achievement);
+  const apMaxRating = calculateDxRating(chartConstant, 100.5, true);
+  if (apMaxRating > previousRating) {
+    thresholds.push({ achievement: 100.5, rating: apMaxRating, isAp: true });
+  }
+
+  return thresholds.sort(
+    (a, b) =>
+      b.rating - a.rating ||
+      b.achievement - a.achievement ||
+      Number(Boolean(b.isAp)) - Number(Boolean(a.isAp)),
+  );
 }
 
 function getChartConstant(scoreData: DetailedMusicScoreCardProps) {
@@ -167,50 +183,65 @@ export function ScoreRatingCalculatorSection({
             </Text>
           </Paper>
         ) : (
-          <Box className={classes.ratingThresholdTableWrap}>
-            <Table
-              striped
-              highlightOnHover
-              withTableBorder
-              horizontalSpacing="sm"
-              verticalSpacing={4}
-              stickyHeader
-            >
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>最低达成率</Table.Th>
-                  <Table.Th>Rating</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {thresholds.map((threshold) => {
-                  const rank = getRankFromAchievement(threshold.achievement);
-                  return (
-                    <Table.Tr key={`${threshold.rating}:${threshold.achievement}`}>
-                      <Table.Td>
-                        <Group gap="xs" wrap="nowrap">
-                          <Image
-                            src={`${RANK_ASSET_BASE}/${RANK_ASSET[rank]}`}
-                            alt={rank}
-                            className={classes.ratingThresholdRankImage}
-                          />
-                          <Text size="sm">
-                            {threshold.achievement.toFixed(4)}%
-                          </Text>
-                        </Group>
-                      </Table.Td>
-                      <Table.Td>
-                        <Badge variant="light" color="blue">
-                          {threshold.rating}
-                          （+{Math.max(0, threshold.rating - ratingBaseline)}）
-                        </Badge>
-                      </Table.Td>
-                    </Table.Tr>
-                  );
-                })}
-              </Table.Tbody>
-            </Table>
-          </Box>
+          <Stack gap="xs">
+            <Text size="xs" c="dimmed">
+              达成 AP / AP+ 时，100.0000% 及以上档位单曲 Rating 额外 +1
+            </Text>
+            <Box className={classes.ratingThresholdTableWrap}>
+              <Table
+                striped
+                highlightOnHover
+                withTableBorder
+                horizontalSpacing="sm"
+                verticalSpacing={4}
+                stickyHeader
+              >
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>最低达成率</Table.Th>
+                    <Table.Th>Rating</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {thresholds.map((threshold) => {
+                    const rank = getRankFromAchievement(threshold.achievement);
+                    return (
+                      <Table.Tr
+                        key={`${threshold.rating}:${threshold.achievement}:${threshold.isAp ? "ap" : "base"}`}
+                      >
+                        <Table.Td>
+                          <Group gap="xs" wrap="nowrap">
+                            <Image
+                              src={`${RANK_ASSET_BASE}/${RANK_ASSET[rank]}`}
+                              alt={rank}
+                              className={classes.ratingThresholdRankImage}
+                            />
+                            <Text size="sm">
+                              {threshold.achievement.toFixed(4)}%
+                            </Text>
+                            {threshold.isAp ? (
+                              <Badge size="xs" variant="light" color="orange">
+                                AP
+                              </Badge>
+                            ) : null}
+                          </Group>
+                        </Table.Td>
+                        <Table.Td>
+                          <Badge
+                            variant="light"
+                            color={threshold.isAp ? "orange" : "blue"}
+                          >
+                            {threshold.rating}
+                            （+{Math.max(0, threshold.rating - ratingBaseline)}）
+                          </Badge>
+                        </Table.Td>
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </Box>
+          </Stack>
         )}
       </Collapse>
     </Stack>

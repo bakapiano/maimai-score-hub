@@ -99,7 +99,20 @@ export function normalizeAchievement(
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function getRating(level: number, achv: number) {
+export function isApFc(fc: string | null | undefined): boolean {
+  if (!fc) {
+    return false;
+  }
+  const normalized = fc.trim().toLowerCase();
+  return (
+    normalized === 'ap' ||
+    normalized === 'app' ||
+    normalized === 'ap+' ||
+    normalized === 'applus'
+  );
+}
+
+export function getRating(level: number, achv: number, fc?: string | null) {
   const achievement = Math.min(achv, RANK_SSS_PLUS.minAchv);
   const rank = getRankByAchievement(achievement);
   if (!rank) {
@@ -107,8 +120,10 @@ export function getRating(level: number, achv: number) {
   }
 
   const positiveLv = Math.abs(level);
-  if (rank.maxAchv && rank.maxFactor && rank.maxAchv === achv) {
-    return Math.floor(positiveLv * rank.maxAchv * rank.maxFactor);
-  }
-  return Math.floor(positiveLv * achievement * rank.factor);
+  const base =
+    rank.maxAchv && rank.maxFactor && rank.maxAchv === achv
+      ? Math.floor(positiveLv * rank.maxAchv * rank.maxFactor)
+      : Math.floor(positiveLv * achievement * rank.factor);
+  const apBonus = achievement >= 100 && isApFc(fc) ? 1 : 0;
+  return base + apBonus;
 }

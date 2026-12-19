@@ -1,4 +1,4 @@
-import { buildB50RatingSummary } from './rating';
+import { buildB50RatingSummary, getRating, isApFc } from './rating';
 
 describe('buildB50RatingSummary', () => {
   it('sums the best 15 new charts and best 35 old charts', () => {
@@ -93,5 +93,38 @@ describe('buildB50RatingSummary', () => {
     expect(buildB50RatingSummary(scores, new Set(['10001'])).totalSum).toBe(
       200,
     );
+  });
+});
+
+describe('getRating (2027 / CiRCLE AP +1 bonus)', () => {
+  it('adds +1 rating for AP and AP+ at achievement >= 100%', () => {
+    expect(getRating(13.4, 100.5)).toBe(301);
+    expect(getRating(13.4, 100.5, null)).toBe(301);
+    expect(getRating(13.4, 100.5, 'fc')).toBe(301);
+    expect(getRating(13.4, 100.5, 'fcp')).toBe(301);
+    expect(getRating(13.4, 100.5, 'ap')).toBe(302);
+    expect(getRating(13.4, 100.5, 'app')).toBe(302);
+    expect(getRating(13.4, 100.5, 'AP+')).toBe(302);
+
+    // SSS / 100.0000% AP also receives +1
+    expect(getRating(13.5, 100.0)).toBe(291);
+    expect(getRating(13.5, 100.0, 'ap')).toBe(292);
+    expect(getRating(13.5, 100.4999)).toBe(301);
+    expect(getRating(13.5, 100.4999, 'ap')).toBe(302);
+  });
+
+  it('does not add AP bonus when achievement is below 100%', () => {
+    expect(getRating(13.5, 99.9999, 'ap')).toBe(getRating(13.5, 99.9999));
+    expect(getRating(13.5, 98.0, 'app')).toBe(getRating(13.5, 98.0));
+  });
+
+  it('recognizes AP / AP+ combo strings', () => {
+    expect(isApFc('ap')).toBe(true);
+    expect(isApFc('app')).toBe(true);
+    expect(isApFc('ap+')).toBe(true);
+    expect(isApFc('applus')).toBe(true);
+    expect(isApFc('fc')).toBe(false);
+    expect(isApFc('fcp')).toBe(false);
+    expect(isApFc(null)).toBe(false);
   });
 });

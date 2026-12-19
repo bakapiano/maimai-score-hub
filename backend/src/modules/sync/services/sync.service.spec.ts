@@ -620,7 +620,7 @@ function storedScore(): SyncScore {
     dxScore: '1500',
     fc: 'app',
     fs: 'fdxp',
-    rating: getRating(13.5, 100.5),
+    rating: getRating(13.5, 100.5, 'app'),
     isNew: false,
     observedAt: new Date('2026-09-01T00:00:00Z'),
   };
@@ -961,7 +961,7 @@ describe('SyncService initial score commit & changed-only UPSERT', () => {
     expect(harness.userScoreUpsertBatches[0][0].achievement).toBe(1005000);
     expect(harness.scoreChangeBatches).toHaveLength(1);
     expect(harness.ratingUpdates).toEqual([
-      { rating: getRating(13.5, 100.5), scoreVersion: 0 },
+      { rating: getRating(13.5, 100.5, 'app'), scoreVersion: 0 },
     ]);
     expect(harness.redis!.setJson).toHaveBeenCalledTimes(1);
 
@@ -1093,7 +1093,7 @@ describe('SyncService manual score updates', () => {
           score: '100.5000%',
           dxScore: '1234',
           fc: 'app',
-          rating: getRating(13.5, 100.5),
+          rating: getRating(13.5, 100.5, 'app'),
         }),
         expect.objectContaining({
           musicId: '18',
@@ -1161,7 +1161,7 @@ describe('SyncService manual score updates', () => {
       dxScore: '1100',
       fc: 'app',
       fs: 'fdxp',
-      rating: getRating(13.5, 100.5),
+      rating: getRating(13.5, 100.5, 'app'),
     });
   });
 
@@ -1206,7 +1206,7 @@ describe('SyncService manual score updates', () => {
           score: '100.5000%',
           fc: 'app',
           fs: 'fdxp',
-          rating: getRating(13.5, 100.5),
+          rating: getRating(13.5, 100.5, 'app'),
           isNew: false,
           observedAt: new Date('2026-08-21T00:00:00.000Z'),
         },
@@ -1291,7 +1291,7 @@ describe('SyncService targeted FC/FS update_score results', () => {
     });
     expect(harness.scoreChangeBatches[0][0]).toMatchObject({
       sourceType: 'auto_update_fcfs',
-      changedFields: ['fc', 'fs'],
+      changedFields: ['fc', 'fs', 'rating'],
     });
   });
 
@@ -1329,7 +1329,7 @@ describe('SyncService targeted FC/FS update_score results', () => {
     expect(harness.currentScores()[0]).toMatchObject({
       dxScore: '1019',
       score: '100.7833%',
-      rating: getRating(13.5, 100.7833),
+      rating: getRating(13.5, 100.7833, 'ap'),
       fc: 'ap',
       fs: 'fdx',
     });
@@ -1956,7 +1956,7 @@ describe('SyncService last-submitted partial observations', () => {
         rating: getRating(13.5, 100.5),
       });
       expect(harness.scoreChangeBatches[0][0]).toMatchObject({
-        changedFields: ['fc', 'fs'],
+        changedFields: ['fc', 'fs', 'rating'],
         fcRankDelta: -4,
         fsRankDelta: -4,
       });
