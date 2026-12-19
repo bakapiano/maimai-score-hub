@@ -248,18 +248,29 @@ function MetadataItem({ icon, label, value }: MetadataItemView) {
 
 function ScoreStat({
   label,
+  headerRight,
   value,
   detail,
 }: {
   label: string;
+  headerRight?: ReactNode;
   value: ReactNode;
   detail?: ReactNode;
 }) {
   return (
     <Paper className={classes.statTile} withBorder>
-      <Text size="xs" c="dimmed">
-        {label}
-      </Text>
+      <Group
+        justify="space-between"
+        align="center"
+        gap="xs"
+        wrap="nowrap"
+        className={classes.statHeader}
+      >
+        <Text size="xs" c="dimmed">
+          {label}
+        </Text>
+        {headerRight}
+      </Group>
       <Text component="div" fw={400} className={classes.statValue}>
         {value}
       </Text>
@@ -388,11 +399,9 @@ function AchievementRow({
 
 function DxScoreValue({
   dxScore,
-  dxStar,
   maxDxScore,
 }: {
   dxScore: number | null;
-  dxStar: number | null;
   maxDxScore: number | null;
 }) {
   if (dxScore === null) {
@@ -400,24 +409,15 @@ function DxScoreValue({
   }
 
   return (
-    <Group gap="xs" wrap="nowrap" className={classes.dxScoreLine}>
-      <Text span inherit>
-        <NumberFormatter value={dxScore} thousandSeparator />
-        {maxDxScore !== null ? (
-          <>
-            {" "}
-            / <NumberFormatter value={maxDxScore} thousandSeparator />
-          </>
-        ) : null}
-      </Text>
-      {dxStar !== null && dxStar > 0 ? (
-        <Image
-          src={`${ASSET_BASE}/UI_GAM_Gauge_DXScoreIcon_0${dxStar}.png`}
-          alt={`${dxStar} 星`}
-          className={classes.dxStarIcon}
-        />
+    <Text span inherit className={classes.dxScoreLine}>
+      <NumberFormatter value={dxScore} thousandSeparator />
+      {maxDxScore !== null ? (
+        <Text span className={classes.dxScoreMax}>
+          {" / "}
+          <NumberFormatter value={maxDxScore} thousandSeparator />
+        </Text>
       ) : null}
-    </Group>
+    </Text>
   );
 }
 
@@ -432,6 +432,15 @@ function StatsGrid({
   maxDxScore: number | null;
   scoreData: DetailedMusicScoreCardProps;
 }) {
+  const dxStarBadge =
+    dxScore !== null && dxStar !== null && dxStar > 0 ? (
+      <Image
+        src={`${ASSET_BASE}/UI_GAM_Gauge_DXScoreIcon_0${dxStar}.png`}
+        alt={`${dxStar} 星`}
+        className={classes.dxStarIcon}
+      />
+    ) : null;
+
   return (
     <SimpleGrid cols={{ base: 2, xs: 2 }} spacing="sm">
       <ScoreStat
@@ -442,13 +451,8 @@ function StatsGrid({
       />
       <ScoreStat
         label="DX 分数"
-        value={
-          <DxScoreValue
-            dxScore={dxScore}
-            dxStar={dxStar}
-            maxDxScore={maxDxScore}
-          />
-        }
+        headerRight={dxStarBadge}
+        value={<DxScoreValue dxScore={dxScore} maxDxScore={maxDxScore} />}
       />
     </SimpleGrid>
   );
