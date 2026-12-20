@@ -45,6 +45,8 @@ interface ResolveOptions {
   onStage?: (stage: CabinetIdentityMatchStage) => void | Promise<void>;
 }
 
+const IDENTITY_RATING_TOLERANCE = 50;
+
 /** Shared slow-path identity resolver used by QR login and QR binding. */
 @Injectable()
 export class CabinetIdentityMatcherService {
@@ -207,52 +209,61 @@ export class CabinetIdentityMatcherService {
     identity: PreparedCabinetIdentity,
     options: ResolveOptions,
   ): Promise<string> {
-    await options.onStage?.('adding_rival');
-    const rival = await this.sdgb.addRival(
-      {
-        botCabinetUserId: identity.bot.cabinetUserId,
-        targetCabinetUserId: identity.cabinetUserId,
-      },
-      {
-        tag: `${options.tagPrefix}-add:${identity.cabinetUserId}`,
-        timeoutMs: 60_000,
-        priority: DXNET_PRIORITY.immediate,
-      },
-    );
-    this.logger.log(
-      `${options.context} addRival rc1=${rival.returnCode1} rc2=${rival.returnCode2}`,
-    );
-    const triggeredAt = new Date();
-
-    await options.onStage?.('waiting_snapshot');
-    const refreshJob = await this.jobs.create({
-      friendCode: identity.bot.friendCode,
-      jobType: 'get_full_friend_list',
-      source: options.source ?? 'qr_login',
-      botUserFriendCode: identity.bot.friendCode,
-      cancelActiveJobs: false,
-    });
-    this.logger.log(
-      `${options.context} dispatched full friend-list refresh job=${refreshJob.jobId} bot=${identity.bot.friendCode}`,
-    );
-
-    const snap = await this.pollFreshSnapshot(
-      identity.bot.friendCode,
-      triggeredAt,
-    );
-    if (!snap?.updatedAt) {
-      throw new Error(
-        '未在超时时间内拿到 bot 最新好友列表快照（worker 未上报），请稍后重试',
+    try {
+      await options.onStage?.('adding_rival');
+      const rival = await this.sdgb.addRival(
+        {
+          botCabinetUserId: identity.bot.cabinetUserId,
+          targetCabinetUserId: identity.cabinetUserId,
+        },
+        {
+          tag: `${options.tagPrefix}-add:${identity.cabinetUserId}`,
+          timeoutMs: 60_000,
+          priority: DXNET_PRIORITY.immediate,
+        },
       );
+      this.logger.log(
+        `${options.context} addRival rc1=${rival.returnCode1} rc2=${rival.returnCode2}`,
+      );
+      const triggeredAt = new Date();
+
+      await options.onStage?.('waiting_snapshot');
+      const refreshJob = await this.jobs.create({
+        friendCode: identity.bot.friendCode,
+        jobType: 'get_full_friend_list',
+        source: options.source ?? 'qr_login',
+        botUserFriendCode: identity.bot.friendCode,
+        cancelActiveJobs: false,
+      });
+      this.logger.log(
+        `${options.context} dispatched full friend-list refresh job=${refreshJob.jobId} bot=${identity.bot.friendCode}`,
+      );
+
+      const snap = await this.pollFreshSnapshot(
+        identity.bot.friendCode,
+        triggeredAt,
+      );
+      if (!snap?.updatedAt) {
+        throw new Error(
+          '未在超时时间内拿到 bot 最新好友列表快照（worker 未上报），请稍后重试',
+        );
+      }
+      this.logger.log(
+        `${options.context} snapshot updatedAt=${snap.updatedAt.toISOString()} friends=${snap.friends.length}`,
+      );
+      return this.findUniqueFriendCode(
+        snap.friends,
+        identity.rivalName,
+        identity.rating,
+      );
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `${options.context} resolveFriendCode failed purpose=${options.source ?? 'qr_login'} cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} bot=${identity.bot.friendCode} error=${errorMessage}`,
+      );
+      throw error;
     }
-    this.logger.log(
-      `${options.context} snapshot updatedAt=${snap.updatedAt.toISOString()} friends=${snap.friends.length}`,
-    );
-    return this.findUniqueFriendCode(
-      snap.friends,
-      identity.rivalName,
-      identity.rating,
-    );
   }
 
   private async pollFreshSnapshot(botFriendCode: string, triggeredAt: Date) {
@@ -284,29 +295,91 @@ export class CabinetIdentityMatcherService {
     rating: number,
   ): string {
     const normalizedRivalName = rivalName.trim();
-    const matches = friends.filter(
-      (candidate) =>
-        (candidate.userName ?? '').trim() === normalizedRivalName &&
-        candidate.rating === rating,
+    const nameMatches = friends.filter(
+      (candidate) => (candidate.userName ?? '').trim() === normalizedRivalName,
     );
-    if (matches.length === 0) {
-      const sample = friends
-        .slice(0, 5)
+
+    // Tier 1: exact (name, rating) match.
+    const exactMatches = nameMatches.filter(
+      (candidate) => candidate.rating === rating,
+    );
+    if (exactMatches.length === 1) {
+      return exactMatches[0].friendCode;
+    }
+    if (exactMatches.length > 1) {
+      const candidates = exactMatches
         .map(
           (candidate) =>
             `${candidate.friendCode}(${candidate.userName}|${candidate.rating})`,
         )
         .join(', ');
+      this.logger.warn(
+        `identity match failed reason=ambiguous_exact_match name=${normalizedRivalName} computedRating=${rating} count=${exactMatches.length} candidates=[${candidates}]`,
+      );
       throw new Error(
-        `bot 好友列表里未找到 name=${rivalName} rating=${rating} 的记录 (sample: ${sample})`,
+        `候选好友里找到 ${exactMatches.length} 个 name=${rivalName} rating=${rating} 的记录，请使用 friendCode 登录`,
       );
     }
-    if (matches.length > 1) {
+
+    // Tier 2: tolerant match within ±50 rating (covers AP/AP+ +1 bonuses
+    // unavailable in SDGB scanQr music payloads).
+    const tolerantMatches = nameMatches.filter(
+      (candidate) =>
+        candidate.rating !== null &&
+        Number.isFinite(candidate.rating) &&
+        Math.abs(candidate.rating - rating) <= IDENTITY_RATING_TOLERANCE,
+    );
+    if (tolerantMatches.length === 1) {
+      const matched = tolerantMatches[0];
+      const matchedRating = matched.rating!;
+      const diff = matchedRating - rating;
+      this.logger.log(
+        `identity tolerant match name=${normalizedRivalName} computedRating=${rating} matchedRating=${matchedRating} diff=${diff >= 0 ? `+${diff}` : diff} friendCode=${matched.friendCode}`,
+      );
+      return matched.friendCode;
+    }
+    if (tolerantMatches.length > 1) {
+      const candidates = tolerantMatches
+        .map(
+          (candidate) =>
+            `${candidate.friendCode}(${candidate.userName}|${candidate.rating}|diff=${(candidate.rating ?? 0) - rating})`,
+        )
+        .join(', ');
+      this.logger.warn(
+        `identity match failed reason=ambiguous_tolerant_match name=${normalizedRivalName} computedRating=${rating} tolerance=${IDENTITY_RATING_TOLERANCE} count=${tolerantMatches.length} candidates=[${candidates}]`,
+      );
       throw new Error(
-        `候选好友里找到 ${matches.length} 个 name=${rivalName} rating=${rating} 的记录，请使用 friendCode 登录`,
+        `候选好友里找到 ${tolerantMatches.length} 个 name=${rivalName} rating≈${rating}(±${IDENTITY_RATING_TOLERANCE}) 的记录，请使用 friendCode 登录`,
       );
     }
-    return matches[0].friendCode;
+
+    const hasRatingMismatch = nameMatches.some(
+      (candidate) =>
+        candidate.rating !== null &&
+        Number.isFinite(candidate.rating) &&
+        Math.abs(candidate.rating - rating) > IDENTITY_RATING_TOLERANCE,
+    );
+    const reason = hasRatingMismatch ? 'rating_mismatch' : 'name_not_found';
+    const sample = friends
+      .slice(0, 5)
+      .map(
+        (candidate) =>
+          `${candidate.friendCode}(${candidate.userName}|${candidate.rating})`,
+      )
+      .join(', ');
+    const nameMatchSample = nameMatches
+      .slice(0, 5)
+      .map(
+        (candidate) =>
+          `${candidate.friendCode}(${candidate.userName}|${candidate.rating})`,
+      )
+      .join(', ');
+    this.logger.warn(
+      `identity match failed reason=${reason} name=${normalizedRivalName} computedRating=${rating} tolerance=${IDENTITY_RATING_TOLERANCE} friendsCount=${friends.length} nameMatches=[${nameMatchSample}] sample=[${sample}]`,
+    );
+    throw new Error(
+      `bot 好友列表里未找到 name=${rivalName} rating=${rating}(±${IDENTITY_RATING_TOLERANCE}) 的记录 (sample: ${sample})`,
+    );
   }
 
   /** Map cabinet observations to the shared current-catalog B50 calculation. */
@@ -343,7 +416,12 @@ export class CabinetIdentityMatcherService {
         if (detailLevel === null) {
           continue;
         }
-        const rowRating = getRating(detailLevel, detail.achievement / 10_000);
+        const fc = detail.achievement === 1010000 ? 'app' : undefined;
+        const rowRating = getRating(
+          detailLevel,
+          detail.achievement / 10_000,
+          fc,
+        );
         if (!Number.isFinite(rowRating) || rowRating <= 0) {
           continue;
         }

@@ -210,15 +210,16 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     // Fire and forget — FE polls.
     this.runSlowPath(attemptId, identity).catch((err) => {
       this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'slow_path_failed');
-      this.logger.error(
-        `QR-login slow path attemptId=${attemptId} crashed: ${err instanceof Error ? err.message : err}`,
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `QR-login slow path failed attemptId=${attemptId} purpose=login cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} bot=${identity.bot.friendCode} error=${errorMessage}`,
       );
       // Best effort: persist the failure so polling FE sees it.
       this.pg.db
         .update(qrLoginAttempts)
         .set({
           status: 'failed',
-          error: err instanceof Error ? err.message : String(err),
+          error: errorMessage,
         })
         .where(eq(qrLoginAttempts.id, attemptId))
         .catch(() => {});
@@ -521,8 +522,12 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     const job = await this.jobs.getWorker(attempt.dxnetJobId);
     await this.syncClaimAttemptProgress(attempt, job);
     if (job.status === 'failed' || job.status === 'canceled') {
+      const errorMessage = job.error ?? 'DXNet identity job failed';
+      this.logger.warn(
+        `QR-identity attemptId=${attempt.id} failed purpose=${attempt.purpose} cabinetUserId=${attempt.cabinetUserId} rivalName=${attempt.rivalName} computedRating=${attempt.computedRating} bot=${job.botUserFriendCode ?? attempt.botUserFriendCode} reason=dxnet_identity_failed error=${errorMessage}`,
+      );
       await this.setAttemptStatus(attempt.id, 'failed', {
-        error: job.error ?? 'DXNet identity job failed',
+        error: errorMessage,
       });
       this.recordAttemptFailure(attempt.purpose, 'dxnet_identity_failed');
       return;
@@ -593,14 +598,21 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
         new Date(job.updatedAt).getTime(),
       );
       if (Date.now() - snapshotWaitStartedAt > 90_000) {
+        const timeoutError = '未在超时时间内拿到可确认身份的好友列表快照';
+        this.logger.warn(
+          `QR-identity attemptId=${current.id} failed purpose=${current.purpose} cabinetUserId=${current.cabinetUserId} rivalName=${current.rivalName} computedRating=${current.computedRating} bot=${current.botUserFriendCode} reason=snapshot_timeout error=${timeoutError}`,
+        );
         await this.setAttemptStatus(attempt.id, 'failed', {
-          error: '未在超时时间内拿到可确认身份的好友列表快照',
+          error: timeoutError,
         });
         this.recordAttemptFailure(current.purpose, 'snapshot_timeout');
       }
       return;
     }
     if (resolved.kind === 'failed') {
+      this.logger.warn(
+        `QR-identity attemptId=${current.id} failed purpose=${current.purpose} cabinetUserId=${current.cabinetUserId} rivalName=${current.rivalName} computedRating=${current.computedRating} bot=${current.botUserFriendCode} reason=identity_match_failed error=${resolved.error}`,
+      );
       await this.setAttemptStatus(attempt.id, 'failed', {
         error: resolved.error,
       });
@@ -645,6 +657,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     friendCode: string,
   ): Promise<void> {
     if (friendCode !== current.expectedFriendCode) {
+      this.logger.warn(
+        `QR-identity attemptId=${current.id} failed purpose=${current.purpose} cabinetUserId=${current.cabinetUserId} rivalName=${current.rivalName} computedRating=${current.computedRating} expectedFriendCode=${current.expectedFriendCode} resolvedFriendCode=${friendCode} reason=friend_code_mismatch`,
+      );
       await this.setAttemptStatus(current.id, 'failed', {
         error: '二维码反查出的好友码与当前登录账号不一致',
       });
