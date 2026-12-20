@@ -51,7 +51,6 @@ import { UsersService } from '../../users/services/users.service';
 import { AutoUpdateActivityService } from './auto-update-activity.service';
 import { AutoUpdateDailyFullUpdateService } from './auto-update-daily-full-update.service';
 import { classifyRivalScoreChanges } from './auto-update-fc-probability';
-import { AutoUpdateFcfsWindowService } from './auto-update-fcfs-window.service';
 import {
   AutoUpdateSchedulerTimingService,
   countRivalDetails,
@@ -133,7 +132,6 @@ export class AutoUpdateSchedulerService
     private readonly pg: PgService,
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly activity: AutoUpdateActivityService,
-    private readonly fcfsWindow: AutoUpdateFcfsWindowService,
     private readonly dailyFullUpdate: AutoUpdateDailyFullUpdateService,
     private readonly leases: RedisLeaseService,
     @Optional() private readonly metrics?: MetricsService,
@@ -255,7 +253,6 @@ export class AutoUpdateSchedulerService
     return summary;
   }
 
-  // eslint-disable-next-line complexity
   async runSweep(signal?: AbortSignal): Promise<{
     totalUsers: number;
     triggered: number;
@@ -292,15 +289,6 @@ export class AutoUpdateSchedulerService
 
       const mapDue = await this.findDueMapStates(now);
       const mapResults = await this.runDueMapStates(mapDue, signal);
-      signal?.throwIfAborted();
-      const fcfsWindow = await this.fcfsWindow.run(now, signal).catch((err) => {
-        this.logger.warn(
-          `targeted FC/FS sweep failed: ${
-            err instanceof Error ? err.message : err
-          }`,
-        );
-        return null;
-      });
       signal?.throwIfAborted();
       const pendingFullReconciled = await this.reconcileSettledFullUpdateTasks(
         now,
@@ -343,7 +331,7 @@ export class AutoUpdateSchedulerService
         mapResults.filter((r) => r.action === 'failed').length;
 
       this.logger.log(
-        `rival-first auto-update sweep done: ${triggered} changed, ${skippedNoChange} unchanged, ${failed} failed (rivalDue=${due.length}, rivalProcessed=${results.length}, rivalDeferred=${due.length - results.length}, mapDue=${mapDue.length}, mapProcessed=${mapResults.length}, mapDeferred=${mapDue.length - mapResults.length}, fcfsWindow=${fcfsWindow?.windowKey ?? '-'}, fcfsChangedUsers=${fcfsWindow?.changedUsers ?? 0}, pendingFullReconciled=${pendingFullReconciled}, pendingFullActive=${pendingFullActive}, pendingFullLimit=${pendingFullDispatchLimit}, pendingFullDue=${pendingFullUpdate.due}, pendingFullCreated=${pendingFullUpdate.created}, pendingFullCovered=${pendingFullUpdate.coveredByActive}, pendingFullDeferred=${pendingFullUpdate.deferred}, pendingFullFailed=${pendingFullUpdate.failed}, dailyDate=${dailyFullUpdate?.businessDate ?? '-'}, dailyStaged=${dailyFullUpdate?.staged ?? 0}, dailyReconciled=${dailyFullUpdate?.reconciled ?? 0}, dailyDispatched=${dailyFullUpdate?.dispatched ?? 0}, dailyActive=${dailyFullUpdate?.activeDailyUpdateScores ?? 0}, dailyLimit=${dailyFullUpdate?.dispatchLimit ?? 0})`,
+        `rival-first auto-update sweep done: ${triggered} changed, ${skippedNoChange} unchanged, ${failed} failed (rivalDue=${due.length}, rivalProcessed=${results.length}, rivalDeferred=${due.length - results.length}, mapDue=${mapDue.length}, mapProcessed=${mapResults.length}, mapDeferred=${mapDue.length - mapResults.length}, pendingFullReconciled=${pendingFullReconciled}, pendingFullActive=${pendingFullActive}, pendingFullLimit=${pendingFullDispatchLimit}, pendingFullDue=${pendingFullUpdate.due}, pendingFullCreated=${pendingFullUpdate.created}, pendingFullCovered=${pendingFullUpdate.coveredByActive}, pendingFullDeferred=${pendingFullUpdate.deferred}, pendingFullFailed=${pendingFullUpdate.failed}, dailyDate=${dailyFullUpdate?.businessDate ?? '-'}, dailyStaged=${dailyFullUpdate?.staged ?? 0}, dailyReconciled=${dailyFullUpdate?.reconciled ?? 0}, dailyDispatched=${dailyFullUpdate?.dispatched ?? 0}, dailyActive=${dailyFullUpdate?.activeDailyUpdateScores ?? 0}, dailyLimit=${dailyFullUpdate?.dispatchLimit ?? 0})`,
       );
 
       return {
@@ -478,13 +466,6 @@ export class AutoUpdateSchedulerService
         lastAutoUpdateActivityAt: null,
         pendingFullUpdateAt: null,
         lastFcfsUpdateAt: null,
-        nextFcfsUpdateAt: null,
-        pendingFcfsMusicIds: [],
-        pendingFcfsWindowStart: null,
-        pendingFcfsWindowEnd: null,
-        pendingFcfsRequestedAt: null,
-        pendingFcfsCount: 0,
-        fcfsErrorCount: 0,
         pendingFastFcfsDiffs: [],
         pendingFastApDiffs: [],
         nextFastFcfsAt: null,

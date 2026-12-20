@@ -19,16 +19,6 @@ function getPositiveInt(config: ConfigService, key: string, fallback: number) {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }
 
-function getPositiveNumber(
-  config: ConfigService,
-  key: string,
-  fallback: number,
-) {
-  const raw = config.get<string | number>(key);
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 function getHour(config: ConfigService, key: string, fallback: number): number {
   const raw = config.get<string | number>(key);
   const parsed = Number(raw);
@@ -167,25 +157,16 @@ export class AutoUpdateSchedulerTimingService {
   readonly mapConcurrency: number;
   readonly rivalTimeoutMs: number;
   readonly mapTimeoutMs: number;
-  readonly fcfsCooldownMs: number;
   readonly fcfsClaimTimeoutMs: number;
-  readonly fcfsEnabled: boolean;
   readonly fastFcfsEnabled: boolean;
   readonly fastFcfsRatePerMinute: number;
   readonly fastFcfsMaxRatePerMinute: number;
   readonly fastFcfsL1BgJobsPerBot: number;
   readonly fastFcfsL2BgJobsPerBot: number;
   readonly fastFcfsRetryDelayMs: number;
-  readonly fcfsRatePerMinute: number;
   readonly fcfsBurst: number;
   readonly fcfsDrainIntervalMs: number;
   readonly fcfsDrainScanLimit: number;
-  readonly fcfsMaxMusicIdsPerJob: number;
-  readonly fcfsContinuationDelayMs: number;
-  readonly fcfsRequestsPerBotMinute: number;
-  readonly fcfsReservedRequestsPerMinute: number;
-  readonly fcfsP95RequestsPerJob: number;
-  readonly fcfsCapacityUtilization: number;
   readonly settledFullUpdateDelayMs: number;
   readonly settledFullUpdateRetryMs: number;
   readonly settledFullUpdateClaimTimeoutMs: number;
@@ -276,25 +257,10 @@ export class AutoUpdateSchedulerTimingService {
       'AUTO_UPDATE_MAP_TIMEOUT_MS',
       60_000,
     );
-    this.fcfsEnabled = getBoolean(
-      config,
-      'AUTO_UPDATE_TARGETED_FCFS_ENABLED',
-      false,
-    );
-    this.fcfsCooldownMs = getPositiveInt(
-      config,
-      'AUTO_UPDATE_FCFS_COOLDOWN_MS',
-      30 * MINUTE,
-    );
     this.fcfsClaimTimeoutMs = getPositiveInt(
       config,
       'AUTO_UPDATE_FCFS_CLAIM_TIMEOUT_MS',
       5 * MINUTE,
-    );
-    this.fcfsRatePerMinute = getPositiveInt(
-      config,
-      'AUTO_UPDATE_FCFS_RATE_PER_MINUTE',
-      8,
     );
     this.fcfsBurst = getPositiveInt(config, 'AUTO_UPDATE_FCFS_BURST', 2);
     this.fcfsDrainIntervalMs = getPositiveInt(
@@ -307,37 +273,6 @@ export class AutoUpdateSchedulerTimingService {
       'AUTO_UPDATE_FCFS_DRAIN_SCAN_LIMIT',
       32,
     );
-    this.fcfsMaxMusicIdsPerJob = getPositiveInt(
-      config,
-      'AUTO_UPDATE_FCFS_MAX_MUSIC_IDS_PER_JOB',
-      32,
-    );
-    this.fcfsContinuationDelayMs = getPositiveInt(
-      config,
-      'AUTO_UPDATE_FCFS_CONTINUATION_DELAY_MS',
-      5 * MINUTE,
-    );
-    this.fcfsRequestsPerBotMinute = getPositiveNumber(
-      config,
-      'AUTO_UPDATE_FCFS_REQUESTS_PER_BOT_MINUTE',
-      24,
-    );
-    this.fcfsReservedRequestsPerMinute = getPositiveNumber(
-      config,
-      'AUTO_UPDATE_FCFS_RESERVED_REQUESTS_PER_MINUTE',
-      12,
-    );
-    this.fcfsP95RequestsPerJob = getPositiveNumber(
-      config,
-      'AUTO_UPDATE_FCFS_P95_REQUESTS_PER_JOB',
-      7.8,
-    );
-    const utilizationPercent = getPositiveNumber(
-      config,
-      'AUTO_UPDATE_FCFS_CAPACITY_UTILIZATION_PERCENT',
-      80,
-    );
-    this.fcfsCapacityUtilization = Math.min(1, utilizationPercent / 100);
     this.settledFullUpdateDelayMs = getPositiveInt(
       config,
       'AUTO_UPDATE_SETTLED_FULL_UPDATE_DELAY_MS',
@@ -420,20 +355,6 @@ export class AutoUpdateSchedulerTimingService {
       this.dailyFullUpdateBatchLimit,
       Math.max(0, this.dailyFullUpdateMaxActive - active),
     );
-  }
-
-  fcfsRateForHealthyBots(healthyBotCount: number): number {
-    const bots = Number.isFinite(healthyBotCount)
-      ? Math.max(0, Math.floor(healthyBotCount))
-      : 0;
-    const requestBudget =
-      bots * this.fcfsRequestsPerBotMinute * this.fcfsCapacityUtilization -
-      this.fcfsReservedRequestsPerMinute;
-    const capacityRate = Math.max(
-      0,
-      Math.floor(requestBudget / this.fcfsP95RequestsPerJob),
-    );
-    return Math.min(this.fcfsRatePerMinute, capacityRate);
   }
 
   fastFcfsRateForHealthyBots(healthyBotCount: number): number {
@@ -594,9 +515,5 @@ export class AutoUpdateSchedulerTimingService {
 
   mapBackoffDelayMs(failureCount: number): number {
     return Math.min(HOUR, 5 * MINUTE * failureCount);
-  }
-
-  fcfsRetryDelayMs(failureCount: number): number {
-    return Math.min(6 * HOUR, 30 * MINUTE * failureCount);
   }
 }

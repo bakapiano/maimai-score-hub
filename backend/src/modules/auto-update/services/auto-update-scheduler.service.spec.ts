@@ -177,17 +177,6 @@ function createService(overrides?: {
     recordActivitySignal: jest.fn().mockResolvedValue(undefined),
     ...(overrides?.activity ?? {}),
   };
-  const fcfsWindow = {
-    run: jest.fn().mockResolvedValue({
-      windowKey: '2026-07-05T06:00',
-      changedUsers: 0,
-      reconciled: 0,
-      due: 0,
-      dispatched: 0,
-      deferred: 0,
-      failed: 0,
-    }),
-  };
   const dailyFullUpdate = {
     run: jest.fn().mockResolvedValue({
       businessDate: null,
@@ -227,7 +216,6 @@ function createService(overrides?: {
       pg as any,
       timing as any,
       activity as any,
-      fcfsWindow as any,
       dailyFullUpdate as any,
       {} as any,
       undefined,
@@ -250,7 +238,6 @@ function createService(overrides?: {
     sdgb,
     syncService,
     activity,
-    fcfsWindow,
     dailyFullUpdate,
   };
 }
@@ -266,7 +253,7 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     const mapStates = Array.from({ length: 240 }, (_, i) => ({
       friendCode: `m${i}`,
     }));
-    const { service, timing, fcfsWindow } = createService({
+    const { service, timing } = createService({
       stateSelects: [rivalStates, mapStates],
     });
     Object.assign(timing, {
@@ -305,7 +292,6 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     expect(map).toHaveBeenCalledTimes(240);
     expect(peakRival).toBe(16);
     expect(peakMap).toBe(8);
-    expect(fcfsWindow.run).toHaveBeenCalledTimes(1);
   });
 
   it('reaches Map and settlement with a full slow Rival backlog', async () => {
@@ -315,10 +301,9 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     const mapStates = Array.from({ length: 120 }, (_, i) => ({
       friendCode: `m${i}`,
     }));
-    const { service, updatedStates, fcfsWindow, dailyFullUpdate } =
-      createService({
-        stateSelects: [rivalStates, mapStates],
-      });
+    const { service, updatedStates, dailyFullUpdate } = createService({
+      stateSelects: [rivalStates, mapStates],
+    });
     const internal = service as any;
     jest.spyOn(internal, 'syncEnabledStates').mockResolvedValue(undefined);
     const rival = jest
@@ -343,7 +328,6 @@ describe('AutoUpdateSchedulerService probe fairness', () => {
     expect(summary.totalUsers).toBe(36);
     expect(summary.skippedNoChange).toBe(36);
     expect(summary.entries).toHaveLength(36);
-    expect(fcfsWindow.run).toHaveBeenCalledTimes(1);
     expect(dailyFullUpdate.run).toHaveBeenCalledTimes(1);
     expect(updatedStates).toHaveLength(0);
   });

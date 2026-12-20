@@ -797,10 +797,10 @@ describe('JobService sync DAU accounting', () => {
       'settled_full_update',
     ],
     [
-      'auto_update_fcfs_score_window',
-      { source: 'auto_update_fcfs_score_window' },
+      'auto_update_fast_fcfs',
+      { source: 'auto_update_fast_fcfs' },
       'auto_update',
-      'fcfs_score_update',
+      'fast_fcfs_update',
     ],
     ['routing.source=auto_update', null, 'auto_update', 'auto_update_score'],
   ])(
