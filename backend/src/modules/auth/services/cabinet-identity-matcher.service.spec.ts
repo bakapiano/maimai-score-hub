@@ -1,3 +1,4 @@
+import type { Logger } from '@nestjs/common';
 import {
   buildB50RatingSummary,
   type SdgbWorkerMusicEntry,
@@ -159,6 +160,18 @@ describe('CabinetIdentityMatcherService shared current-catalog B50', () => {
     await expect(
       service.prepareIdentity({ ...scan, music: [] }),
     ).rejects.toThrow('无法从机台成绩计算 rating');
+  });
+
+  it('grants AP+ (+1) rating bonus for 101.0000% (1010000) achievements in computeB50', async () => {
+    const { service, scan } = ratingHarness([
+      [1, 3, 1010000, 14.0, true],
+      [2, 3, 1009999, 14.0, false],
+    ]);
+    const identity = await service.prepareIdentity(scan);
+    const apPlusRating = getRating(14.0, 101.0, 'app');
+    const nonApRating = getRating(14.0, 100.9999);
+    expect(apPlusRating).toBe(nonApRating + 1);
+    expect(identity.rating).toBe(apPlusRating + nonApRating);
   });
 });
 
@@ -327,5 +340,262 @@ describe('CabinetIdentityMatcherService claim snapshot fencing', () => {
       friendCode: '644441758417004',
       botFriendCode: '999999999999999',
     });
+  });
+});
+
+const TOLERANCE_REFRESHED_AT = new Date('2026-12-20T00:00:00.000Z');
+
+function makeMatcherWithFriends(
+  friends: Array<{
+    friendCode: string;
+    userName: string | null;
+    rating: number | null;
+  }>,
+) {
+  const service = new CabinetIdentityMatcherService(
+    {} as never,
+    {} as never,
+    {
+      get: jest.fn().mockResolvedValue({
+        updatedAt: TOLERANCE_REFRESHED_AT,
+        friends,
+      }),
+    } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  const logger = (service as unknown as { logger: Logger }).logger;
+  const logSpy = jest.spyOn(logger, 'log').mockImplementation(() => undefined);
+  const warnSpy = jest
+    .spyOn(logger, 'warn')
+    .mockImplementation(() => undefined);
+  return { service, logSpy, warnSpy };
+}
+
+function makeToleranceAttempt(rivalName: string, computedRating: number) {
+  return {
+    id: 'attempt-tol',
+    status: 'waiting_snapshot',
+    purpose: 'login',
+    cabinetUserId: 1001,
+    rivalName,
+    computedRating,
+    botUserFriendCode: '999999999999999',
+    createdAt: TOLERANCE_REFRESHED_AT,
+    updatedAt: TOLERANCE_REFRESHED_AT,
+  } as const;
+}
+
+describe('CabinetIdentityMatcherService two-tier rating tolerance matches', () => {
+  it('prefers exact match over tolerant match when both exist', async () => {
+    const { service, logSpy, warnSpy } = makeMatcherWithFriends([
+      { friendCode: '111111111111111', userName: 'PLAYER', rating: 15_415 },
+      { friendCode: '222222222222222', userName: 'PLAYER', rating: 15_414 },
+    ]);
+
+    await expect(
+      service.resolveAttemptSnapshot(
+        makeToleranceAttempt('PLAYER', 15_414) as never,
+        TOLERANCE_REFRESHED_AT,
+      ),
+    ).resolves.toEqual({
+      kind: 'found',
+      friendCode: '222222222222222',
+      botFriendCode: '999999999999999',
+    });
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { diff: +1, matchedRating: 15_415, expectedDiffText: 'diff=+1' },
+    { diff: +50, matchedRating: 15_464, expectedDiffText: 'diff=+50' },
+    { diff: -50, matchedRating: 15_364, expectedDiffText: 'diff=-50' },
+  ])(
+    'matches uniquely within tolerance for diff=$diff and logs info',
+    async ({ matchedRating, expectedDiffText }) => {
+      const { service, logSpy, warnSpy } = makeMatcherWithFriends([
+        {
+          friendCode: '333333333333333',
+          userName: 'PLAYER',
+          rating: matchedRating,
+        },
+      ]);
+
+      await expect(
+        service.resolveAttemptSnapshot(
+          makeToleranceAttempt('PLAYER', 15_414) as never,
+          TOLERANCE_REFRESHED_AT,
+        ),
+      ).resolves.toEqual({
+        kind: 'found',
+        friendCode: '333333333333333',
+        botFriendCode: '999999999999999',
+      });
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining('name=PLAYER'),
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining('computedRating=15414'),
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`matchedRating=${matchedRating}`),
+      );
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining(expectedDiffText),
+      );
+      expect(warnSpy).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('CabinetIdentityMatcherService two-tier tolerance rejections', () => {
+  it('rejects ambiguous exact matches and logs reason=ambiguous_exact_match', async () => {
+    const { service, warnSpy } = makeMatcherWithFriends([
+      { friendCode: '111111111111111', userName: 'PLAYER', rating: 15_414 },
+      { friendCode: '222222222222222', userName: 'PLAYER', rating: 15_414 },
+    ]);
+
+    const result = await service.resolveAttemptSnapshot(
+      makeToleranceAttempt('PLAYER', 15_414) as never,
+      TOLERANCE_REFRESHED_AT,
+    );
+    expect(result.kind).toBe('failed');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('reason=ambiguous_exact_match'),
+    );
+  });
+
+  it.each([
+    { diff: +51, candidateRating: 15_465 },
+    { diff: -51, candidateRating: 15_363 },
+  ])(
+    'rejects diff=$diff outside ±50 tolerance and logs reason=rating_mismatch',
+    async ({ candidateRating }) => {
+      const { service, warnSpy } = makeMatcherWithFriends([
+        {
+          friendCode: '444444444444444',
+          userName: 'PLAYER',
+          rating: candidateRating,
+        },
+      ]);
+
+      const result = await service.resolveAttemptSnapshot(
+        makeToleranceAttempt('PLAYER', 15_414) as never,
+        TOLERANCE_REFRESHED_AT,
+      );
+      expect(result.kind).toBe('failed');
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('reason=rating_mismatch'),
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('name=PLAYER'),
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('computedRating=15414'),
+      );
+    },
+  );
+
+  it('rejects ambiguous tolerant matches (>1 candidate within ±50) and logs reason=ambiguous_tolerant_match', async () => {
+    const { service, warnSpy } = makeMatcherWithFriends([
+      { friendCode: '555555555555555', userName: 'PLAYER', rating: 15_415 },
+      { friendCode: '666666666666666', userName: 'PLAYER', rating: 15_420 },
+    ]);
+
+    const result = await service.resolveAttemptSnapshot(
+      makeToleranceAttempt('PLAYER', 15_414) as never,
+      TOLERANCE_REFRESHED_AT,
+    );
+    expect(result.kind).toBe('failed');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('reason=ambiguous_tolerant_match'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('555555555555555'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('666666666666666'),
+    );
+  });
+
+  it('logs reason=name_not_found when no candidate matches rivalName', async () => {
+    const { service, warnSpy } = makeMatcherWithFriends([
+      { friendCode: '777777777777777', userName: 'OTHER', rating: 15_414 },
+    ]);
+
+    const result = await service.resolveAttemptSnapshot(
+      makeToleranceAttempt('PLAYER', 15_414) as never,
+      TOLERANCE_REFRESHED_AT,
+    );
+    expect(result.kind).toBe('failed');
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('reason=name_not_found'),
+    );
+  });
+
+  it('ignores candidates with null rating in tolerant tier', async () => {
+    const { service, warnSpy } = makeMatcherWithFriends([
+      { friendCode: '888888888888888', userName: 'PLAYER', rating: null },
+    ]);
+
+    const result = await service.resolveAttemptSnapshot(
+      makeToleranceAttempt('PLAYER', 15_414) as never,
+      TOLERANCE_REFRESHED_AT,
+    );
+    expect(result.kind).toBe('failed');
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CabinetIdentityMatcherService resolveFriendCode failure logging', () => {
+  it('logs structured warning when resolveFriendCode fails', async () => {
+    const service = new CabinetIdentityMatcherService(
+      {
+        addRival: jest.fn().mockRejectedValue(new Error('sdgb timeout')),
+      } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const logger = (service as unknown as { logger: Logger }).logger;
+    const warnSpy = jest
+      .spyOn(logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await expect(
+      service.resolveFriendCode(
+        {
+          cabinetUserId: 123456,
+          rivalName: 'PLAYER',
+          rating: 15_414,
+          bot: { friendCode: '999999999999999', cabinetUserId: 999 },
+        },
+        {
+          tagPrefix: 'qr-login',
+          context: 'QR-login attemptId=test-1',
+          source: 'qr_login',
+        },
+      ),
+    ).rejects.toThrow('sdgb timeout');
+
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('purpose=qr_login'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('cabinetUserId=123456'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('rivalName=PLAYER'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('computedRating=15414'),
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('error=sdgb timeout'),
+    );
   });
 });

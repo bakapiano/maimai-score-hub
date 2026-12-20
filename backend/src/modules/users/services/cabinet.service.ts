@@ -137,15 +137,28 @@ export class CabinetService {
         });
         return { ok: false, pending: true, attemptId: started.attemptId };
       }
-      const identity = await this.identityMatcher.match(scan, {
-        tagPrefix: 'cabinet-bind',
-        context: `Cabinet-bind fc=${friendCode}`,
-        source: 'cabinet_binding',
-      });
+      let identity: Awaited<ReturnType<CabinetIdentityMatcherService['match']>>;
+      try {
+        identity = await this.identityMatcher.match(scan, {
+          tagPrefix: 'cabinet-bind',
+          context: `Cabinet-bind fc=${friendCode}`,
+          source: 'cabinet_binding',
+        });
+      } catch (error) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `bindByQr profile failed purpose=cabinet_binding fc=${friendCode} cabinetUserId=${scan.cabinetUserId} rivalName=${scan.rivalName} error=${errorMessage}`,
+        );
+        throw error;
+      }
       this.logger.log(
         `bindByQr profile fc=${friendCode} resolvedFc=${identity.friendCode} cabinetUserId=${scan.cabinetUserId}`,
       );
       if (identity.friendCode !== friendCode) {
+        this.logger.warn(
+          `bindByQr profile mismatch purpose=cabinet_binding fc=${friendCode} resolvedFc=${identity.friendCode} cabinetUserId=${scan.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating}`,
+        );
         return {
           ok: false,
           reason: 'mismatch',
