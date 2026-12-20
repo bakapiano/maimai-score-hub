@@ -12,9 +12,10 @@ import type { ScoreFetchTarget } from "@maimai-score-hub/shared";
 import { DIFFICULTIES } from "../../../../../common/maimai/constants.ts";
 import { WORKER_DEFAULTS } from "../../../../../common/config.ts";
 import { MaimaiClient } from "../../../../../common/maimai/client.ts";
+import { FriendVsFriendshipUnconfirmedError } from "../../../../../common/maimai/score-api.ts";
 import { TargetedScoreFetcher } from "./targeted-score-fetcher.ts";
 
-interface ScoreFetchOptions {
+export interface ScoreFetchOptions {
   /** Job ID（用于缓存恢复） */
   jobId?: string;
   /** 并发数 */
@@ -27,6 +28,15 @@ interface ScoreFetchOptions {
   fcfsOnly?: boolean;
   /** 难度完成回调（每完成一个难度的两种类型时调用） */
   onDiffCompleted?: (diff: number) => Promise<void>;
+  /**
+   * Optimistic cabinet friendship confirmation for whole-diff fcfsOnly jobs:
+   * run the first difficulty sequentially with these retry delays (ms) when
+   * FriendVsFriendshipUnconfirmedError is thrown before launching the remaining
+   * difficulties concurrently.
+   */
+  firstDiffUnconfirmedRetryDelaysMs?: readonly number[];
+  /** Sleep implementation for retry backoff. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -53,6 +63,8 @@ export class ScoreAggregator {
       targets = [],
       fcfsOnly = false,
       onDiffCompleted,
+      firstDiffUnconfirmedRetryDelaysMs,
+      sleep = defaultSleep,
     } = options;
 
     if (targets.length) {
@@ -90,6 +102,28 @@ export class ScoreAggregator {
     for (const diff of difficulties) {
       for (const scoreType of scoreTypes)
         tasks.push(buildTask(scoreType, diff));
+    }
+
+    if (
+      fcfsOnly &&
+      firstDiffUnconfirmedRetryDelaysMs &&
+      firstDiffUnconfirmedRetryDelaysMs.length > 0 &&
+      tasks.length > 0
+    ) {
+      const [firstTask, ...remainingTasks] = tasks;
+      const firstResult = await runTaskWithUnconfirmedRetry(
+        firstTask,
+        firstDiffUnconfirmedRetryDelaysMs,
+        sleep,
+      );
+      const remainingResults =
+        remainingTasks.length > 0
+          ? await runWithConcurrency(remainingTasks, concurrency)
+          : [];
+      return this.aggregateResults(
+        [firstResult, ...remainingResults],
+        fcfsOnly,
+      );
     }
 
     const scores = await runWithConcurrency(tasks, concurrency);
@@ -167,4 +201,31 @@ async function runWithConcurrency<T>(
 
   await Promise.all(workers);
   return results;
+}
+
+async function runTaskWithUnconfirmedRetry<T>(
+  task: () => Promise<T>,
+  retryDelaysMs: readonly number[],
+  sleep: (ms: number) => Promise<void>,
+): Promise<T> {
+  let lastError: FriendVsFriendshipUnconfirmedError | null = null;
+  for (const delayMs of retryDelaysMs) {
+    if (delayMs > 0) {
+      await sleep(delayMs);
+    }
+    try {
+      return await task();
+    } catch (error) {
+      if (error instanceof FriendVsFriendshipUnconfirmedError) {
+        lastError = error;
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError ?? new FriendVsFriendshipUnconfirmedError();
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
