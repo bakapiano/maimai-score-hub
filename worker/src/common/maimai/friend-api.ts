@@ -7,6 +7,7 @@ import type {
   AcceptFriendRequest,
   FriendInfo,
   SentFriendRequest,
+  UserProfile,
 } from "../types.ts";
 import {
   parseFriendCount,
@@ -19,6 +20,7 @@ import {
   parseIsFriendFromSearchPage,
   parseSentRequests,
 } from "./parsers/friend-request-parser.ts";
+import { parseUserProfile } from "./parsers/user-profile-parser.ts";
 import type { MaimaiHttpClient } from "./infra/http-client.ts";
 
 export interface MaimaiFriendApiOptions {
@@ -186,6 +188,24 @@ export class MaimaiFriendApi {
       `[MaimaiClient] Done verify friend relation by search page, friend code ${friendCode}: ${isFriend}`,
     );
     return isFriend;
+  }
+
+  async inspectFriendBySearchPage(
+    friendCode: string,
+  ): Promise<{ isFriend: boolean; profile: UserProfile | null }> {
+    console.log(
+      `[MaimaiClient] Start inspect friend by search page, friend code ${friendCode}`,
+    );
+    const result = await this.http.requestPage({
+      url: MAIMAI_URLS.friendSearch(friendCode),
+    });
+    const isFriend = parseIsFriendFromSearchPage(result.body);
+    const profile = parseUserProfile(result.body);
+    this.recordFriendRelation(friendCode, isFriend);
+    console.log(
+      `[MaimaiClient] Done inspect friend by search page, friend code ${friendCode}: isFriend=${isFriend} hasProfile=${profile !== null}`,
+    );
+    return { isFriend, profile };
   }
 
   async sendFriendRequest(friendCode: string): Promise<void> {

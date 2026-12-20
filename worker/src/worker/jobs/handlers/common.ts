@@ -10,7 +10,7 @@ export function requiredFriendCode(ctx: JobExecutionContext): string {
 export async function prepareTargetProfile(
   ctx: JobExecutionContext,
 ): Promise<void> {
-  if (ctx.job.profile) {
+  if (ctx.job.profile || ctx.job.fcfsOnly === true) {
     return;
   }
 

@@ -5,7 +5,13 @@ import type {
 } from "../index.ts";
 
 import { prepareTargetProfile, requiredFriendCode } from "../common.ts";
-import { updateScore } from "./stages/update_score.ts";
+import {
+  CABINET_FRIENDSHIP_RETRY_DELAYS_MS,
+  CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE,
+  hasPreparedCabinetFriendship,
+  updateScore,
+  usesOptimisticFcfsFriendshipCheck,
+} from "./stages/update_score.ts";
 
 export const updateScoreJobHandler: JobTypeHandler = {
   preflight: preflightClaimFriendship,
@@ -16,25 +22,40 @@ export const updateScoreJobHandler: JobTypeHandler = {
 async function preflightClaimFriendship(
   ctx: JobExecutionContext,
 ): Promise<JobPreflightResult> {
-  const preparedCabinetFriendship = ["ready", "uncertain"].includes(
-    ctx.job.cabinetFriendshipStatus ?? "",
-  );
-  if (
-    ctx.job.routing?.assignmentMode !== "claim" &&
-    !preparedCabinetFriendship
-  ) {
+  if (!hasPreparedCabinetFriendship(ctx.job)) {
+    return "continue";
+  }
+
+  if (usesOptimisticFcfsFriendshipCheck(ctx.job)) {
     return "continue";
   }
 
   const friendCode = requiredFriendCode(ctx);
-  for (const delayMs of [0, 2_000, 5_000]) {
+  for (const delayMs of CABINET_FRIENDSHIP_RETRY_DELAYS_MS) {
     if (delayMs > 0) await ctx.sleep(delayMs);
-    if (await ctx.client.friends.isFriend(friendCode)) {
+    const inspection =
+      typeof ctx.client.friends.inspectFriendBySearchPage === "function"
+        ? await ctx.client.friends.inspectFriendBySearchPage(friendCode)
+        : {
+            isFriend: await ctx.client.friends.isFriend(friendCode),
+            profile: null,
+          };
+    if (inspection.isFriend) {
+      if (
+        ctx.job.fcfsOnly !== true &&
+        inspection.profile &&
+        !ctx.job.profile
+      ) {
+        await ctx.applyPatch({
+          profile: inspection.profile,
+          updatedAt: new Date(),
+        });
+      }
       return "continue";
     }
   }
 
-  await ctx.fail("Cabinet friendship could not be confirmed on DXNet", {
+  await ctx.fail(CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE, {
     errorCode: "cabinet_friendship_unconfirmed",
     updatedAt: new Date(),
   });

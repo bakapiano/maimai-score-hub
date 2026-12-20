@@ -66,6 +66,15 @@ const FRIEND_VS_SPLIT_RETRY_ATTEMPTS = FRIEND_VS_LOGICAL_ATTEMPTS - 1;
 const FRIEND_VS_FULL_PAGE_ATTEMPTS = 1;
 const FRIEND_VS_FULL_PAGE_TIMEOUT_MS = 150_000;
 
+export class FriendVsFriendshipUnconfirmedError extends NonRetryableError {
+  constructor(
+    message = "获取 Friend VS 页面失败：页面不包含 friend_vs_block，可能是好友没有添加成功",
+  ) {
+    super(message);
+    this.name = "FriendVsFriendshipUnconfirmedError";
+  }
+}
+
 export class MaimaiScoreApi {
   private readonly http: MaimaiHttpClient;
 
@@ -333,9 +342,7 @@ export class MaimaiScoreApi {
         retryCount,
         assertBody: (body) => {
           if (!body.includes('<div class="friend_vs_block">')) {
-            throw new NonRetryableError(
-              "获取 Friend VS 页面失败：页面不包含 friend_vs_block，可能是好友没有添加成功",
-            );
+            throw new FriendVsFriendshipUnconfirmedError();
           }
         },
       },
