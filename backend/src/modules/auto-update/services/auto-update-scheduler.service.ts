@@ -30,6 +30,7 @@ import {
   type AutoUpdateProbeStateRow,
   type AutoUpdateTaskRow,
   type AutoUpdateTier,
+  type MusicRow,
   type NewAutoUpdateProbeStateRow,
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
@@ -37,14 +38,19 @@ import { BotStatusService } from '../../bots/services/bot-status.service';
 import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
 import { JobService } from '../../job/services/job.service';
+import { MusicService } from '../../music/services/music.service';
 import { DauService } from '../../observability/services/dau.service';
 import { MetricsService } from '../../observability/services/metrics.service';
 import { ProberExportService } from '../../prober-export/services/prober-export.service';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
-import { SyncService } from '../../sync/services/sync.service';
+import {
+  SyncService,
+  type ScoreChangeDraft,
+} from '../../sync/services/sync.service';
 import { UsersService } from '../../users/services/users.service';
 import { AutoUpdateActivityService } from './auto-update-activity.service';
 import { AutoUpdateDailyFullUpdateService } from './auto-update-daily-full-update.service';
+import { classifyRivalScoreChanges } from './auto-update-fc-probability';
 import { AutoUpdateFcfsWindowService } from './auto-update-fcfs-window.service';
 import {
   AutoUpdateSchedulerTimingService,
@@ -74,16 +80,35 @@ type PendingFullUpdateSummary = {
   failed: number;
 };
 
-function coversAllDifficulties(job: JobResponse): boolean {
+function coversDiffs(
+  job: JobResponse,
+  requiredDiffs: readonly number[],
+): boolean {
   if (job.musicIds?.length) {
     return false;
   }
   if (!job.diffsToScrape?.length) {
     return true;
   }
-  return DXNET_ALL_DIFFICULTIES.every((diff) =>
-    job.diffsToScrape?.includes(diff),
-  );
+  return requiredDiffs.every((diff) => job.diffsToScrape?.includes(diff));
+}
+
+function sqlSmallintArray(values: readonly number[]) {
+  const unique = [...new Set(values)]
+    .filter((v) => Number.isInteger(v))
+    .sort((a, b) => a - b);
+  if (unique.length === 0) {
+    return sql`'{}'::smallint[]`;
+  }
+  return sql`ARRAY[${sql.join(
+    unique.map((v) => sql`${v}`),
+    sql`, `,
+  )}]::smallint[]`;
+}
+
+function sqlSmallintArrayUnion(column: unknown, values: readonly number[]) {
+  const added = sqlSmallintArray(values);
+  return sql`ARRAY(SELECT DISTINCT x FROM unnest(${column} || ${added}) AS x ORDER BY x)::smallint[]` as unknown as number[];
 }
 
 @Injectable()
@@ -91,6 +116,10 @@ export class AutoUpdateSchedulerService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(AutoUpdateSchedulerService.name);
+  private readonly musicMapCache = new WeakMap<
+    MusicRow[],
+    ReadonlyMap<string, MusicRow>
+  >();
   private cron: CronJob | null = null;
   private running = false;
 
@@ -109,6 +138,7 @@ export class AutoUpdateSchedulerService
     private readonly leases: RedisLeaseService,
     @Optional() private readonly metrics?: MetricsService,
     @Optional() private readonly dau?: DauService,
+    @Optional() private readonly musicService?: MusicService,
   ) {}
 
   onModuleInit() {
@@ -455,6 +485,12 @@ export class AutoUpdateSchedulerService
         pendingFcfsRequestedAt: null,
         pendingFcfsCount: 0,
         fcfsErrorCount: 0,
+        pendingFastFcfsDiffs: [],
+        pendingFastApDiffs: [],
+        nextFastFcfsAt: null,
+        fastFcfsErrorCount: 0,
+        pendingSettledDiffs: [],
+        settledErrorCount: 0,
         backoffUntil: null,
       }));
       await this.pg.db
@@ -559,10 +595,16 @@ export class AutoUpdateSchedulerService
     state: AutoUpdateProbeStateRow,
     now: Date,
   ): Promise<'created' | 'coveredByActive' | 'deferred' | 'failed'> {
+    const targetDiffs =
+      this.timing.settledDiffScopedEnabled &&
+      Array.isArray(state.pendingSettledDiffs) &&
+      state.pendingSettledDiffs.length > 0
+        ? [...new Set(state.pendingSettledDiffs)].sort((a, b) => a - b)
+        : [...DXNET_ALL_DIFFICULTIES];
     const active = await this.jobs.getActiveUpdateScoreByFriendCode(
       state.friendCode,
     );
-    if (active && !coversAllDifficulties(active)) {
+    if (active && !coversDiffs(active, targetDiffs)) {
       return 'deferred';
     }
     const taskId = randomUUID();
@@ -570,6 +612,8 @@ export class AutoUpdateSchedulerService
       source: 'settled_activity',
       pendingFullUpdateAt: state.pendingFullUpdateAt?.toISOString() ?? null,
       lastActivityAt: state.lastAutoUpdateActivityAt?.toISOString() ?? null,
+      diffs: targetDiffs,
+      errorCount: state.settledErrorCount ?? 0,
       outcome: 'claiming',
     };
     const taskSnapshot: AutoUpdateTaskRow = {
@@ -608,12 +652,13 @@ export class AutoUpdateSchedulerService
         jobType: 'update_score',
         source: 'auto_update',
         expectedCabinetUserId: state.cabinetUserId,
-        diffsToScrape: [...DXNET_ALL_DIFFICULTIES],
+        diffsToScrape: targetDiffs,
         fcfsOnly: true,
         cancelActiveJobs: false,
         context: {
           source: SETTLED_FULL_UPDATE_SOURCE,
           settledTaskId: taskId,
+          diffs: targetDiffs,
           lastActivityAt: state.lastAutoUpdateActivityAt?.toISOString() ?? null,
         },
       });
@@ -679,6 +724,7 @@ export class AutoUpdateSchedulerService
         .set({
           enabled: false,
           pendingFullUpdateAt: null,
+          pendingSettledDiffs: [],
           schedulerVersion: SCHEDULER_VERSION,
         })
         .where(
@@ -712,6 +758,7 @@ export class AutoUpdateSchedulerService
       .update(autoUpdateProbeStates)
       .set({
         pendingFullUpdateAt: null,
+        pendingSettledDiffs: [],
         schedulerVersion: SCHEDULER_VERSION,
       })
       .where(where);
@@ -778,24 +825,37 @@ export class AutoUpdateSchedulerService
     now: Date,
   ): Promise<boolean> {
     if (job.status === 'completed') {
-      await this.pg.db
-        .update(autoUpdateTasks)
-        .set({
-          status: 'completed',
-          runAt: null,
-          lastError: null,
-          metrics: {
-            ...(task.metrics ?? {}),
-            jobId: job.id,
-            outcome: 'completed',
-          },
-        })
-        .where(
-          and(
-            eq(autoUpdateTasks.id, task.id),
-            eq(autoUpdateTasks.status, 'processing'),
-          ),
-        );
+      await this.pg.withTransaction(async (tx) => {
+        const [updatedTask] = await tx
+          .update(autoUpdateTasks)
+          .set({
+            status: 'completed',
+            runAt: null,
+            lastError: null,
+            metrics: {
+              ...(task.metrics ?? {}),
+              jobId: job.id,
+              outcome: 'completed',
+            },
+          })
+          .where(
+            and(
+              eq(autoUpdateTasks.id, task.id),
+              eq(autoUpdateTasks.status, 'processing'),
+            ),
+          )
+          .returning({ id: autoUpdateTasks.id });
+        if (!updatedTask) {
+          return;
+        }
+        await tx
+          .update(autoUpdateProbeStates)
+          .set({
+            settledErrorCount: 0,
+            schedulerVersion: SCHEDULER_VERSION,
+          })
+          .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      });
       return true;
     }
     if (job.status === 'failed' || job.status === 'canceled') {
@@ -841,9 +901,14 @@ export class AutoUpdateSchedulerService
     previousJobId?: string,
     claimedPendingFullUpdateAt?: Date | null,
   ): Promise<void> {
-    const retryAt = new Date(
-      now.getTime() + this.timing.settledFullUpdateRetryMs,
-    );
+    const nextErrorCount = (this.taskMetricNumber(task, 'errorCount') ?? 0) + 1;
+    const maxRetries = this.timing.settledMaxRetries ?? 3;
+    const exhausted = nextErrorCount >= maxRetries;
+    const retryDelayMs = this.timing.settledFullUpdateRetryDelayMs
+      ? this.timing.settledFullUpdateRetryDelayMs(nextErrorCount)
+      : this.timing.settledFullUpdateRetryMs;
+    const retryAt = exhausted ? null : new Date(now.getTime() + retryDelayMs);
+    const taskDiffs = this.taskMetricNumberArray(task, 'diffs');
     const effectiveClaimedAt =
       claimedPendingFullUpdateAt ??
       this.taskMetricDate(task, 'pendingFullUpdateAt');
@@ -853,7 +918,27 @@ export class AutoUpdateSchedulerService
           eq(autoUpdateProbeStates.pendingFullUpdateAt, effectiveClaimedAt),
         )
       : isNull(autoUpdateProbeStates.pendingFullUpdateAt);
-    await this.pg.withTransaction(async (tx) => {
+    const statePatch: Partial<NewAutoUpdateProbeStateRow> = exhausted
+      ? {
+          pendingFullUpdateAt: null,
+          pendingSettledDiffs: [],
+          settledErrorCount: nextErrorCount,
+          schedulerVersion: SCHEDULER_VERSION,
+        }
+      : {
+          pendingFullUpdateAt: retryAt,
+          settledErrorCount: nextErrorCount,
+          ...(taskDiffs.length > 0
+            ? {
+                pendingSettledDiffs: sqlSmallintArrayUnion(
+                  autoUpdateProbeStates.pendingSettledDiffs,
+                  taskDiffs,
+                ),
+              }
+            : {}),
+          schedulerVersion: SCHEDULER_VERSION,
+        };
+    const transitioned = await this.pg.withTransaction(async (tx) => {
       const [updatedTask] = await tx
         .update(autoUpdateTasks)
         .set({
@@ -864,7 +949,8 @@ export class AutoUpdateSchedulerService
             ...(task.metrics ?? {}),
             jobId: null,
             ...(previousJobId ? { previousJobId } : {}),
-            outcome: 'retry_scheduled',
+            errorCount: nextErrorCount,
+            outcome: exhausted ? 'max_retries_exhausted' : 'retry_scheduled',
           },
         })
         .where(
@@ -875,21 +961,24 @@ export class AutoUpdateSchedulerService
         )
         .returning({ id: autoUpdateTasks.id });
       if (!updatedTask) {
-        return;
+        return false;
       }
       await tx
         .update(autoUpdateProbeStates)
-        .set({
-          pendingFullUpdateAt: retryAt,
-          schedulerVersion: SCHEDULER_VERSION,
-        })
+        .set(statePatch)
         .where(
           and(
             eq(autoUpdateProbeStates.friendCode, task.friendCode),
             pendingCond,
           ),
         );
+      return true;
     });
+    if (transitioned && exhausted) {
+      this.logger.warn(
+        `settled full update exhausted max retries (${nextErrorCount}/${maxRetries}) fc=${task.friendCode}: ${error}`,
+      );
+    }
   }
 
   private taskMetricDate(task: AutoUpdateTaskRow, key: string): Date | null {
@@ -907,6 +996,27 @@ export class AutoUpdateSchedulerService
   ): string | null {
     const value = task.metrics?.[key];
     return typeof value === 'string' ? value : null;
+  }
+
+  private taskMetricNumber(
+    task: AutoUpdateTaskRow,
+    key: string,
+  ): number | null {
+    const value = task.metrics?.[key];
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  private taskMetricNumberArray(
+    task: AutoUpdateTaskRow,
+    key: string,
+  ): number[] {
+    const value = task.metrics?.[key];
+    return Array.isArray(value)
+      ? value.filter(
+          (item): item is number =>
+            typeof item === 'number' && Number.isInteger(item),
+        )
+      : [];
   }
 
   private async processRivalProbe(
@@ -1062,25 +1172,24 @@ export class AutoUpdateSchedulerService
     if (sync.changedChartCount > 0) {
       this.enqueueRivalAutoExport(state.friendCode);
     }
-    const probePatch: Partial<NewAutoUpdateProbeStateRow> = {
-      tier: 'hot',
-      lastRivalHash: hash,
-      lastObservedRivalHash: hash,
-      lastRivalProbeAt: now,
-      ...(isNewObservedActivity
-        ? {
-            lastScoreChangedAt: now,
-            lastAutoUpdateActivityAt: now,
-            pendingFullUpdateAt: new Date(
-              now.getTime() + this.timing.settledFullUpdateDelayMs,
-            ),
-          }
-        : {}),
-      nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
-      rivalErrorCount: 0,
-      backoffUntil: null,
-      schedulerVersion: SCHEDULER_VERSION,
-    };
+    const changes: ScoreChangeDraft[] = Array.isArray(sync.changes)
+      ? sync.changes
+      : [];
+    const musicById =
+      isNewObservedActivity &&
+      changes.length > 0 &&
+      (this.timing.fastFcfsEnabled || this.timing.settledDiffScopedEnabled)
+        ? await this.loadMusicByIdMap()
+        : new Map<string, MusicRow>();
+    const probePatch = this.buildChangedRivalProbePatch({
+      state,
+      now,
+      hash,
+      changedChartCount: sync.changedChartCount,
+      changes,
+      isNewObservedActivity,
+      musicById,
+    });
     await this.pg.withTransaction(async (tx) => {
       await tx
         .update(autoUpdateProbeStates)
@@ -1115,6 +1224,153 @@ export class AutoUpdateSchedulerService
       cabinetUserId: state.cabinetUserId,
       action: 'triggered',
       message: `hash changed, merged ${Array.isArray(sync.scores) ? sync.scores.length : '?'} scores`,
+    };
+  }
+
+  private async loadMusicByIdMap(): Promise<ReadonlyMap<string, MusicRow>> {
+    if (!this.musicService) {
+      return new Map();
+    }
+    try {
+      const rows = await this.musicService.findAll();
+      const cached = this.musicMapCache.get(rows);
+      if (cached) {
+        return cached;
+      }
+      const map = new Map<string, MusicRow>();
+      for (const row of rows) {
+        map.set(String(row.id), row);
+      }
+      this.musicMapCache.set(rows, map);
+      return map;
+    } catch (err) {
+      this.logger.warn(
+        `failed to load music catalog for FC/FS classification: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return new Map();
+    }
+  }
+
+  private buildChangedRivalProbePatch(input: {
+    state: AutoUpdateProbeStateRow;
+    now: Date;
+    hash: string;
+    changedChartCount: number;
+    changes: readonly ScoreChangeDraft[];
+    isNewObservedActivity: boolean;
+    musicById: ReadonlyMap<string, MusicRow>;
+  }): Partial<NewAutoUpdateProbeStateRow> {
+    const {
+      state,
+      now,
+      hash,
+      changedChartCount,
+      changes,
+      isNewObservedActivity,
+      musicById,
+    } = input;
+    const base: Partial<NewAutoUpdateProbeStateRow> = {
+      tier: 'hot',
+      lastRivalHash: hash,
+      lastObservedRivalHash: hash,
+      lastRivalProbeAt: now,
+      nextRivalProbeAt: this.timing.nextProbeAt('hot', now, state),
+      rivalErrorCount: 0,
+      backoffUntil: null,
+      schedulerVersion: SCHEDULER_VERSION,
+    };
+    if (!isNewObservedActivity) {
+      return base;
+    }
+    const settledAt = new Date(
+      now.getTime() + this.timing.settledFullUpdateDelayMs,
+    );
+    const activityBase: Partial<NewAutoUpdateProbeStateRow> = {
+      ...base,
+      lastScoreChangedAt: now,
+      lastAutoUpdateActivityAt: now,
+      settledErrorCount: 0,
+    };
+
+    if (this.timing.fastFcfsEnabled) {
+      if (changedChartCount === 0) {
+        return {
+          ...activityBase,
+          pendingSettledDiffs: [...DXNET_ALL_DIFFICULTIES],
+          pendingFullUpdateAt: settledAt,
+        };
+      }
+      const classification = classifyRivalScoreChanges(changes, musicById);
+      const fastArr = sqlSmallintArray(classification.fastDiffs);
+      const settledOnlyArr = sqlSmallintArray(classification.settledOnlyDiffs);
+      return {
+        ...activityBase,
+        ...(classification.fastDiffs.length > 0
+          ? {
+              pendingFastFcfsDiffs: sqlSmallintArrayUnion(
+                autoUpdateProbeStates.pendingFastFcfsDiffs,
+                classification.fastDiffs,
+              ),
+              ...(classification.fastApDiffs.length > 0
+                ? {
+                    pendingFastApDiffs: sqlSmallintArrayUnion(
+                      autoUpdateProbeStates.pendingFastApDiffs,
+                      classification.fastApDiffs,
+                    ),
+                  }
+                : {}),
+              nextFastFcfsAt:
+                sql`COALESCE(${autoUpdateProbeStates.nextFastFcfsAt}, ${now})` as unknown as Date,
+              fastFcfsErrorCount: 0,
+            }
+          : {}),
+        pendingSettledDiffs: sql`ARRAY(
+          SELECT DISTINCT x
+          FROM (
+            SELECT y AS x
+            FROM unnest(${autoUpdateProbeStates.pendingSettledDiffs}) AS y
+            WHERE NOT (y = ANY(${fastArr}))
+            UNION
+            SELECT z AS x
+            FROM unnest(${settledOnlyArr}) AS z
+          ) AS merged
+          ORDER BY x
+        )::smallint[]` as unknown as number[],
+        pendingFullUpdateAt:
+          classification.settledOnlyDiffs.length > 0
+            ? settledAt
+            : (sql`CASE
+                WHEN EXISTS (
+                  SELECT 1
+                  FROM unnest(${autoUpdateProbeStates.pendingSettledDiffs}) AS y
+                  WHERE NOT (y = ANY(${fastArr}))
+                ) THEN ${settledAt}::timestamptz
+                ELSE NULL
+              END` as unknown as Date | null),
+      };
+    }
+
+    if (this.timing.settledDiffScopedEnabled) {
+      const classification = classifyRivalScoreChanges(changes, musicById);
+      const diffsToAdd =
+        changedChartCount === 0 || classification.allChangedDiffs.length === 0
+          ? [...DXNET_ALL_DIFFICULTIES]
+          : classification.allChangedDiffs;
+      return {
+        ...activityBase,
+        pendingSettledDiffs: sqlSmallintArrayUnion(
+          autoUpdateProbeStates.pendingSettledDiffs,
+          diffsToAdd,
+        ),
+        pendingFullUpdateAt: settledAt,
+      };
+    }
+
+    return {
+      ...activityBase,
+      pendingFullUpdateAt: settledAt,
     };
   }
 

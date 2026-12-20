@@ -142,6 +142,9 @@ function sanitizeAutoUpdateJobType(source: unknown): string {
   if (source === 'auto_update_settled_full_update') {
     return 'settled_full_update';
   }
+  if (source === 'auto_update_fast_fcfs') {
+    return 'fast_fcfs_update';
+  }
   if (source === 'auto_update_fcfs_score_window') {
     return 'fcfs_score_update';
   }
@@ -927,7 +930,10 @@ export class JobService implements OnModuleInit {
       .where(
         and(
           eq(jobs.jobType, 'update_score'),
-          eq(jobs.contextSource, 'auto_update_fcfs_score_window'),
+          inArray(jobs.contextSource, [
+            'auto_update_fcfs_score_window',
+            'auto_update_fast_fcfs',
+          ]),
           sql`${jobs.context} ? 'fcfsTaskId'`,
           sql`${jobs.context} ->> 'fcfsTaskId' = ${fcfsTaskId}`,
         ),

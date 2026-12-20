@@ -21,6 +21,8 @@ function createService(overrides?: {
   sdgb?: Record<string, unknown>;
   syncService?: Record<string, unknown>;
   activity?: Record<string, unknown>;
+  musicService?: Record<string, unknown>;
+  timing?: Record<string, unknown>;
 }) {
   const timing = {
     concurrency: 4,
@@ -28,13 +30,26 @@ function createService(overrides?: {
     sweepHardTimeoutMs: 600_000,
     mapConcurrency: 2,
     mapBatchLimit: 120,
+    fastFcfsEnabled: false,
+    settledDiffScopedEnabled: true,
+    settledMaxRetries: 3,
     settledFullUpdateDelayMs: 45 * 60 * 1000,
     settledFullUpdateRetryMs: 10 * 60 * 1000,
+    settledFullUpdateRetryDelayMs: jest.fn((errorCount: number) => {
+      if (errorCount <= 1) {
+        return 10 * 60 * 1000;
+      }
+      if (errorCount === 2) {
+        return 30 * 60 * 1000;
+      }
+      return 2 * 60 * 60 * 1000;
+    }),
     settledFullUpdateClaimTimeoutMs: 5 * 60 * 1000,
     priorityForTier: jest.fn(() => 30),
     settledFullUpdateDispatchLimit: jest.fn(() => 0),
     initialRivalProbeAt: jest.fn((_fc: string, now: Date) => now),
     initialMapProbeAt: jest.fn((_fc: string, now: Date) => now),
+    ...(overrides?.timing ?? {}),
   };
   const users = {
     getAutoUpdateUsers: jest.fn().mockResolvedValue([]),
@@ -196,6 +211,10 @@ function createService(overrides?: {
   const proberExports = {
     ensureAutoExportWake: jest.fn().mockResolvedValue(undefined),
   };
+  const musicService = {
+    findAll: jest.fn().mockResolvedValue([]),
+    ...(overrides?.musicService ?? {}),
+  };
 
   return {
     service: new AutoUpdateSchedulerService(
@@ -211,6 +230,9 @@ function createService(overrides?: {
       fcfsWindow as any,
       dailyFullUpdate as any,
       {} as any,
+      undefined,
+      undefined,
+      musicService as any,
     ),
     timing,
     users,
@@ -396,6 +418,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     );
     expect(updatedStates[0]).toEqual({
       pendingFullUpdateAt: null,
+      pendingSettledDiffs: [],
       schedulerVersion: 'rival-first-v1',
     });
   });
@@ -425,6 +448,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     expect(jobs.create).not.toHaveBeenCalled();
     expect(updatedStates[0]).toEqual({
       pendingFullUpdateAt: null,
+      pendingSettledDiffs: [],
       schedulerVersion: 'rival-first-v1',
     });
   });
@@ -508,6 +532,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
     ).resolves.toBe(1);
     expect(updatedStates[0]).toEqual({
       pendingFullUpdateAt: new Date('2026-07-05T07:30:00.000Z'),
+      settledErrorCount: 1,
       schedulerVersion: 'rival-first-v1',
     });
     expect(updatedTasks[0]).toMatchObject({
@@ -767,6 +792,7 @@ describe('AutoUpdateSchedulerService settled full updates', () => {
 
     expect(updatedStates[0]).toEqual({
       pendingFullUpdateAt: new Date('2026-07-05T07:10:00.000Z'),
+      settledErrorCount: 1,
       schedulerVersion: 'rival-first-v1',
     });
     const whereQuery = new PgDialect().sqlToQuery(
@@ -979,5 +1005,241 @@ describe('AutoUpdateSchedulerService.syncEnabledStates', () => {
 
     expect(updatedStates).toHaveLength(1);
     expect(updatedStates[0]).toEqual({ enabled: false });
+  });
+});
+
+describe('AutoUpdateSchedulerService Scheme C & settled retry cap', () => {
+  it('routes potential AP / high-prob FC diffs to fast lane and low-prob diffs to settled lane when fastFcfsEnabled is true', async () => {
+    const getRivalHash = jest.fn().mockResolvedValue({
+      unchanged: false,
+      hash: 'hash-scheme-c',
+      music: [{ musicId: 100 }],
+      musicCount: 1,
+    });
+    const createFromRivalMusic = jest.fn().mockResolvedValue({
+      id: 'sync-c',
+      scores: [{}],
+      changedChartCount: 2,
+      hasUnresolvedCharts: false,
+      changes: [
+        {
+          musicId: '100',
+          chartIndex: 3,
+          type: 'dx',
+          before: { fc: null },
+          after: { score: '100.8000%' },
+          changedFields: ['score'],
+          achievementDelta: 0.5,
+          dxScoreDelta: null,
+          ratingDelta: null,
+          fcRankDelta: null,
+          fsRankDelta: null,
+        },
+        {
+          musicId: '100',
+          chartIndex: 4,
+          type: 'dx',
+          before: { fc: null },
+          after: { score: '97.0000%' },
+          changedFields: ['score'],
+          achievementDelta: 1.0,
+          dxScoreDelta: null,
+          ratingDelta: null,
+          fcRankDelta: null,
+          fsRankDelta: null,
+        },
+      ],
+    });
+    const { service, timing, updatedStates } = createService({
+      timing: { fastFcfsEnabled: true },
+      userSelects: [[{ id: 'owner-c', cabinetUserId: 42, autoUpdate: true }]],
+      sdgb: { getRivalHash },
+      syncService: { createFromRivalMusic },
+      musicService: {
+        findAll: jest.fn().mockResolvedValue([
+          {
+            id: '100',
+            type: 'dx',
+            charts: [
+              { notes: [1000, 0, 0, 0, 0] },
+              { notes: [1000, 0, 0, 0, 0] },
+              { notes: [1000, 0, 0, 0, 0] },
+              { notes: [1000, 0, 0, 0, 0] },
+              { notes: [1000, 0, 0, 0, 0] },
+            ],
+          },
+        ]),
+      },
+    });
+    (timing as any).rivalTimeoutMs = 15_000;
+    (timing as any).nextProbeAt = jest.fn(
+      () => new Date('2026-07-05T07:30:00.000Z'),
+    );
+
+    await (service as any).processRivalProbe({
+      friendCode: 'fc-scheme-c',
+      cabinetUserId: 42,
+      tier: 'warm',
+      lastRivalHash: 'hash-old',
+      lastObservedRivalHash: 'hash-old',
+    });
+
+    const patch = updatedStates[0];
+    expect(patch).toMatchObject({
+      fastFcfsErrorCount: 0,
+      settledErrorCount: 0,
+      pendingFullUpdateAt: expect.any(Date),
+    });
+    const dialect = new PgDialect();
+    expect(
+      dialect.sqlToQuery(patch.pendingFastFcfsDiffs as never).params,
+    ).toEqual([3]);
+    expect(
+      dialect.sqlToQuery(patch.pendingFastApDiffs as never).params,
+    ).toEqual([3]);
+    expect(
+      dialect.sqlToQuery(patch.pendingSettledDiffs as never).params,
+    ).toEqual([3, 4]);
+  });
+
+  it('uses diff-scoped diffsToScrape and coversDiffs in processPendingFullUpdate', async () => {
+    const { service, jobs } = createService({
+      jobs: {
+        getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue({
+          id: 'partial-cover-job',
+          jobType: 'update_score',
+          musicIds: null,
+          diffsToScrape: [2, 3, 4],
+        }),
+      },
+    });
+
+    await expect(
+      (service as any).processPendingFullUpdate(
+        {
+          friendCode: 'fc-diff-scoped',
+          cabinetUserId: 42,
+          pendingFullUpdateAt: new Date('2026-07-05T07:00:00.000Z'),
+          pendingSettledDiffs: [3, 4],
+          settledErrorCount: 0,
+        },
+        new Date('2026-07-05T07:00:00.000Z'),
+      ),
+    ).resolves.toBe('coveredByActive');
+    expect(jobs.create).not.toHaveBeenCalled();
+
+    jobs.getActiveUpdateScoreByFriendCode.mockResolvedValueOnce(null);
+    await expect(
+      (service as any).processPendingFullUpdate(
+        {
+          friendCode: 'fc-diff-scoped',
+          cabinetUserId: 42,
+          pendingFullUpdateAt: new Date('2026-07-05T07:00:00.000Z'),
+          pendingSettledDiffs: [3, 4],
+          settledErrorCount: 0,
+        },
+        new Date('2026-07-05T07:00:00.000Z'),
+      ),
+    ).resolves.toBe('created');
+    expect(jobs.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        diffsToScrape: [3, 4],
+        fcfsOnly: true,
+      }),
+    );
+  });
+
+  it('applies exponential retry backoff and stops infinite retrying after settledMaxRetries (3)', async () => {
+    const now = new Date('2026-07-05T08:00:00.000Z');
+    const { service, updatedStates, updatedTasks } = createService();
+
+    // Failure 1 -> retry in 10m and restore diffs
+    await (service as any).failSettledFullUpdateTask(
+      {
+        id: 't1',
+        friendCode: 'fc-loop',
+        metrics: { diffs: [3], errorCount: 0 },
+      },
+      now,
+      'dxnet timeout',
+      'j1',
+    );
+    expect(updatedStates[0]).toMatchObject({
+      pendingFullUpdateAt: new Date('2026-07-05T08:10:00.000Z'),
+      settledErrorCount: 1,
+    });
+    expect(updatedStates[0]).toHaveProperty('pendingSettledDiffs');
+    expect(updatedTasks[0]).toMatchObject({
+      metrics: expect.objectContaining({
+        errorCount: 1,
+        outcome: 'retry_scheduled',
+      }),
+    });
+
+    // Failure 2 -> retry in 30m
+    await (service as any).failSettledFullUpdateTask(
+      {
+        id: 't2',
+        friendCode: 'fc-loop',
+        metrics: { diffs: [3], errorCount: 1 },
+      },
+      now,
+      'dxnet timeout',
+      'j2',
+    );
+    expect(updatedStates[1]).toMatchObject({
+      pendingFullUpdateAt: new Date('2026-07-05T08:30:00.000Z'),
+      settledErrorCount: 2,
+    });
+
+    // Failure 3 (>= maxRetries=3) -> clear pendingFullUpdateAt and pendingSettledDiffs
+    await (service as any).failSettledFullUpdateTask(
+      {
+        id: 't3',
+        friendCode: 'fc-loop',
+        metrics: { diffs: [3], errorCount: 2 },
+      },
+      now,
+      'dxnet timeout',
+      'j3',
+    );
+    expect(updatedStates[2]).toEqual({
+      pendingFullUpdateAt: null,
+      pendingSettledDiffs: [],
+      settledErrorCount: 3,
+      schedulerVersion: 'rival-first-v1',
+    });
+    expect(updatedTasks[2]).toMatchObject({
+      metrics: expect.objectContaining({
+        errorCount: 3,
+        outcome: 'max_retries_exhausted',
+      }),
+    });
+  });
+
+  it('resets settledErrorCount to 0 when settled job completes', async () => {
+    const now = new Date('2026-07-05T08:00:00.000Z');
+    const task = {
+      id: 'settled-ok',
+      type: 'settled_full_update',
+      friendCode: 'fc-ok',
+      status: 'processing',
+      metrics: { jobId: 'job-ok', errorCount: 2 },
+    };
+    const { service, updatedStates, updatedTasks } = createService({
+      taskSelects: [[task]],
+      jobs: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'job-ok',
+          status: 'completed',
+        }),
+      },
+    });
+
+    await expect(
+      (service as any).reconcileSettledFullUpdateTasks(now),
+    ).resolves.toBe(1);
+    expect(updatedTasks[0]).toMatchObject({ status: 'completed' });
+    expect(updatedStates[0]).toMatchObject({ settledErrorCount: 0 });
   });
 });

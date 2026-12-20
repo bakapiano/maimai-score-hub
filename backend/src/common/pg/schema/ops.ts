@@ -467,6 +467,21 @@ export const autoUpdateProbeStates = pgTable(
     pendingFcfsRequestedAt: tsz('pending_fcfs_requested_at'),
     pendingFcfsCount: integer('pending_fcfs_count').notNull().default(0),
     fcfsErrorCount: integer('fcfs_error_count').notNull().default(0),
+    pendingFastFcfsDiffs: smallint('pending_fast_fcfs_diffs')
+      .array()
+      .notNull()
+      .default(sql`'{}'::smallint[]`),
+    pendingFastApDiffs: smallint('pending_fast_ap_diffs')
+      .array()
+      .notNull()
+      .default(sql`'{}'::smallint[]`),
+    nextFastFcfsAt: tsz('next_fast_fcfs_at'),
+    fastFcfsErrorCount: integer('fast_fcfs_error_count').notNull().default(0),
+    pendingSettledDiffs: smallint('pending_settled_diffs')
+      .array()
+      .notNull()
+      .default(sql`'{}'::smallint[]`),
+    settledErrorCount: integer('settled_error_count').notNull().default(0),
     backoffUntil: tsz('backoff_until'),
     habitMultiplier: doublePrecision('habit_multiplier').notNull().default(1),
     loadMultiplier: doublePrecision('load_multiplier').notNull().default(1),
@@ -489,6 +504,9 @@ export const autoUpdateProbeStates = pgTable(
         t.pendingFcfsRequestedAt.asc().nullsFirst(),
       )
       .where(sql`enabled AND cardinality(pending_fcfs_music_ids) > 0`),
+    index('auto_update_probe_states_due_fast_fcfs_idx')
+      .on(t.nextFastFcfsAt.asc().nullsFirst())
+      .where(sql`enabled AND cardinality(pending_fast_fcfs_diffs) > 0`),
     index('auto_update_probe_states_due_full_update_idx')
       .on(t.pendingFullUpdateAt)
       .where(sql`enabled AND pending_full_update_at IS NOT NULL`),

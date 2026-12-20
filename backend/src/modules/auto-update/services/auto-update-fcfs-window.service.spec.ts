@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+/* eslint-disable max-lines, max-lines-per-function, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
@@ -174,6 +174,13 @@ function createHarness() {
   };
   const timing = {
     fcfsEnabled: true,
+    fastFcfsEnabled: false,
+    fastFcfsRatePerMinute: 35,
+    fastFcfsMaxRatePerMinute: 100,
+    fastFcfsL1BgJobsPerBot: 16,
+    fastFcfsL2BgJobsPerBot: 32,
+    fastFcfsRetryDelayMs: 60_000,
+    settledFullUpdateDelayMs: 45 * 60_000,
     fcfsCooldownMs: 30 * 60_000,
     fcfsClaimTimeoutMs: 5 * 60_000,
     fcfsRatePerMinute: 8,
@@ -183,6 +190,9 @@ function createHarness() {
     fcfsMaxMusicIdsPerJob: 32,
     fcfsContinuationDelayMs: 5 * 60_000,
     fcfsRateForHealthyBots: jest.fn(() => 8),
+    fastFcfsRateForHealthyBots: jest.fn((bots: number) =>
+      bots <= 0 ? 0 : Math.min(100, bots * 35),
+    ),
     fcfsRetryDelayMs: jest.fn((count: number) => count * 30 * 60_000),
     leaseTtlMs: 90_000,
     leaseRenewEveryMs: 30_000,
@@ -681,5 +691,204 @@ describe('AutoUpdateFcfsWindowService', () => {
         ],
       }),
     );
+  });
+
+  describe('fast per-diff FC/FS drain (Scheme C + 3-tier backpressure)', () => {
+    it('dispatches all pendingFastFcfsDiffs under L0 ordered with AP states first', async () => {
+      const { service, timing, pg, queueSelect, jobs, orderByArgs } =
+        createHarness();
+      timing.fcfsEnabled = false;
+      timing.fastFcfsEnabled = true;
+      pg.query.mockResolvedValueOnce([{ count: 10 }]); // L0 (< 16 * 4 = 64)
+      queueSelect(autoUpdateTasks, []);
+      queueSelect(autoUpdateProbeStates, [
+        {
+          friendCode: 'friend-ap',
+          cabinetUserId: 101,
+          pendingFastFcfsDiffs: [3, 4],
+          pendingFastApDiffs: [3],
+          fastFcfsErrorCount: 0,
+        },
+      ]);
+
+      const now = new Date('2026-08-18T02:47:00.000Z');
+      const summary = await service.runDrainOnce(now);
+
+      expect(summary).toMatchObject({
+        healthyBots: 4,
+        ratePerMinute: 100,
+        due: 1,
+        dispatched: 1,
+        backpressureLevel: 'L0',
+        activeBgJobs: 10,
+      });
+      expect(jobs.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          friendCode: 'friend-ap',
+          jobType: 'update_score',
+          source: 'auto_update',
+          expectedCabinetUserId: 101,
+          diffsToScrape: [3, 4],
+          fcfsOnly: true,
+          cancelActiveJobs: false,
+          context: expect.objectContaining({
+            source: 'auto_update_fast_fcfs',
+            autoUpdateFcfs: true,
+            diffs: [3, 4],
+            hasPotentialAp: true,
+          }),
+        }),
+      );
+      const dialect = new PgDialect();
+      const orderSqls = (orderByArgs.at(-1) ?? []).map(
+        (arg) => dialect.sqlToQuery(arg as never).sql,
+      );
+      expect(orderSqls[0]).toContain('pending_fast_ap_diffs');
+      expect(orderSqls[0]).toContain('DESC');
+      expect(orderSqls[1]).toContain('ASC NULLS FIRST');
+    });
+
+    it('dispatches ONLY pendingFastApDiffs and demotes non-AP diffs under L1 backpressure', async () => {
+      const { service, timing, pg, queueSelect, jobs, executedSqls } =
+        createHarness();
+      timing.fcfsEnabled = false;
+      timing.fastFcfsEnabled = true;
+      pg.query.mockResolvedValueOnce([{ count: 64 }]); // L1 (>= 16 * 4, < 32 * 4)
+      queueSelect(autoUpdateTasks, []);
+      queueSelect(autoUpdateProbeStates, [
+        {
+          friendCode: 'friend-l1',
+          cabinetUserId: 102,
+          pendingFastFcfsDiffs: [2, 3],
+          pendingFastApDiffs: [3],
+          fastFcfsErrorCount: 0,
+        },
+      ]);
+
+      const now = new Date('2026-08-18T02:47:00.000Z');
+      const summary = await service.runDrainOnce(now);
+
+      expect(summary).toMatchObject({
+        backpressureLevel: 'L1',
+        dispatched: 1,
+      });
+      expect(executedSqls.length).toBeGreaterThanOrEqual(1);
+      const demoteSql = new PgDialect().sqlToQuery(
+        executedSqls[0] as never,
+      ).sql;
+      expect(demoteSql).toContain('pending_settled_diffs');
+      expect(demoteSql).toContain('pending_full_update_at');
+      expect(jobs.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          friendCode: 'friend-l1',
+          diffsToScrape: [3],
+          context: expect.objectContaining({
+            source: 'auto_update_fast_fcfs',
+            diffs: [3],
+            hasPotentialAp: true,
+          }),
+        }),
+      );
+    });
+
+    it('pauses fast drain and demotes non-AP diffs under L2 backpressure or 0 healthy bots', async () => {
+      const { service, timing, pg, queueSelect, jobs, executedSqls } =
+        createHarness();
+      timing.fcfsEnabled = false;
+      timing.fastFcfsEnabled = true;
+      pg.query.mockResolvedValueOnce([{ count: 128 }]); // L2 (>= 32 * 4)
+      queueSelect(autoUpdateTasks, []);
+
+      const now = new Date('2026-08-18T02:47:00.000Z');
+      const summary = await service.runDrainOnce(now);
+
+      expect(summary).toMatchObject({
+        backpressureLevel: 'L2',
+        ratePerMinute: 0,
+        dispatched: 0,
+      });
+      expect(jobs.create).not.toHaveBeenCalled();
+      expect(executedSqls.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('retries fast task once after 60s and demotes diffs to settled on 2nd failure', async () => {
+      const { service, queueSelect, jobs, updatedStates, updatedTasks } =
+        createHarness();
+      const now = new Date('2026-08-18T03:00:00.000Z');
+      const task1 = {
+        id: 'fast-task-1',
+        type: 'fcfs_enrichment',
+        friendCode: 'friend-bad',
+        status: 'processing',
+        createdAt: new Date('2026-08-18T02:58:00.000Z'),
+        updatedAt: new Date('2026-08-18T02:58:00.000Z'),
+        metrics: {
+          source: 'fast_fcfs',
+          diffs: [3, 4],
+          apDiffs: [3],
+          dxnetJobId: 'fast-job-1',
+          failureCount: 0,
+        },
+      };
+      const task2 = {
+        ...task1,
+        id: 'fast-task-2',
+        metrics: {
+          ...task1.metrics,
+          dxnetJobId: 'fast-job-2',
+          failureCount: 1,
+        },
+      };
+      queueSelect(autoUpdateTasks, [task1, task2]);
+      jobs.findById
+        .mockResolvedValueOnce({
+          id: 'fast-job-1',
+          status: 'failed',
+          error: 'bot timeout',
+        })
+        .mockResolvedValueOnce({
+          id: 'fast-job-2',
+          status: 'failed',
+          error: 'bot timeout again',
+        });
+
+      await expect(
+        (service as any).reconcileProcessingTasks(now),
+      ).resolves.toBe(2);
+
+      // 1st failure -> retry in 60s
+      expect(updatedStates[0]).toMatchObject({
+        nextFastFcfsAt: new Date('2026-08-18T03:01:00.000Z'),
+        fastFcfsErrorCount: 1,
+      });
+      expect(updatedStates[0]).toHaveProperty('pendingFastFcfsDiffs');
+      expect(updatedStates[0]).toHaveProperty('pendingFastApDiffs');
+      expect(updatedTasks[0]).toMatchObject({
+        status: 'failed',
+        metrics: expect.objectContaining({ outcome: 'retry_scheduled' }),
+      });
+
+      // 2nd failure -> demote diffs to settled
+      expect(updatedStates[1]).toMatchObject({
+        fastFcfsErrorCount: 0,
+      });
+      expect(updatedStates[1]).toHaveProperty('pendingSettledDiffs');
+      expect(updatedStates[1]).toHaveProperty('pendingFullUpdateAt');
+      expect(updatedTasks[1]).toMatchObject({
+        status: 'failed',
+        metrics: expect.objectContaining({ outcome: 'demoted_to_settled' }),
+      });
+    });
+
+    it('skips legacy 30-min window staging when fastFcfsEnabled is true', async () => {
+      const { service, timing, leases } = createHarness();
+      timing.fcfsEnabled = true;
+      timing.fastFcfsEnabled = true;
+
+      await expect(
+        service.run(new Date('2026-08-18T02:47:00.000Z')),
+      ).resolves.toMatchObject({ changedUsers: 0 });
+      expect(leases.run).not.toHaveBeenCalled();
+    });
   });
 });
