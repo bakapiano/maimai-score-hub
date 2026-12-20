@@ -54,30 +54,6 @@ function makeChangeRow(
 
 // eslint-disable-next-line max-lines-per-function
 describe('ScoreChangeHistoryService', () => {
-  it('groups score/dxScore changes into chart-specific cids', async () => {
-    const chain = makeSelectChain([
-      { friendCode: 'friend-a', musicId: '17', chartIndex: 3 },
-      { friendCode: 'friend-a', musicId: '100018', chartIndex: 10 },
-      { friendCode: 'friend-b', musicId: '18', chartIndex: 4 },
-    ]);
-    const pg = {
-      db: { selectDistinct: jest.fn().mockReturnValue(chain) },
-    };
-    const service = new ScoreChangeHistoryService(pg as never);
-    const start = new Date('2026-08-18T02:00:00.000Z');
-    const end = new Date('2026-08-18T02:30:00.000Z');
-
-    await expect(
-      service.changedScoreChartsByFriendBetween(start, end),
-    ).resolves.toEqual([
-      { friendCode: 'friend-a', musicIds: ['17_3', '100018_0'] },
-      { friendCode: 'friend-b', musicIds: ['18_4'] },
-    ]);
-    expect(pg.db.selectDistinct).toHaveBeenCalledTimes(1);
-    expect(chain.where).toHaveBeenCalledTimes(1);
-    expect(chain.orderBy).toHaveBeenCalledTimes(1);
-  });
-
   it('lists distinct friend codes observed in a window', async () => {
     const chain = makeSelectChain([
       { friendCode: '111111111111111' },

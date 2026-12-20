@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { and, asc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type {
   ScoreChange,
   ScoreChangeHistoryQuery,
@@ -17,10 +17,6 @@ type HistoryCursor =
   | { kind: 'pg'; observedAt: Date; id: string }
   | { kind: 'legacy'; observedAt: Date; objectId: string }
   | { kind: 'legacy_native_tail'; observedAt: Date; id: string };
-export type ChangedScoreChartsByFriend = {
-  friendCode: string;
-  musicIds: string[];
-};
 
 const EXCLUDE_RATING_ONLY_CHANGE = sql`${scoreChanges.changedFields} <> ARRAY['rating']::text[]`;
 
@@ -42,42 +38,6 @@ export class ScoreChangeHistoryService {
         ),
       );
     return rows.map((row) => row.friendCode);
-  }
-
-  async changedScoreChartsByFriendBetween(
-    start: Date,
-    end: Date,
-  ): Promise<ChangedScoreChartsByFriend[]> {
-    const rows = await this.pg.db
-      .selectDistinct({
-        friendCode: scoreChanges.friendCode,
-        musicId: scoreChanges.musicId,
-        chartIndex: scoreChanges.chartIndex,
-      })
-      .from(scoreChanges)
-      .where(
-        and(
-          gte(scoreChanges.observedAt, start),
-          lt(scoreChanges.observedAt, end),
-          sql`${scoreChanges.changedFields} && ARRAY['score', 'dxScore']::text[]`,
-        ),
-      )
-      .orderBy(
-        asc(scoreChanges.friendCode),
-        asc(scoreChanges.musicId),
-        asc(scoreChanges.chartIndex),
-      );
-
-    const grouped = new Map<string, string[]>();
-    for (const row of rows) {
-      const ids = grouped.get(row.friendCode) ?? [];
-      ids.push(`${row.musicId}_${row.chartIndex === 10 ? 0 : row.chartIndex}`);
-      grouped.set(row.friendCode, ids);
-    }
-    return [...grouped].map(([friendCode, musicIds]) => ({
-      friendCode,
-      musicIds,
-    }));
   }
 
   async listRawObservedBetween(

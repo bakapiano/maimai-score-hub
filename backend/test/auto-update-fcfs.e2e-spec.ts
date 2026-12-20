@@ -23,7 +23,6 @@ import { AutoUpdateSchedulerTimingService } from '../src/modules/auto-update/ser
 import { BotStatusService } from '../src/modules/bots/services/bot-status.service';
 import { JobService } from '../src/modules/job/services/job.service';
 import { ObservabilityIngestService } from '../src/modules/observability/services/observability-ingest.service';
-import { ScoreChangeHistoryService } from '../src/modules/sync/services/score-change-history.service';
 import {
   assertSafeTestDatabase,
   configureIsolatedE2ePgEnv,
@@ -36,7 +35,7 @@ const testNow = new Date('2026-08-18T18:00:00.000Z');
 
 type CreatedJob = {
   friendCode: string;
-  musicIds?: string[];
+  diffsToScrape?: number[];
   context?: Record<string, unknown>;
 };
 
@@ -57,9 +56,6 @@ function createJobDouble(created: CreatedJob[]) {
 
 async function compileModule(created: CreatedJob[]): Promise<TestingModule> {
   const jobs = createJobDouble(created);
-  const scoreChangesDouble = {
-    changedScoreChartsByFriendBetween: jest.fn().mockResolvedValue([]),
-  };
   const bots = {
     getHealthyBots: jest.fn().mockResolvedValue(
       Array.from({ length: 4 }, (_, index) => ({
@@ -79,7 +75,6 @@ async function compileModule(created: CreatedJob[]): Promise<TestingModule> {
       AutoUpdateFcfsWindowService,
       AutoUpdateDailyFullUpdateService,
       { provide: JobService, useValue: jobs },
-      { provide: ScoreChangeHistoryService, useValue: scoreChangesDouble },
       { provide: BotStatusService, useValue: bots },
       {
         provide: ObservabilityIngestService,
@@ -110,13 +105,12 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
       REDIS_DB: '0',
       REDIS_PASSWORD: '',
       REDIS_KEY_PREFIX: redisPrefix,
-      AUTO_UPDATE_TARGETED_FCFS_ENABLED: 'true',
-      AUTO_UPDATE_FCFS_RATE_PER_MINUTE: '8',
+      AUTO_UPDATE_FAST_FCFS_ENABLED: 'true',
+      AUTO_UPDATE_FAST_FCFS_RATE_PER_MINUTE: '2',
+      AUTO_UPDATE_FAST_FCFS_MAX_RATE_PER_MINUTE: '8',
       AUTO_UPDATE_FCFS_BURST: '2',
       AUTO_UPDATE_FCFS_DRAIN_INTERVAL_MS: '3600000',
       AUTO_UPDATE_FCFS_DRAIN_SCAN_LIMIT: '32',
-      AUTO_UPDATE_FCFS_MAX_MUSIC_IDS_PER_JOB: '32',
-      AUTO_UPDATE_FCFS_CONTINUATION_DELAY_MS: '300000',
       AUTO_UPDATE_DAILY_FULL_UPDATE_DRAIN_INTERVAL_MS: '3600000',
       AUTO_UPDATE_DAILY_FULL_UPDATE_BATCH_LIMIT: '8',
     });
@@ -179,17 +173,16 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
     return row?.count ?? 0;
   }
 
-  it('shares an 8/minute burst-2 bucket across backend replicas and chunks CID lists', async () => {
-    const musicIds = Array.from({ length: 40 }, (_, index) => `${index}_3`);
+  it('shares an 8/minute burst-2 bucket across backend replicas for fast per-diff FC/FS jobs', async () => {
     await pg!.db.insert(autoUpdateProbeStates).values(
       ['friend-a', 'friend-b', 'friend-c'].map((friendCode) => ({
         friendCode,
         cabinetUserId: 100,
         enabled: true,
         tier: 'hot' as const,
-        nextFcfsUpdateAt: new Date(testNow.getTime() - 60_000),
-        pendingFcfsRequestedAt: new Date(testNow.getTime() - 60_000),
-        pendingFcfsMusicIds: musicIds,
+        nextFastFcfsAt: new Date(testNow.getTime() - 60_000),
+        pendingFastFcfsDiffs: [3, 4],
+        pendingFastApDiffs: [3],
       })),
     );
 
@@ -201,9 +194,18 @@ describe('auto-update FC/FS producer (local PG + Redis e2e)', () => {
       due: 3,
       dispatched: 2,
       rateLimited: 1,
+      backpressureLevel: 'L0',
     });
     expect(createdA).toHaveLength(2);
-    expect(createdA.every((job) => job.musicIds?.length === 32)).toBe(true);
+    expect(
+      createdA.every(
+        (job) =>
+          Array.isArray(job.diffsToScrape) &&
+          job.diffsToScrape.length === 2 &&
+          job.diffsToScrape[0] === 3 &&
+          job.diffsToScrape[1] === 4,
+      ),
+    ).toBe(true);
     expect(await countTasks(eq(autoUpdateTasks.status, 'processing'))).toBe(2);
 
     await expect(serviceB.runDrainOnce(testNow)).resolves.toMatchObject({

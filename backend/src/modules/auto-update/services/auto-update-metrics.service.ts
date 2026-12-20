@@ -151,15 +151,15 @@ export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
            PERCENTILE_CONT(ARRAY[0.5, 0.95]) WITHIN GROUP (
              ORDER BY GREATEST(
                0,
-               EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(next_fcfs_update_at, pending_fcfs_requested_at, updated_at))) * 1000
+               EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(next_fast_fcfs_at, updated_at))) * 1000
              )
            ),
            ARRAY[]::double precision[]
          ) AS queue_percentiles_ms
        FROM auto_update_probe_states
        WHERE enabled = true
-         AND cardinality(pending_fcfs_music_ids) > 0
-         AND (next_fcfs_update_at IS NULL OR next_fcfs_update_at <= $1)
+         AND cardinality(pending_fast_fcfs_diffs) > 0
+         AND (next_fast_fcfs_at IS NULL OR next_fast_fcfs_at <= $1)
          AND (backoff_until IS NULL OR backoff_until <= $1)`,
       [now],
     );
