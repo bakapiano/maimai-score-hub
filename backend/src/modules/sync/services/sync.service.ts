@@ -102,7 +102,7 @@ export type SyncCommitTxHooks = {
     },
   ) => Promise<void>;
 };
-type ScoreChangeDraft = {
+export type ScoreChangeDraft = {
   musicId: string;
   chartIndex: number;
   type: string;
@@ -120,6 +120,7 @@ type ScoreCommitResult<T> = {
   sync: CurrentSync | null;
   outcome: ScoreCommitOutcome;
   changedChartCount: number;
+  changes: ScoreChangeDraft[];
   beforeScoreVersion: number | null;
   afterScoreVersion: number | null;
   refreshCache: boolean;
@@ -500,6 +501,7 @@ export class SyncService {
           ...committed.sync,
           commitOutcome: committed.outcome,
           changedChartCount: committed.changedChartCount,
+          changes: committed.changes,
           hasUnresolvedCharts: mapped.hasUnresolved,
         }
       : null;
@@ -543,6 +545,7 @@ export class SyncService {
           ...committed.sync,
           commitOutcome: committed.outcome,
           changedChartCount: committed.changedChartCount,
+          changes: committed.changes,
           hasUnresolvedCharts: mapped.hasUnresolved,
         }
       : null;
@@ -577,6 +580,7 @@ export class SyncService {
           ...committed.sync,
           commitOutcome: committed.outcome,
           changedChartCount: committed.changedChartCount,
+          changes: committed.changes,
           hasUnresolvedCharts: mapped.hasUnresolved,
         }
       : null;
@@ -735,6 +739,7 @@ export class SyncService {
         sync: null,
         outcome: 'no_change',
         changedChartCount: 0,
+        changes: [],
         beforeScoreVersion: null,
         afterScoreVersion: null,
         refreshCache: false,
@@ -757,6 +762,7 @@ export class SyncService {
         sync: lockedState ? { ...lockedState, scores: previousScores } : null,
         outcome: 'no_change',
         changedChartCount: 0,
+        changes: [],
         beforeScoreVersion: lockedState?.scoreVersion ?? null,
         afterScoreVersion: lockedState?.scoreVersion ?? null,
         refreshCache: false,
@@ -937,6 +943,7 @@ export class SyncService {
       sync: { ...updatedState, scores: input.merged },
       outcome: changedChartCount > 0 ? 'updated' : 'no_change',
       changedChartCount,
+      changes,
       beforeScoreVersion,
       afterScoreVersion,
       refreshCache: hasScoreChanges || etag !== input.lockedState.etag,
@@ -1019,6 +1026,7 @@ export class SyncService {
       sync: { ...createdState, scores: input.merged },
       outcome: 'created',
       changedChartCount: changes.length,
+      changes,
       beforeScoreVersion: null,
       afterScoreVersion: scoreVersion,
       refreshCache: true,
@@ -2066,6 +2074,7 @@ export class SyncService {
             type: music.type ?? '',
             dxScore: String(detail.deluxscoreMax),
             score,
+            ...(detail.achievement === 1010000 ? { fc: 'app' } : {}),
             detailLevel: chart.detailLevel ?? null,
             isNew: music.isNew ?? null,
           });

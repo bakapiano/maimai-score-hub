@@ -2865,3 +2865,83 @@ describe('SyncService LXNS export stale-catalog edge cases', () => {
     ).rejects.toThrow(/song not found/);
   });
 });
+
+describe('SyncService rival 101% AP+ inference & change drafts', () => {
+  it('infers fc=app immediately for 101.0000% rival scores and returns change drafts', async () => {
+    const harness = createHarness({
+      scores: [
+        {
+          ...storedScore(),
+          score: '100.5000%',
+          fc: 'fc',
+          fs: 'fs',
+          rating: 303,
+        },
+      ],
+    });
+
+    const committed = await harness.service.createFromRivalMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rival-ap-plus',
+      ownerUserId: harness.ownerUserId,
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1010000, deluxscoreMax: 1500 },
+          ],
+        },
+      ],
+    });
+
+    expect(committed?.commitOutcome).toBe('updated');
+    expect(committed?.changedChartCount).toBe(1);
+    const updated = harness.currentScores().find((s) => s.musicId === '17');
+    expect(updated?.score).toBe('101.0000%');
+    expect(updated?.fc).toBe('app');
+    expect(updated?.fs).toBe('fs');
+    // 2027 AP +1 rating bonus applies immediately (13.5 * 100.5 * 0.224 -> 303 + 1 = 304)
+    expect(updated?.rating).toBe(304);
+    expect(committed?.changes).toHaveLength(1);
+    expect(committed?.changes[0]).toMatchObject({
+      musicId: '17',
+      chartIndex: 3,
+      before: { score: '100.5000%', fc: 'fc' },
+      after: { score: '101.0000%', fc: 'app' },
+    });
+  });
+
+  it('preserves existing fc when rival achievement is below 101.0000%', async () => {
+    const harness = createHarness({
+      scores: [
+        {
+          ...storedScore(),
+          score: '100.5000%',
+          fc: 'fcp',
+          fs: 'fs',
+          rating: 306,
+        },
+      ],
+    });
+
+    const committed = await harness.service.createFromRivalMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rival-sub-101',
+      ownerUserId: harness.ownerUserId,
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1009999, deluxscoreMax: 1490 },
+          ],
+        },
+      ],
+    });
+
+    expect(committed?.commitOutcome).toBe('updated');
+    const updated = harness.currentScores().find((s) => s.musicId === '17');
+    expect(updated?.score).toBe('100.9999%');
+    expect(updated?.fc).toBe('fcp');
+    expect(committed?.changes).toHaveLength(1);
+  });
+});

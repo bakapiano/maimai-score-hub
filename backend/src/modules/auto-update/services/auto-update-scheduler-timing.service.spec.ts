@@ -37,6 +37,20 @@ describe('AutoUpdateSchedulerTimingService', () => {
     expect(timing.settledFullUpdateDispatchLimit(20)).toBe(0);
     expect(timing.dailyFullUpdateHour).toBe(1);
     expect(timing.fcfsEnabled).toBe(false);
+    expect(timing.fastFcfsEnabled).toBe(false);
+    expect(timing.fastFcfsRatePerMinute).toBe(35);
+    expect(timing.fastFcfsMaxRatePerMinute).toBe(100);
+    expect(timing.fastFcfsRateForHealthyBots(0)).toBe(0);
+    expect(timing.fastFcfsRateForHealthyBots(1)).toBe(35);
+    expect(timing.fastFcfsRateForHealthyBots(2)).toBe(70);
+    expect(timing.fastFcfsRateForHealthyBots(3)).toBe(100);
+    expect(timing.fastFcfsL1BgJobsPerBot).toBe(16);
+    expect(timing.fastFcfsL2BgJobsPerBot).toBe(32);
+    expect(timing.settledDiffScopedEnabled).toBe(true);
+    expect(timing.settledMaxRetries).toBe(3);
+    expect(timing.settledFullUpdateRetryDelayMs(1)).toBe(10 * 60_000);
+    expect(timing.settledFullUpdateRetryDelayMs(2)).toBe(30 * 60_000);
+    expect(timing.settledFullUpdateRetryDelayMs(3)).toBe(2 * 60 * 60_000);
     expect(timing.fcfsClaimTimeoutMs).toBe(5 * 60_000);
     expect(timing.fcfsRatePerMinute).toBe(8);
     expect(timing.fcfsBurst).toBe(2);
@@ -64,6 +78,13 @@ describe('AutoUpdateSchedulerTimingService', () => {
         AUTO_UPDATE_DAILY_FULL_UPDATE_BATCH_LIMIT: 5,
         AUTO_UPDATE_DAILY_FULL_UPDATE_MAX_ACTIVE: 6,
         AUTO_UPDATE_TARGETED_FCFS_ENABLED: 'true',
+        AUTO_UPDATE_FAST_FCFS_ENABLED: 'true',
+        AUTO_UPDATE_FAST_FCFS_RATE_PER_MINUTE: 40,
+        AUTO_UPDATE_FAST_FCFS_MAX_RATE_PER_MINUTE: 90,
+        AUTO_UPDATE_FAST_FCFS_L1_BG_JOBS_PER_BOT: 12,
+        AUTO_UPDATE_FAST_FCFS_L2_BG_JOBS_PER_BOT: 24,
+        AUTO_UPDATE_SETTLED_DIFF_SCOPED_ENABLED: 'false',
+        AUTO_UPDATE_SETTLED_MAX_RETRIES: 5,
         AUTO_UPDATE_FCFS_CLAIM_TIMEOUT_MS: 123_000,
         AUTO_UPDATE_FCFS_RATE_PER_MINUTE: 6,
         AUTO_UPDATE_FCFS_BURST: 3,
@@ -79,6 +100,15 @@ describe('AutoUpdateSchedulerTimingService', () => {
     expect(timing.settledFullUpdateDispatchLimit(8)).toBe(2);
     expect(timing.dailyFullUpdateHour).toBe(3);
     expect(timing.fcfsEnabled).toBe(true);
+    expect(timing.fastFcfsEnabled).toBe(true);
+    expect(timing.fastFcfsRatePerMinute).toBe(40);
+    expect(timing.fastFcfsMaxRatePerMinute).toBe(90);
+    expect(timing.fastFcfsRateForHealthyBots(2)).toBe(80);
+    expect(timing.fastFcfsRateForHealthyBots(3)).toBe(90);
+    expect(timing.fastFcfsL1BgJobsPerBot).toBe(12);
+    expect(timing.fastFcfsL2BgJobsPerBot).toBe(24);
+    expect(timing.settledDiffScopedEnabled).toBe(false);
+    expect(timing.settledMaxRetries).toBe(5);
     expect(timing.fcfsClaimTimeoutMs).toBe(123_000);
     expect(timing.fcfsRatePerMinute).toBe(6);
     expect(timing.fcfsBurst).toBe(3);

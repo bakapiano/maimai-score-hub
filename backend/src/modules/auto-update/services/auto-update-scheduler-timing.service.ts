@@ -57,6 +57,43 @@ function getSettledFullUpdateLimits(config: ConfigService) {
       'AUTO_UPDATE_SETTLED_FULL_UPDATE_MAX_ACTIVE',
       12,
     ),
+    diffScopedEnabled: getBoolean(
+      config,
+      'AUTO_UPDATE_SETTLED_DIFF_SCOPED_ENABLED',
+      true,
+    ),
+    maxRetries: getPositiveInt(config, 'AUTO_UPDATE_SETTLED_MAX_RETRIES', 3),
+  };
+}
+
+function getFastFcfsConfig(config: ConfigService) {
+  return {
+    enabled: getBoolean(config, 'AUTO_UPDATE_FAST_FCFS_ENABLED', false),
+    ratePerMinute: getPositiveInt(
+      config,
+      'AUTO_UPDATE_FAST_FCFS_RATE_PER_MINUTE',
+      35,
+    ),
+    maxRatePerMinute: getPositiveInt(
+      config,
+      'AUTO_UPDATE_FAST_FCFS_MAX_RATE_PER_MINUTE',
+      100,
+    ),
+    l1BgJobsPerBot: getPositiveInt(
+      config,
+      'AUTO_UPDATE_FAST_FCFS_L1_BG_JOBS_PER_BOT',
+      16,
+    ),
+    l2BgJobsPerBot: getPositiveInt(
+      config,
+      'AUTO_UPDATE_FAST_FCFS_L2_BG_JOBS_PER_BOT',
+      32,
+    ),
+    retryDelayMs: getPositiveInt(
+      config,
+      'AUTO_UPDATE_FAST_FCFS_RETRY_DELAY_MS',
+      MINUTE,
+    ),
   };
 }
 
@@ -133,6 +170,12 @@ export class AutoUpdateSchedulerTimingService {
   readonly fcfsCooldownMs: number;
   readonly fcfsClaimTimeoutMs: number;
   readonly fcfsEnabled: boolean;
+  readonly fastFcfsEnabled: boolean;
+  readonly fastFcfsRatePerMinute: number;
+  readonly fastFcfsMaxRatePerMinute: number;
+  readonly fastFcfsL1BgJobsPerBot: number;
+  readonly fastFcfsL2BgJobsPerBot: number;
+  readonly fastFcfsRetryDelayMs: number;
   readonly fcfsRatePerMinute: number;
   readonly fcfsBurst: number;
   readonly fcfsDrainIntervalMs: number;
@@ -146,6 +189,8 @@ export class AutoUpdateSchedulerTimingService {
   readonly settledFullUpdateDelayMs: number;
   readonly settledFullUpdateRetryMs: number;
   readonly settledFullUpdateClaimTimeoutMs: number;
+  readonly settledDiffScopedEnabled: boolean;
+  readonly settledMaxRetries: number;
   readonly dailyFullUpdateHour: number;
   readonly dailyFullUpdateDrainIntervalMs: number;
   readonly dailyFullUpdateBatchLimit: number;
@@ -202,6 +247,15 @@ export class AutoUpdateSchedulerTimingService {
     const settledFullUpdateLimits = getSettledFullUpdateLimits(config);
     this.settledFullUpdateBatchLimit = settledFullUpdateLimits.batchLimit;
     this.settledFullUpdateMaxActive = settledFullUpdateLimits.maxActive;
+    this.settledDiffScopedEnabled = settledFullUpdateLimits.diffScopedEnabled;
+    this.settledMaxRetries = settledFullUpdateLimits.maxRetries;
+    const fastFcfs = getFastFcfsConfig(config);
+    this.fastFcfsEnabled = fastFcfs.enabled;
+    this.fastFcfsRatePerMinute = fastFcfs.ratePerMinute;
+    this.fastFcfsMaxRatePerMinute = fastFcfs.maxRatePerMinute;
+    this.fastFcfsL1BgJobsPerBot = fastFcfs.l1BgJobsPerBot;
+    this.fastFcfsL2BgJobsPerBot = fastFcfs.l2BgJobsPerBot;
+    this.fastFcfsRetryDelayMs = fastFcfs.retryDelayMs;
     this.concurrency = getPositiveInt(
       config,
       'AUTO_UPDATE_RIVAL_CONCURRENCY',
@@ -380,6 +434,32 @@ export class AutoUpdateSchedulerTimingService {
       Math.floor(requestBudget / this.fcfsP95RequestsPerJob),
     );
     return Math.min(this.fcfsRatePerMinute, capacityRate);
+  }
+
+  fastFcfsRateForHealthyBots(healthyBotCount: number): number {
+    const bots = Number.isFinite(healthyBotCount)
+      ? Math.max(0, Math.floor(healthyBotCount))
+      : 0;
+    if (bots <= 0) {
+      return 0;
+    }
+    return Math.min(
+      this.fastFcfsMaxRatePerMinute,
+      bots * this.fastFcfsRatePerMinute,
+    );
+  }
+
+  settledFullUpdateRetryDelayMs(errorCount: number): number {
+    const count = Number.isFinite(errorCount)
+      ? Math.max(1, Math.floor(errorCount))
+      : 1;
+    if (count === 1) {
+      return this.settledFullUpdateRetryMs;
+    }
+    if (count === 2) {
+      return Math.max(this.settledFullUpdateRetryMs, 30 * MINUTE);
+    }
+    return Math.max(this.settledFullUpdateRetryMs, 2 * HOUR);
   }
 
   initialRivalProbeAt(friendCode: string, now: Date): Date {

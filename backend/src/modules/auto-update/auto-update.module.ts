@@ -2,6 +2,7 @@ import { Module, forwardRef } from '@nestjs/common';
 
 import { BotsModule } from '../bots/bots.module';
 import { JobModule } from '../job/job.module';
+import { MusicModule } from '../music/music.module';
 import { ProberExportModule } from '../prober-export/prober-export.module';
 import { SdgbWorkerModule } from '../sdgb-worker/sdgb-worker.module';
 import { SyncModule } from '../sync/sync.module';
@@ -17,6 +18,7 @@ import { AutoUpdateSchedulerService } from './services/auto-update-scheduler.ser
   imports: [
     UsersModule,
     forwardRef(() => JobModule),
+    MusicModule,
     ProberExportModule,
     BotsModule,
     SdgbWorkerModule,
