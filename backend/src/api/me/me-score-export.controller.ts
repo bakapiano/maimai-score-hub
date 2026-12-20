@@ -16,7 +16,11 @@ import {
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { ScoreExportService } from '../../modules/score-export/services/score-export.service';
-import type { PlatePlan } from '../../modules/score-export/score-export.types';
+import {
+  DEFAULT_EXPORT_IMAGE_FORMAT,
+  type ExportImageFormat,
+  type PlatePlan,
+} from '../../modules/score-export/score-export.types';
 
 type AuthedRequest = Request & {
   user?: { friendCode?: string; sub?: string };
@@ -30,18 +34,46 @@ function requireFriendCode(req: AuthedRequest): string {
   return friendCode;
 }
 
+function parseExportFormat(format?: string): ExportImageFormat {
+  return format?.trim().toLowerCase() === 'png'
+    ? 'png'
+    : DEFAULT_EXPORT_IMAGE_FORMAT;
+}
+
+function sendExportImage(
+  res: Response,
+  buffer: Buffer,
+  filenameBase: string,
+  format: ExportImageFormat,
+) {
+  const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
+  const ext = format === 'png' ? 'png' : 'jpg';
+  res.setHeader('Content-Type', mimeType);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${filenameBase}.${ext}"`,
+  );
+  res.end(buffer);
+}
+
 @Controller('me/score-exports')
 @UseGuards(AuthGuard)
 export class MeScoreExportController {
   constructor(private readonly exporter: ScoreExportService) {}
 
   @Get('best50')
-  async best50(@Req() req: AuthedRequest, @Res() res: Response) {
+  async best50(
+    @Req() req: AuthedRequest,
+    @Res() res: Response,
+    @Query('format') format?: string,
+  ) {
     const friendCode = requireFriendCode(req);
-    const buffer = await this.exporter.generateBest50Image(friendCode);
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Content-Disposition', 'attachment; filename="best50.png"');
-    res.end(buffer);
+    const resolvedFormat = parseExportFormat(format);
+    const buffer = await this.exporter.generateBest50Image(
+      friendCode,
+      resolvedFormat,
+    );
+    sendExportImage(res, buffer, 'best50', resolvedFormat);
   }
 
   @Get('level')
@@ -49,18 +81,21 @@ export class MeScoreExportController {
     @Req() req: AuthedRequest,
     @Res() res: Response,
     @Query('level') level?: string,
+    @Query('format') format?: string,
   ) {
     const friendCode = requireFriendCode(req);
+    const resolvedFormat = parseExportFormat(format);
     const buffer = await this.exporter.generateLevelScoresImage(
       friendCode,
       level,
+      resolvedFormat,
     );
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="level-${sanitizeFilename(level)}.png"`,
+    sendExportImage(
+      res,
+      buffer,
+      `level-${sanitizeFilename(level)}`,
+      resolvedFormat,
     );
-    res.end(buffer);
   }
 
   @Get('version')
@@ -70,8 +105,10 @@ export class MeScoreExportController {
     @Query('version') version?: string,
     @Query('minLevel') minLevel?: string,
     @Query('plan') plan?: string,
+    @Query('format') format?: string,
   ) {
     const friendCode = requireFriendCode(req);
+    const resolvedFormat = parseExportFormat(format);
     const minLevelNum = minLevel ? parseFloat(minLevel) : undefined;
     const validPlans = ['jiang', 'ji', 'wuwu', 'shen'];
     const platePlan: PlatePlan = validPlans.includes(plan ?? '')
@@ -82,13 +119,14 @@ export class MeScoreExportController {
       version,
       minLevelNum,
       platePlan,
+      resolvedFormat,
     );
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="version-${sanitizeFilename(version)}.png"`,
+    sendExportImage(
+      res,
+      buffer,
+      `version-${sanitizeFilename(version)}`,
+      resolvedFormat,
     );
-    res.end(buffer);
   }
 
   @Get('history')
@@ -99,16 +137,13 @@ export class MeScoreExportController {
     query: ScoreHistoryExportQuery,
   ) {
     const friendCode = requireFriendCode(req);
+    const resolvedFormat = parseExportFormat(query.format);
     const buffer = await this.exporter.generateScoreHistoryImage(
       friendCode,
       query,
+      resolvedFormat,
     );
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="score-history-${query.date}.png"`,
-    );
-    res.end(buffer);
+    sendExportImage(res, buffer, `score-history-${query.date}`, resolvedFormat);
   }
 }
 

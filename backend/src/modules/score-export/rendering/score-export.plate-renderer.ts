@@ -1,6 +1,6 @@
 import type { ChartEntry, PlatePlan } from '../score-export.types';
 import {
-  type CanvasImage,
+  type CanvasDrawable,
   loadAsset,
   loadFcAsset,
   loadFsAsset,
@@ -84,6 +84,38 @@ export function isPlateCompleted(entry: ChartEntry, plan: PlatePlan): boolean {
   }
 }
 
+const PLATE_COVER_PRELOAD_CONCURRENCY = 16;
+
+async function preloadPlateCovers(
+  items: ChartEntry[],
+  loadCoverImage: LoadCoverImage,
+): Promise<Map<string, CanvasDrawable | null>> {
+  const uniqueIds = [...new Set(items.map((item) => item.music.id))];
+  const loaded = new Map<string, CanvasDrawable | null>();
+  if (uniqueIds.length === 0) {
+    return loaded;
+  }
+
+  let cursor = 0;
+  const workerCount = Math.min(
+    PLATE_COVER_PRELOAD_CONCURRENCY,
+    uniqueIds.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < uniqueIds.length) {
+        const musicId = uniqueIds[cursor++];
+        try {
+          loaded.set(musicId, await loadCoverImage(musicId));
+        } catch {
+          loaded.set(musicId, null);
+        }
+      }
+    }),
+  );
+  return loaded;
+}
+
 export async function drawPlateGrid(
   ctx: CanvasContext,
   items: ChartEntry[],
@@ -92,6 +124,7 @@ export async function drawPlateGrid(
   plan: PlatePlan,
   loadCoverImage: LoadCoverImage,
 ) {
+  const preloadedCovers = await preloadPlateCovers(items, loadCoverImage);
   for (let idx = 0; idx < items.length; idx++) {
     const entry = items[idx];
     const row = Math.floor(idx / PLATE_COLUMNS);
@@ -99,8 +132,8 @@ export async function drawPlateGrid(
     const x = startX + col * PLATE_CARD_STEP;
     const y = startY + row * PLATE_CARD_STEP;
 
-    const image = await loadCoverImage(entry.music.id);
-    await drawPlateCard(ctx, x, y, entry, image ?? null, plan);
+    const image = preloadedCovers.get(entry.music.id) ?? null;
+    await drawPlateCard(ctx, x, y, entry, image, plan);
   }
 }
 
@@ -109,7 +142,7 @@ async function drawPlateCard(
   x: number,
   y: number,
   entry: ChartEntry,
-  image: CanvasImage | null,
+  image: CanvasDrawable | null,
   plan: PlatePlan,
 ) {
   const size = PLATE_CARD_SIZE;

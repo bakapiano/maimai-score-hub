@@ -1,12 +1,27 @@
 import type { createCanvas } from '@napi-rs/canvas';
 
-import type { CanvasImage } from './score-export.assets';
+import {
+  DEFAULT_EXPORT_IMAGE_FORMAT,
+  EXPORT_JPEG_QUALITY,
+  type ExportImageFormat,
+} from '../score-export.types';
+import type { CanvasDrawable, CanvasImage } from './score-export.assets';
 
-export type CanvasContext = ReturnType<
-  ReturnType<typeof createCanvas>['getContext']
->;
-export type LoadCoverImage = (musicId: string) => Promise<CanvasImage | null>;
+export type ExportCanvas = ReturnType<typeof createCanvas>;
+export type CanvasContext = ReturnType<ExportCanvas['getContext']>;
+export type LoadCoverImage = (
+  musicId: string,
+) => Promise<CanvasDrawable | null>;
 export type LoadRemoteImage = (url: string) => Promise<CanvasImage | null>;
+
+export function encodeExportCanvas(
+  canvas: ExportCanvas,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+): Promise<Buffer> {
+  return format === 'png'
+    ? canvas.encode('png')
+    : canvas.encode('jpeg', EXPORT_JPEG_QUALITY);
+}
 
 export const CARD_IMG_W = 264;
 export const CARD_IMG_H = 109;

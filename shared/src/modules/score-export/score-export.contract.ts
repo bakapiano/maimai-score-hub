@@ -8,6 +8,9 @@ const QueryBooleanSchema = z
   .default('false')
   .transform((value) => value === 'true');
 
+export const ExportImageFormatSchema = z.enum(["jpeg", "png"]);
+export type ExportImageFormatQuery = z.infer<typeof ExportImageFormatSchema>;
+
 export const ScoreHistoryExportQuerySchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -16,6 +19,7 @@ export const ScoreHistoryExportQuerySchema = z
     timeZone: z.string().trim().min(1).max(64),
     dayStartHour: z.coerce.number().int().min(0).max(23),
     keyChangesOnly: QueryBooleanSchema,
+    format: ExportImageFormatSchema.optional(),
   })
   .strict()
   .refine((query) => query.start < query.end, {
@@ -33,9 +37,10 @@ export const scoreExportContract = c.router({
   best50: {
     method: "GET",
     path: "/me/score-exports/best50",
+    query: c.type<{ format?: ExportImageFormatQuery }>(),
     responses: {
       200: c.otherResponse({
-        contentType: "image/png",
+        contentType: "image/jpeg",
         body: c.type<Blob>(),
       }),
     },
@@ -43,10 +48,10 @@ export const scoreExportContract = c.router({
   level: {
     method: "GET",
     path: "/me/score-exports/level",
-    query: c.type<{ level?: string }>(),
+    query: c.type<{ level?: string; format?: ExportImageFormatQuery }>(),
     responses: {
       200: c.otherResponse({
-        contentType: "image/png",
+        contentType: "image/jpeg",
         body: c.type<Blob>(),
       }),
     },
@@ -54,10 +59,15 @@ export const scoreExportContract = c.router({
   version: {
     method: "GET",
     path: "/me/score-exports/version",
-    query: c.type<{ version?: string; minLevel?: string; plan?: string }>(),
+    query: c.type<{
+      version?: string;
+      minLevel?: string;
+      plan?: string;
+      format?: ExportImageFormatQuery;
+    }>(),
     responses: {
       200: c.otherResponse({
-        contentType: "image/png",
+        contentType: "image/jpeg",
         body: c.type<Blob>(),
       }),
     },
@@ -68,7 +78,7 @@ export const scoreExportContract = c.router({
     query: ScoreHistoryExportQuerySchema,
     responses: {
       200: c.otherResponse({
-        contentType: "image/png",
+        contentType: "image/jpeg",
         body: c.type<Blob>(),
       }),
     },

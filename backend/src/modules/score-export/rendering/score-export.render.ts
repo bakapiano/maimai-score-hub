@@ -10,11 +10,13 @@
  *  - 5-column card grid, info drawn with stroked text
  */
 
-import type {
-  CompactCard,
-  LevelBucket,
-  PlatePlan,
-  VersionBucket,
+import {
+  DEFAULT_EXPORT_IMAGE_FORMAT,
+  type CompactCard,
+  type ExportImageFormat,
+  type LevelBucket,
+  type PlatePlan,
+  type VersionBucket,
 } from '../score-export.types';
 import { FONT_FAMILY, VERSION_DISPLAY_NAME } from './score-export.constants';
 import { createCanvas } from '@napi-rs/canvas';
@@ -32,6 +34,7 @@ import {
   CARD_STEP_Y,
   COLUMNS,
   drawGradientBg,
+  encodeExportCanvas,
   type LoadCoverImage,
   type LoadRemoteImage,
 } from './score-export.render-utils';
@@ -51,6 +54,7 @@ export async function renderBest50Image(
   },
   loadCoverImage: LoadCoverImage,
   loadRemoteImage: LoadRemoteImage,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
 ): Promise<Buffer> {
   // Pre-load shared assets
   const diffCards = await loadDiffCards();
@@ -137,7 +141,7 @@ export async function renderBest50Image(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.encode('png');
+  return encodeExportCanvas(canvas, format);
 }
 
 // ─── Level scores image ────────────────────────────────────────────────
@@ -149,6 +153,7 @@ export async function renderLevelScoresImage(
   rating: number,
   loadCoverImage: LoadCoverImage,
   loadRemoteImage: LoadRemoteImage,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
 ): Promise<Buffer> {
   const diffCards = await loadDiffCards();
   const bgImage = await loadAsset('b50_bg.png');
@@ -226,7 +231,7 @@ export async function renderLevelScoresImage(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.encode('png');
+  return encodeExportCanvas(canvas, format);
 }
 
 // ─── Version scores image ──────────────────────────────────────────────
@@ -239,6 +244,7 @@ export async function renderVersionScoresImage(
   plan: PlatePlan,
   loadCoverImage: LoadCoverImage,
   loadRemoteImage: LoadRemoteImage,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
 ): Promise<Buffer> {
   const bgImage = await loadAsset('b50_bg.png');
   const padding = 50;
@@ -324,5 +330,5 @@ export async function renderVersionScoresImage(
   const footerY = height - footerH;
   await drawFooter(ctx, width, footerY);
 
-  return canvas.encode('png');
+  return encodeExportCanvas(canvas, format);
 }

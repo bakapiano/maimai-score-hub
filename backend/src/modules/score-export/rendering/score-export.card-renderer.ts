@@ -1,6 +1,7 @@
 import type { CompactCard } from '../score-export.types';
 import { FONT_FAMILY, ID_COLORS, LEVEL_COLORS } from './score-export.constants';
 import {
+  type CanvasDrawable,
   type CanvasImage,
   loadFcAsset,
   loadFsAsset,
@@ -26,9 +27,9 @@ const COVER_PRELOAD_CONCURRENCY = 16;
 async function preloadCoverImages(
   cards: CompactCard[],
   loadCoverImage: LoadCoverImage,
-): Promise<Map<string, CanvasImage | null>> {
+): Promise<Map<string, CanvasDrawable | null>> {
   const uniqueIds = [...new Set(cards.map((card) => card.musicId))];
-  const loaded = new Map<string, CanvasImage | null>();
+  const loaded = new Map<string, CanvasDrawable | null>();
   if (uniqueIds.length === 0) {
     return loaded;
   }
@@ -83,7 +84,7 @@ async function drawCard(
   y: number,
   card: CompactCard,
   diffCards: (CanvasImage | null)[],
-  coverImage: CanvasImage | null,
+  coverImage: CanvasDrawable | null,
 ) {
   const diffBg = diffCards[card.chartIndex];
   const color = LEVEL_COLORS[card.chartIndex] ?? '#888';

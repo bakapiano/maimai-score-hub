@@ -19,9 +19,10 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadImage } from '@napi-rs/canvas';
+import { loadImage, type createCanvas } from '@napi-rs/canvas';
 
 export type CanvasImage = Awaited<ReturnType<typeof loadImage>>;
+export type CanvasDrawable = CanvasImage | ReturnType<typeof createCanvas>;
 
 const ASSETS_BASE = join(process.cwd(), 'assets', 'mai', 'pic');
 

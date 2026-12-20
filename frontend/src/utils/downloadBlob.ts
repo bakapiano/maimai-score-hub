@@ -3,13 +3,17 @@ import {
   getAndroidImageSaveBridge,
   saveAndroidImage,
 } from "../features/android-update/androidUpdateBridge";
+import { alignImageFilenameWithMime } from "./downloadFilename";
+
+export { alignImageFilenameWithMime };
 
 export async function downloadBlob(blob: Blob, filename: string): Promise<void> {
+  const resolvedFilename = alignImageFilenameWithMime(filename, blob.type);
   if (blob.type.startsWith("image/") && getAndroidHostBridge()) {
     if (!getAndroidImageSaveBridge()) {
       throw new Error("请更新 MaiScoreHub 后再导出图片");
     }
-    await saveAndroidImage(blob, filename);
+    await saveAndroidImage(blob, resolvedFilename);
     return;
   }
 
@@ -17,7 +21,7 @@ export async function downloadBlob(blob: Blob, filename: string): Promise<void> 
   const anchor = document.createElement("a");
 
   anchor.href = url;
-  anchor.download = filename;
+  anchor.download = resolvedFilename;
   anchor.rel = "noopener";
   anchor.style.display = "none";
 
