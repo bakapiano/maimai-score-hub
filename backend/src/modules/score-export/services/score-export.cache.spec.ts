@@ -1,15 +1,24 @@
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 
 import { ScoreExportService } from './score-export.service';
 
-jest.mock('@napi-rs/canvas', () => ({ loadImage: jest.fn() }));
+jest.mock('@napi-rs/canvas', () => ({
+  loadImage: jest.fn(),
+  createCanvas: jest.fn(),
+}));
 jest.mock('../rendering/score-export.fonts', () => ({
   ensureFontsLoaded: jest.fn(),
 }));
-jest.mock('../rendering/score-export.render', () => ({}));
+jest.mock('../rendering/score-export.assets', () => ({
+  loadAsset: jest.fn().mockResolvedValue(null),
+  loadDiffCards: jest.fn().mockResolvedValue([]),
+}));
+jest.mock('../rendering/score-export.render', () => ({
+  renderBest50Image: jest.fn().mockResolvedValue(Buffer.from('rendered-b50')),
+}));
 
 type CachedImage = Awaited<ReturnType<typeof loadImage>> | null;
 
@@ -310,5 +319,107 @@ describe('ScoreExportService in-flight dedup and MusicService reuse', () => {
     expect(syncs.getLatestWithScores).toHaveBeenCalledWith('123456');
     expect(musicService.findAll).toHaveBeenCalledTimes(1);
     expect(result.musics).toHaveLength(1);
+  });
+});
+
+describe('ScoreExportService cover LRU cache, downsampling, and warmup', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.mocked(loadImage).mockReset();
+    jest.mocked(createCanvas).mockReset();
+  });
+
+  it('caches downsampled 100x100 covers, deduplicates concurrent loads, and does not cache missing files', async () => {
+    const drawImage = jest.fn();
+    const fakeCanvas = {
+      width: 100,
+      height: 100,
+      getContext: () => ({ drawImage }),
+    };
+    jest.mocked(createCanvas).mockReturnValue(fakeCanvas as never);
+
+    let releaseDecode!: () => void;
+    const decodeGate = new Promise<void>((resolve) => {
+      releaseDecode = resolve;
+    });
+    const decoded400 = { width: 400, height: 400 } as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    jest.mocked(loadImage).mockImplementation(async () => {
+      await decodeGate;
+      return decoded400;
+    });
+
+    const getLocalPathIfExists = jest.fn((id: string) =>
+      Promise.resolve(id === 'missing' ? null : `/covers/${id}.png`),
+    );
+    const service = new ScoreExportService(
+      {} as never,
+      {} as never,
+      {} as never,
+      { getLocalPathIfExists } as never,
+      {} as never,
+    );
+    const subject = service as unknown as {
+      loadCoverImage(musicId: string): Promise<unknown>;
+      coverCache: { size: number };
+    };
+
+    const pending = Promise.all([
+      subject.loadCoverImage('1001'),
+      subject.loadCoverImage('1001'),
+    ]);
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseDecode();
+
+    const [first, second] = await pending;
+    expect(first).toBe(fakeCanvas);
+    expect(second).toBe(fakeCanvas);
+    expect(loadImage).toHaveBeenCalledTimes(1);
+    expect(createCanvas).toHaveBeenCalledWith(100, 100);
+    expect(drawImage).toHaveBeenCalledWith(decoded400, 0, 0, 100, 100);
+    expect(subject.coverCache.size).toBe(1);
+
+    // Subsequent call hits LRU without disk check or decode.
+    await expect(subject.loadCoverImage('1001')).resolves.toBe(fakeCanvas);
+    expect(getLocalPathIfExists).toHaveBeenCalledTimes(1);
+
+    // Missing cover is NOT cached so later downloads are picked up.
+    await expect(subject.loadCoverImage('missing')).resolves.toBeNull();
+    await expect(subject.loadCoverImage('missing')).resolves.toBeNull();
+    expect(getLocalPathIfExists).toHaveBeenCalledTimes(3);
+    expect(subject.coverCache.size).toBe(1);
+  });
+
+  it('warms up hot cover cache from PG query results', async () => {
+    const decodedSmall = { width: 96, height: 96 } as Awaited<
+      ReturnType<typeof loadImage>
+    >;
+    jest.mocked(loadImage).mockResolvedValue(decodedSmall);
+    const pg = {
+      query: jest
+        .fn()
+        .mockResolvedValue([{ music_id: '101' }, { music_id: '102' }]),
+    };
+    const covers = {
+      getLocalPathIfExists: jest.fn((id: string) =>
+        Promise.resolve(`/covers/${id}.png`),
+      ),
+    };
+    const service = new ScoreExportService(
+      {} as never,
+      {} as never,
+      {} as never,
+      covers as never,
+      {} as never,
+      pg as never,
+    );
+
+    const summary = await service.warmUpCaches();
+    expect(pg.query).toHaveBeenCalledTimes(1);
+    expect(summary.target).toBe(2);
+    expect(summary.loaded).toBe(2);
+    expect(summary.cacheSize).toBe(2);
+    expect(createCanvas).not.toHaveBeenCalled();
   });
 });

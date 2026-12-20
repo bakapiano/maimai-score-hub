@@ -6602,6 +6602,13 @@ paths:
             enum:
               - "true"
               - "false"
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum:
+              - jpeg
+              - png
       operationId: scoreExport.history
       responses:
         "200":

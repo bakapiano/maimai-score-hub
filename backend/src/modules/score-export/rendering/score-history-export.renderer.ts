@@ -1,6 +1,10 @@
 import { createCanvas } from '@napi-rs/canvas';
 import type { UserNetProfile } from '../../users/user.types';
-import type { HistoryExportCard } from '../score-export.types';
+import {
+  DEFAULT_EXPORT_IMAGE_FORMAT,
+  type ExportImageFormat,
+  type HistoryExportCard,
+} from '../score-export.types';
 import {
   type CanvasImage,
   loadAsset,
@@ -14,6 +18,7 @@ import { FONT_FAMILY, ID_COLORS, LEVEL_COLORS } from './score-export.constants';
 import { drawFooter, drawProfileHeader } from './score-export.profile-renderer';
 import {
   drawGradientBg,
+  encodeExportCanvas,
   getRankFromScore,
   truncateText,
   type CanvasContext,
@@ -85,6 +90,7 @@ export async function renderScoreHistoryImage(
   payload: Payload,
   loadCoverImage: LoadCoverImage,
   loadRemoteImage: LoadRemoteImage,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
 ): Promise<Buffer> {
   const background = await loadAsset('b50_bg.png');
   const padding = 16;
@@ -139,7 +145,7 @@ export async function renderScoreHistoryImage(
     );
   }
   await drawFooter(ctx, WIDTH, height - footerHeight);
-  return canvas.encode('png');
+  return encodeExportCanvas(canvas, format);
 }
 
 function drawSectionTitle(

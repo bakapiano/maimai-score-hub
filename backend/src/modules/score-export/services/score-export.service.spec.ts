@@ -172,4 +172,44 @@ describe('ScoreExportService rating headers', () => {
       expect(JSON.stringify(snapshot)).toBe(before);
     },
   );
+
+  it('caches rendered B50 buffer per payload+format and invalidates on score or format change', async () => {
+    let activeScores = scores;
+    const syncs = {
+      getLatestWithScores: jest.fn(() =>
+        Promise.resolve({ scores: activeScores }),
+      ),
+    };
+    const musicService = {
+      findAll: jest.fn().mockResolvedValue(musics),
+    };
+    const service = new ScoreExportService(
+      syncs as never,
+      musicService as never,
+      {} as never,
+      {} as never,
+      {
+        findByFriendCode: jest.fn().mockResolvedValue({ profile }),
+      } as never,
+    );
+
+    const first = await service.generateBest50Image(FRIEND_CODE);
+    const second = await service.generateBest50Image(FRIEND_CODE);
+    expect(second).toBe(first);
+    expect(renderBest50Image).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(renderBest50Image).mock.calls[0][3]).toBe('jpeg');
+
+    // Requesting png bypasses jpeg cache entry and passes format='png'.
+    await service.generateBest50Image(FRIEND_CODE, 'png');
+    expect(renderBest50Image).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(renderBest50Image).mock.calls[1][3]).toBe('png');
+
+    // Score update invalidates the jpeg cache entry.
+    activeScores = [
+      { ...scores[0], rating: 205, score: '100.5000%' },
+      scores[1],
+    ];
+    await service.generateBest50Image(FRIEND_CODE);
+    expect(renderBest50Image).toHaveBeenCalledTimes(3);
+  });
 });

@@ -1,7 +1,11 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { loadImage } from '@napi-rs/canvas';
 import { createHash, randomBytes } from 'node:crypto';
@@ -12,27 +16,29 @@ import {
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
 
+import { PgService } from '../../../common/pg/pg.service';
 import type { ChartPayload, ScoreChangeRow } from '../../../common/pg/schema';
 import { CoverService } from '../../cover/services/cover.service';
 import { MusicService } from '../../music/services/music.service';
 import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
 import { SyncService } from '../../sync/services/sync.service';
-import type { ScoreChangeValue, SyncScore } from '../../sync/sync.types';
+import type { SyncScore } from '../../sync/sync.types';
 import { UsersService } from '../../users/services/users.service';
 import type { UserNetProfile } from '../../users/user.types';
+import type { CanvasDrawable } from '../rendering/score-export.assets';
 import { ensureFontsLoaded } from '../rendering/score-export.fonts';
 import {
   buildLevelBuckets,
   buildRatingSummary,
   buildVersionBuckets,
 } from '../score-export.buckets';
-import type {
-  ChartEntry,
-  CompactCard,
-  HistoryExportCard,
-  MusicRow,
-  PlatePlan,
-  VersionBucket,
+import {
+  DEFAULT_EXPORT_IMAGE_FORMAT,
+  type CompactCard,
+  type ExportImageFormat,
+  type HistoryExportCard,
+  type MusicRow,
+  type PlatePlan,
 } from '../score-export.types';
 import {
   renderBest50Image,
@@ -42,33 +48,59 @@ import {
 } from '../rendering/score-export.render';
 import { observeFetch } from '../../../common/observability/external-call-recorder';
 import { LruCache } from '../../../common/cache/lru-cache';
-
-const LEGACY_VERSION_KEYS = [
-  'maimai',
-  'maimai+',
-  'green',
-  'green+',
-  'orange',
-  'orange+',
-  'pink',
-  'pink+',
-  'murasaki',
-  'murasaki+',
-  'milk',
-  'milk+',
-  'finale',
-];
-
-const VERSION_MERGE_MAP: Record<string, string[]> = {
-  maimai: ['maimai', 'maimai+'],
-};
+import {
+  BEST50_RESULT_CACHE_SIZE,
+  COVER_CACHE_SIZE,
+  COVER_WARMUP_DELAY_MS,
+  downsampleCoverImage,
+  warmUpScoreExportAssetsAndCovers,
+} from './score-export.cover-warmup';
+import {
+  dxStarForScore,
+  filterByMinLevel,
+  filterRemasterForVersion,
+  getDxScoreMax,
+  getDxStar,
+  parseDxScore,
+  ratingValueDelta,
+  resolveVersionBucket,
+  scoreValueDelta,
+} from './score-export.helpers';
 
 @Injectable()
-export class ScoreExportService {
+export class ScoreExportService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
+  private readonly logger = new Logger(ScoreExportService.name);
+
   private readonly iconCache = new LruCache<
     string,
     Awaited<ReturnType<typeof loadImage>> | null
   >(64);
+
+  /** L1 LRU cache for downsampled 100x100 cover drawables (~40 KB each, ~40 MB cap). */
+  private readonly coverCache = new LruCache<string, CanvasDrawable>(
+    COVER_CACHE_SIZE,
+  );
+
+  /** Deduplicate concurrent cover disk reads/decodes across renders and warmup. */
+  private readonly coverInFlight = new Map<
+    string,
+    Promise<CanvasDrawable | null>
+  >();
+
+  /** Small L1 LRU cache for rendered B50 buffers keyed by full payload hash. */
+  private readonly best50ResultCache = new LruCache<string, Buffer>(
+    BEST50_RESULT_CACHE_SIZE,
+  );
+
+  private cachedMusicCatalog: {
+    musics: MusicRow[];
+    musicMap: Map<string, MusicRow>;
+    chartMap: Map<string, ChartPayload>;
+  } | null = null;
+
+  private warmupTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly syncs: SyncService,
@@ -76,23 +108,61 @@ export class ScoreExportService {
     private readonly scoreHistory: ScoreChangeHistoryService,
     private readonly covers: CoverService,
     private readonly users: UsersService,
+    @Optional() private readonly pg?: PgService,
   ) {}
 
-  async generateBest50Image(friendCode: string): Promise<Buffer> {
+  onApplicationBootstrap(): void {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) {
+      return;
+    }
+    this.warmupTimer = setTimeout(() => {
+      this.warmupTimer = null;
+      void this.warmUpCaches();
+    }, COVER_WARMUP_DELAY_MS);
+    this.warmupTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.warmupTimer) {
+      clearTimeout(this.warmupTimer);
+      this.warmupTimer = null;
+    }
+  }
+
+  async warmUpCaches(): Promise<{
+    target: number;
+    loaded: number;
+    cacheSize: number;
+    elapsedMs: number;
+  }> {
+    const result = await warmUpScoreExportAssetsAndCovers({
+      pg: this.pg,
+      loadCoverImage: (musicId) => this.loadCoverImage(musicId),
+      onQueryError: (err) => {
+        this.logger.warn(
+          `Score export warmup query failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      },
+    });
+    const summary = { ...result, cacheSize: this.coverCache.size };
+    this.logger.log(
+      `Score export cache warmup finished: loaded=${summary.loaded}/${summary.target} coverCacheSize=${summary.cacheSize} elapsedMs=${summary.elapsedMs}`,
+    );
+    return summary;
+  }
+
+  async generateBest50Image(
+    friendCode: string,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+  ): Promise<Buffer> {
     ensureFontsLoaded();
-    const { scores, musicMap, chartMap } = await this.loadData(friendCode);
+    const [{ scores, musicMap, chartMap }, profile] = await Promise.all([
+      this.loadData(friendCode),
+      this.loadOptionalProfile(friendCode),
+    ]);
     const summary = buildRatingSummary(scores, musicMap);
     if (!summary) {
       throw new NotFoundException('No rating data');
-    }
-
-    // Load user profile for header display
-    let profile: UserNetProfile | null = null;
-    try {
-      const user = await this.users.findByFriendCode(friendCode);
-      profile = user?.profile ?? null;
-    } catch {
-      // Profile is optional, continue without it
     }
 
     const newCards = summary.newTop.map((score) =>
@@ -101,27 +171,40 @@ export class ScoreExportService {
     const oldCards = summary.oldTop.map((score) =>
       this.buildCompactCard(score, musicMap, chartMap),
     );
+    const payload = {
+      rating: Math.round(summary.totalSum),
+      newSum: summary.newSum,
+      oldSum: summary.oldSum,
+      newCards,
+      oldCards,
+      profile,
+    };
+    const cacheKey = this.buildBest50CacheKey(friendCode, format, payload);
+    const cached = this.best50ResultCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
 
-    return renderBest50Image(
-      {
-        rating: Math.round(summary.totalSum),
-        newSum: summary.newSum,
-        oldSum: summary.oldSum,
-        newCards,
-        oldCards,
-        profile,
-      },
+    const rendered = await renderBest50Image(
+      payload,
       (musicId) => this.loadCoverImage(musicId),
       (url) => this.loadRemoteImage(url),
+      format,
     );
+    this.best50ResultCache.set(cacheKey, rendered);
+    return rendered;
   }
 
   async generateLevelScoresImage(
     friendCode: string,
     levelKey?: string,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
   ): Promise<Buffer> {
     ensureFontsLoaded();
-    const { scores, musics, musicMap } = await this.loadData(friendCode, true);
+    const [{ scores, musics, musicMap }, profile] = await Promise.all([
+      this.loadData(friendCode, true),
+      this.loadOptionalProfile(friendCode),
+    ]);
     const filteredMusics = musics.filter((m) => m.type !== 'utage');
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildLevelBuckets(filteredMusics, filteredScores);
@@ -130,16 +213,6 @@ export class ScoreExportService {
     }
 
     const current = buckets.find((b) => b.levelKey === levelKey) ?? buckets[0];
-
-    // Load user profile for header display
-    let profile: UserNetProfile | null = null;
-    try {
-      const user = await this.users.findByFriendCode(friendCode);
-      profile = user?.profile ?? null;
-    } catch {
-      // Profile is optional, continue without it
-    }
-
     const rating = this.calculateCurrentRating(scores, musicMap);
 
     return renderLevelScoresImage(
@@ -149,6 +222,7 @@ export class ScoreExportService {
       rating,
       (musicId) => this.loadCoverImage(musicId),
       (url) => this.loadRemoteImage(url),
+      format,
     );
   }
 
@@ -157,9 +231,13 @@ export class ScoreExportService {
     versionKey?: string,
     minLevel?: number,
     plan: PlatePlan = 'jiang',
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
   ): Promise<Buffer> {
     ensureFontsLoaded();
-    const { scores, musics, musicMap } = await this.loadData(friendCode, true);
+    const [{ scores, musics, musicMap }, profile] = await Promise.all([
+      this.loadData(friendCode, true),
+      this.loadOptionalProfile(friendCode),
+    ]);
     const filteredMusics = musics.filter((m) => m.type !== 'utage');
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildVersionBuckets(filteredMusics, filteredScores);
@@ -167,10 +245,9 @@ export class ScoreExportService {
       throw new NotFoundException('No version data');
     }
 
-    let current = this.resolveVersionBucket(buckets, versionKey);
-    current = this.filterByMinLevel(current, minLevel);
-    current = this.filterRemasterForVersion(current, versionKey);
-    const profile = await this.loadOptionalProfile(friendCode);
+    let current = resolveVersionBucket(buckets, versionKey);
+    current = filterByMinLevel(current, minLevel);
+    current = filterRemasterForVersion(current, versionKey);
 
     const rating = this.calculateCurrentRating(scores, musicMap);
 
@@ -182,12 +259,14 @@ export class ScoreExportService {
       plan,
       (musicId) => this.loadCoverImage(musicId),
       (url) => this.loadRemoteImage(url),
+      format,
     );
   }
 
   async generateScoreHistoryImage(
     friendCode: string,
     query: ScoreHistoryExportQuery,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
   ): Promise<Buffer> {
     ensureFontsLoaded();
     this.assertTimeZone(query.timeZone);
@@ -201,7 +280,7 @@ export class ScoreExportService {
     }
 
     const musics = await this.loadAllMusics();
-    const musicMap = new Map(musics.map((music) => [music.id, music]));
+    const { musicMap } = this.getMusicCatalog(musics);
     const mergedCards = this.mergeHistoryCards(rows, musicMap);
     const cards = query.keyChangesOnly
       ? mergedCards.filter((card) =>
@@ -234,6 +313,7 @@ export class ScoreExportService {
       },
       (musicId) => this.loadCoverImage(musicId),
       (url) => this.loadRemoteImage(url),
+      format,
     );
   }
 
@@ -267,9 +347,9 @@ export class ScoreExportService {
     return [...groups.values()].map(({ newest, oldest, isNew }) => {
       const music = musicMap.get(newest.musicId);
       const chart = music?.charts?.[newest.chartIndex];
-      const dxScoreMax = this.getDxScoreMax(chart);
-      const beforeDx = this.parseDxScore(oldest.before?.dxScore);
-      const afterDx = this.parseDxScore(newest.after?.dxScore);
+      const dxScoreMax = getDxScoreMax(chart);
+      const beforeDx = parseDxScore(oldest.before?.dxScore);
+      const afterDx = parseDxScore(newest.after?.dxScore);
       return {
         musicId: newest.musicId,
         chartIndex: newest.chartIndex,
@@ -283,51 +363,13 @@ export class ScoreExportService {
         isNew,
         before: oldest.before ?? {},
         after: newest.after ?? {},
-        achievementDelta: this.scoreValueDelta(
-          oldest.before,
-          newest.after,
-          'score',
-        ),
-        dxScoreDelta: this.scoreValueDelta(
-          oldest.before,
-          newest.after,
-          'dxScore',
-        ),
-        ratingDelta: this.ratingValueDelta(oldest.before, newest.after),
-        beforeDxStar: this.dxStarForScore(beforeDx, dxScoreMax),
-        afterDxStar: this.dxStarForScore(afterDx, dxScoreMax),
+        achievementDelta: scoreValueDelta(oldest.before, newest.after, 'score'),
+        dxScoreDelta: scoreValueDelta(oldest.before, newest.after, 'dxScore'),
+        ratingDelta: ratingValueDelta(oldest.before, newest.after),
+        beforeDxStar: dxStarForScore(beforeDx, dxScoreMax),
+        afterDxStar: dxStarForScore(afterDx, dxScoreMax),
       };
     });
-  }
-
-  private scoreValueDelta(
-    before: ScoreChangeValue,
-    after: ScoreChangeValue,
-    field: 'score' | 'dxScore',
-  ): number | null {
-    const next = this.toFiniteNumber(after[field]?.replace('%', ''));
-    const previous = this.toFiniteNumber(before[field]?.replace('%', ''));
-    return next === null || previous === null ? null : next - previous;
-  }
-
-  private ratingValueDelta(
-    before: ScoreChangeValue,
-    after: ScoreChangeValue,
-  ): number | null {
-    const next = after.rating;
-    const previous = before.rating;
-    return typeof next === 'number' && typeof previous === 'number'
-      ? next - previous
-      : null;
-  }
-
-  private dxStarForScore(
-    score: number | null,
-    maximum: number | null,
-  ): number | null {
-    return score !== null && maximum !== null && maximum > 0
-      ? this.getDxStar((score / maximum) * 100)
-      : null;
   }
 
   private assertTimeZone(timeZone: string): void {
@@ -336,128 +378,6 @@ export class ScoreExportService {
     } catch {
       throw new BadRequestException('Invalid time zone');
     }
-  }
-
-  private resolveVersionBucket(
-    buckets: VersionBucket[],
-    versionKey: string | undefined,
-  ): VersionBucket {
-    if (versionKey === '__mai__') {
-      return this.mergeVersionBuckets(
-        '__mai__',
-        buckets.filter((b) => LEGACY_VERSION_KEYS.includes(b.versionKey)),
-      );
-    }
-    const mergeVersions = VERSION_MERGE_MAP[versionKey ?? ''];
-    if (mergeVersions) {
-      return this.mergeVersionBuckets(
-        versionKey!,
-        buckets.filter((b) => mergeVersions.includes(b.versionKey)),
-      );
-    }
-    return buckets.find((b) => b.versionKey === versionKey) ?? buckets[0];
-  }
-
-  private mergeVersionBuckets(
-    versionKey: string,
-    buckets: VersionBucket[],
-  ): VersionBucket {
-    const mergedLevelMap = new Map<
-      string,
-      { items: ChartEntry[]; levelNumeric: number | null }
-    >();
-    for (const bucket of buckets) {
-      for (const level of bucket.levels) {
-        const existing = mergedLevelMap.get(level.levelKey);
-        if (existing) {
-          existing.items.push(...level.items);
-        } else {
-          mergedLevelMap.set(level.levelKey, {
-            items: [...level.items],
-            levelNumeric: level.levelNumeric,
-          });
-        }
-      }
-    }
-    return {
-      versionKey,
-      levels: this.sortMergedLevels(mergedLevelMap),
-    };
-  }
-
-  private sortMergedLevels(
-    mergedLevelMap: Map<
-      string,
-      { items: ChartEntry[]; levelNumeric: number | null }
-    >,
-  ): VersionBucket['levels'] {
-    return Array.from(mergedLevelMap.entries())
-      .map(([levelKey, { items, levelNumeric }]) => ({
-        levelKey,
-        levelNumeric,
-        items: items.sort(
-          (a, b) => this.detailLevelOf(b) - this.detailLevelOf(a),
-        ),
-      }))
-      .sort(
-        (a, b) => (b.levelNumeric ?? -Infinity) - (a.levelNumeric ?? -Infinity),
-      );
-  }
-
-  private detailLevelOf(entry: ChartEntry): number {
-    return typeof entry.chart?.detailLevel === 'number'
-      ? entry.chart.detailLevel
-      : -Infinity;
-  }
-
-  private filterByMinLevel(
-    bucket: VersionBucket,
-    minLevel: number | undefined,
-  ): VersionBucket {
-    if (minLevel === undefined || isNaN(minLevel)) {
-      return bucket;
-    }
-    return {
-      ...bucket,
-      levels: bucket.levels
-        .map((level) => ({
-          ...level,
-          items: level.items.filter((item) =>
-            this.matchesMinLevel(item, level.levelNumeric, minLevel),
-          ),
-        }))
-        .filter((level) => level.items.length > 0),
-    };
-  }
-
-  private matchesMinLevel(
-    item: ChartEntry,
-    levelNumeric: number | null,
-    minLevel: number,
-  ): boolean {
-    const detailLevel = item.chart?.detailLevel;
-    if (typeof detailLevel === 'number') {
-      return detailLevel >= minLevel;
-    }
-    return levelNumeric !== null && levelNumeric >= minLevel;
-  }
-
-  private filterRemasterForVersion(
-    bucket: VersionBucket,
-    versionKey: string | undefined,
-  ): VersionBucket {
-    if (versionKey === '__mai__') {
-      return bucket;
-    }
-    return {
-      ...bucket,
-      levels: bucket.levels
-        .map((level) => ({
-          ...level,
-          items: level.items.filter((item) => item.chartIndex !== 4),
-        }))
-        .filter((level) => level.items.length > 0),
-    };
   }
 
   private async loadOptionalProfile(
@@ -481,33 +401,58 @@ export class ScoreExportService {
   async generateImagesForFriendCode(
     friendCode: string,
     outputDir: string,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
   ): Promise<{ dir: string }> {
     const dir = outputDir || join(process.cwd(), 'score-exports');
     await mkdir(dir, { recursive: true });
 
-    const best50 = await this.generateBest50Image(friendCode);
-    const levelBuckets = await this.generateLevelScoresImage(friendCode);
-    const versionBuckets = await this.generateVersionScoresImage(friendCode);
+    const best50 = await this.generateBest50Image(friendCode, format);
+    const levelBuckets = await this.generateLevelScoresImage(
+      friendCode,
+      undefined,
+      format,
+    );
+    const versionBuckets = await this.generateVersionScoresImage(
+      friendCode,
+      undefined,
+      undefined,
+      'jiang',
+      format,
+    );
 
-    await writeFile(join(dir, 'best50.png'), best50);
-    await writeFile(join(dir, 'level.png'), levelBuckets);
-    await writeFile(join(dir, 'version.png'), versionBuckets);
+    const ext = format === 'png' ? 'png' : 'jpg';
+    await writeFile(join(dir, `best50.${ext}`), best50);
+    await writeFile(join(dir, `level.${ext}`), levelBuckets);
+    await writeFile(join(dir, `version.${ext}`), versionBuckets);
 
     return { dir };
   }
 
   private async loadData(friendCode: string, includeMusics = true) {
-    const sync = await this.syncs.getLatestWithScores(friendCode);
+    const [sync, musics] = await Promise.all([
+      this.syncs.getLatestWithScores(friendCode),
+      includeMusics ? this.loadAllMusics() : Promise.resolve([] as MusicRow[]),
+    ]);
 
     const scores: SyncScore[] = Array.isArray(sync.scores) ? sync.scores : [];
     if (!scores.length) {
       throw new NotFoundException('No scores found');
     }
 
-    const musics = includeMusics
-      ? await this.loadAllMusics()
-      : ([] as MusicRow[]);
+    const { musicMap, chartMap } = includeMusics
+      ? this.getMusicCatalog(musics)
+      : {
+          musicMap: new Map<string, MusicRow>(),
+          chartMap: new Map<string, ChartPayload>(),
+        };
 
+    return { scores, musics, musicMap, chartMap };
+  }
+
+  private getMusicCatalog(musics: MusicRow[]) {
+    if (this.cachedMusicCatalog?.musics === musics) {
+      return this.cachedMusicCatalog;
+    }
     const musicMap = new Map<string, MusicRow>();
     const chartMap = new Map<string, ChartPayload>();
     for (const music of musics) {
@@ -519,8 +464,25 @@ export class ScoreExportService {
         }
       }
     }
+    this.cachedMusicCatalog = { musics, musicMap, chartMap };
+    return this.cachedMusicCatalog;
+  }
 
-    return { scores, musics, musicMap, chartMap };
+  private buildBest50CacheKey(
+    friendCode: string,
+    format: ExportImageFormat,
+    payload: {
+      rating: number;
+      newSum: number;
+      oldSum: number;
+      newCards: CompactCard[];
+      oldCards: CompactCard[];
+      profile: UserNetProfile | null;
+    },
+  ): string {
+    return createHash('sha256')
+      .update(JSON.stringify({ friendCode, format, payload }))
+      .digest('hex');
   }
 
   private async loadAllMusics(): Promise<MusicRow[]> {
@@ -535,8 +497,8 @@ export class ScoreExportService {
     const music = musicMap.get(score.musicId);
     const chart =
       typeof score.cid === 'string' ? chartMap.get(score.cid) : null;
-    const dxScore = this.parseDxScore(score.dxScore);
-    const dxScoreMax = this.getDxScoreMax(chart);
+    const dxScore = parseDxScore(score.dxScore);
+    const dxScoreMax = getDxScoreMax(chart);
     const detailLevelText =
       typeof chart?.detailLevel === 'number'
         ? chart.detailLevel.toFixed(1)
@@ -551,7 +513,7 @@ export class ScoreExportService {
       dxScoreMax,
       dxStar:
         dxScore !== null && dxScoreMax !== null && dxScoreMax > 0
-          ? this.getDxStar((dxScore / dxScoreMax) * 100)
+          ? getDxStar((dxScore / dxScoreMax) * 100)
           : null,
       rating: score.rating ?? null,
       fc: score.fc ?? null,
@@ -561,99 +523,43 @@ export class ScoreExportService {
     };
   }
 
-  private parseDxScore(value: string | null | undefined): number | null {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-
-  private getDxScoreMax(chart: ChartPayload | null | undefined): number | null {
-    const total = this.getNotesTotal(chart?.notes);
-    return total !== null ? total * 3 : null;
-  }
-
-  private getNotesTotal(notes: unknown): number | null {
-    if (Array.isArray(notes)) {
-      return this.sumNumericValues(notes);
-    }
-    if (!notes || typeof notes !== 'object') {
-      return null;
-    }
-
-    const record = notes as Record<string, unknown>;
-    const total = this.toFiniteNumber(record.total);
-    if (total !== null) {
-      return total;
-    }
-    if (record.notes !== undefined) {
-      const nested = this.getNotesTotal(record.notes);
-      if (nested !== null) {
-        return nested;
-      }
-    }
-
-    return this.sumNumericValues([
-      record.tap,
-      record.hold,
-      record.slide,
-      record.touch,
-      record.break,
-    ]);
-  }
-
-  private sumNumericValues(values: unknown[]): number | null {
-    let total = 0;
-    let found = false;
-    for (const value of values) {
-      const n = this.toFiniteNumber(value);
-      if (n !== null) {
-        total += n;
-        found = true;
-      }
-    }
-    return found ? total : null;
-  }
-
-  private toFiniteNumber(value: unknown): number | null {
-    const n =
-      typeof value === 'number'
-        ? value
-        : typeof value === 'string'
-          ? Number(value)
-          : NaN;
-    return Number.isFinite(n) ? n : null;
-  }
-
-  private getDxStar(dxPercent: number): number {
-    if (dxPercent <= 85) {
-      return 0;
-    }
-    if (dxPercent <= 90) {
-      return 1;
-    }
-    if (dxPercent <= 93) {
-      return 2;
-    }
-    if (dxPercent <= 95) {
-      return 3;
-    }
-    if (dxPercent <= 97) {
-      return 4;
-    }
-    return 5;
-  }
-
   private async loadCoverImage(
     musicId: string,
-  ): Promise<Awaited<ReturnType<typeof loadImage>> | null> {
-    const local = await this.covers.getLocalPathIfExists(musicId);
-    if (local) {
-      return loadImage(local);
+  ): Promise<CanvasDrawable | null> {
+    const cached = this.coverCache.get(musicId);
+    if (cached !== undefined) {
+      return cached;
     }
 
-    return null;
+    const existing = this.coverInFlight.get(musicId);
+    if (existing) {
+      return existing;
+    }
+
+    const task = this.resolveCoverImage(musicId).finally(() => {
+      if (this.coverInFlight.get(musicId) === task) {
+        this.coverInFlight.delete(musicId);
+      }
+    });
+    this.coverInFlight.set(musicId, task);
+    return task;
+  }
+
+  private async resolveCoverImage(
+    musicId: string,
+  ): Promise<CanvasDrawable | null> {
+    const local = await this.covers.getLocalPathIfExists(musicId);
+    if (!local) {
+      return null;
+    }
+    try {
+      const decoded = await loadImage(local);
+      const drawable = downsampleCoverImage(decoded);
+      this.coverCache.set(musicId, drawable);
+      return drawable;
+    } catch {
+      return null;
+    }
   }
 
   /** Timeout for remote image fetches (ms) */
