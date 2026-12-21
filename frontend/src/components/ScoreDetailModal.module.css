@@ -108,6 +108,11 @@
   min-width: 0;
 }
 
+.achievementRow,
+.achievementMain {
+  gap: var(--mantine-spacing-sm);
+}
+
 .achievementText {
   font-size: 1.65rem;
   line-height: 1;
@@ -128,6 +133,11 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+}
+
+.statusIconImage {
+  width: 32px;
+  height: 32px;
 }
 
 .statusIcon:empty {
@@ -544,16 +554,44 @@
     align-items: flex-start;
   }
 
+  .achievementRow {
+    gap: 6px;
+  }
+
+  .achievementMain {
+    gap: 6px;
+  }
+
   .achievementText {
-    font-size: 1.35rem;
+    font-size: clamp(1.08rem, 4.8vw, 1.32rem);
   }
 
   .rankImage {
-    width: 64px;
+    width: 52px;
+  }
+
+  .statusIcon {
+    width: 26px;
+    height: 26px;
+  }
+
+  .statusIconImage {
+    width: 24px;
+    height: 24px;
+  }
+
+  .statusIcon:empty {
+    width: 24px;
+    height: 24px;
+  }
+
+  .playCountMetric {
+    gap: 3px;
+    font-size: 0.72rem;
   }
 
   .playCountValue {
-    font-size: var(--mantine-font-size-sm);
+    font-size: 0.85rem;
   }
 
   .statTile {

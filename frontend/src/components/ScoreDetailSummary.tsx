@@ -374,8 +374,8 @@ function AchievementRow({
       : null;
 
   return (
-    <Group className={classes.achievementRow} align="center" gap="sm" wrap="wrap">
-      <Group gap="sm" wrap="nowrap" className={classes.achievementMain}>
+    <Group className={classes.achievementRow} align="center" wrap="nowrap">
+      <Group wrap="nowrap" className={classes.achievementMain}>
         {rankAsset ? (
           <Image
             src={`${ASSET_BASE}/${rankAsset}`}
@@ -390,12 +390,20 @@ function AchievementRow({
       <Group gap={0} wrap="nowrap" className={classes.statusGroup}>
         <Box className={classes.statusIcon}>
           {scoreData.fc ? (
-            <Image src={getIconUrl(scoreData.fc)} w={32} h={32} fit="contain" />
+            <Image
+              src={getIconUrl(scoreData.fc)}
+              className={classes.statusIconImage}
+              fit="contain"
+            />
           ) : null}
         </Box>
         <Box className={classes.statusIcon}>
           {scoreData.fs ? (
-            <Image src={getIconUrl(scoreData.fs)} w={32} h={32} fit="contain" />
+            <Image
+              src={getIconUrl(scoreData.fs)}
+              className={classes.statusIconImage}
+              fit="contain"
+            />
           ) : null}
         </Box>
       </Group>
