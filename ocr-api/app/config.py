@@ -50,6 +50,10 @@ class Settings:
     worker_id: str = ""
     nats_heartbeat_seconds: int = 10
     nats_ack_wait_seconds: int = 120
+    oss_bucket: str = ""
+    oss_endpoint: str = "oss-cn-shanghai.aliyuncs.com"
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -108,4 +112,16 @@ class Settings:
             nats_ack_wait_seconds=_positive_int(
                 "OCR_NATS_ACK_WAIT_SECONDS", 120
             ),
+            oss_bucket=os.getenv("OSS_BUCKET", "").strip(),
+            oss_endpoint=os.getenv(
+                "OSS_ENDPOINT", "oss-cn-shanghai.aliyuncs.com"
+            )
+            .strip()
+            .removeprefix("https://")
+            .removeprefix("http://")
+            .rstrip("/"),
+            oss_access_key_id=os.getenv("OSS_ACCESS_KEY_ID", "").strip(),
+            oss_access_key_secret=os.getenv(
+                "OSS_ACCESS_KEY_SECRET", ""
+            ).strip(),
         )

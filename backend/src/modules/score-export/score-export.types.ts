@@ -80,4 +80,17 @@ export type PlatePlan = 'jiang' | 'ji' | 'wuwu' | 'shen';
 export type ExportImageFormat = 'jpeg' | 'png';
 
 export const DEFAULT_EXPORT_IMAGE_FORMAT: ExportImageFormat = 'jpeg';
-export const EXPORT_JPEG_QUALITY = 92;
+export const EXPORT_JPEG_QUALITY = 85;
+
+export type ScoreExportDelivery =
+  | {
+      mode: 'url';
+      url: string;
+      filename: string;
+    }
+  | {
+      mode: 'buffer';
+      buffer: Buffer;
+      filename: string;
+      contentType: string;
+    };

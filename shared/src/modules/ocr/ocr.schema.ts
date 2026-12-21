@@ -64,6 +64,54 @@ export const OcrJobDetailResponseSchema = z.object({
   completedAt: z.string().nullable().optional(),
 });
 
+export const OCR_DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
+export const OCR_ALLOWED_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export const OcrUploadGrantFileSchema = z.object({
+  filename: z.string().min(1).max(200),
+  contentType: z.enum(OCR_ALLOWED_MIME_TYPES),
+  sizeBytes: z.number().int().min(1).max(OCR_DIRECT_UPLOAD_MAX_BYTES),
+});
+
+export const OcrUploadGrantRequestSchema = z.object({
+  files: z.array(OcrUploadGrantFileSchema).min(1).max(20),
+});
+
+export const OcrUploadGrantItemSchema = z.object({
+  index: z.number().int().nonnegative(),
+  filename: z.string().min(1),
+  contentType: z.enum(OCR_ALLOWED_MIME_TYPES),
+  objectKey: z.string().min(1),
+  uploadUrl: z.string().url(),
+  fields: z.record(z.string(), z.string()),
+  expiresAt: z.string().min(1),
+});
+
+export const OcrUploadGrantResponseSchema = z.object({
+  jobId: z.string().min(1),
+  expiresAt: z.string().min(1),
+  grants: z.array(OcrUploadGrantItemSchema).min(1).max(20),
+});
+
+export const OcrCreateOssJobRequestSchema = z.object({
+  jobId: z.string().min(1),
+  objects: z
+    .array(
+      z.object({
+        index: z.number().int().nonnegative(),
+        filename: z.string().min(1).max(200),
+        contentType: z.enum(OCR_ALLOWED_MIME_TYPES),
+        objectKey: z.string().min(1),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
 export type OcrDifficulty = z.infer<typeof OcrDifficultySchema>;
 export type OcrCandidate = z.infer<typeof OcrCandidateSchema>;
 export type OcrRecognitionItem = z.infer<typeof OcrRecognitionItemSchema>;
@@ -73,3 +121,7 @@ export type OcrBatchRecognitionResponse = z.infer<
 export type OcrJobStatus = z.infer<typeof OcrJobStatusSchema>;
 export type OcrJobCreatedResponse = z.infer<typeof OcrJobCreatedResponseSchema>;
 export type OcrJobDetailResponse = z.infer<typeof OcrJobDetailResponseSchema>;
+export type OcrUploadGrantRequest = z.infer<typeof OcrUploadGrantRequestSchema>;
+export type OcrUploadGrantItem = z.infer<typeof OcrUploadGrantItemSchema>;
+export type OcrUploadGrantResponse = z.infer<typeof OcrUploadGrantResponseSchema>;
+export type OcrCreateOssJobRequest = z.infer<typeof OcrCreateOssJobRequestSchema>;

@@ -24,9 +24,8 @@ import { notifications } from "@mantine/notifications";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
 import { AppCard } from "../../components/AppCard";
 import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
-import { apiUrl } from "../../api/baseUrl";
 import type { SyncScore } from "../../types/syncScore";
-import { downloadBlob } from "../../utils/downloadBlob";
+import { downloadScoreExport } from "../../utils/downloadScoreExport";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   getRatingFloorByIsNew,
@@ -178,14 +177,11 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
     if (!token) {return;}
     setExporting(true);
     try {
-      const res = await fetch(apiUrl("/me/score-exports/best50"), {
-        headers: { Authorization: `Bearer ${token}` },
+      await downloadScoreExport({
+        path: "/me/score-exports/best50",
+        token,
+        fallbackFilename: "best50.png",
       });
-      if (!res.ok) {
-        throw new Error(`导出失败 (HTTP ${res.status})`);
-      }
-      const blob = await res.blob();
-      await downloadBlob(blob, "best50.png");
       recordAnalyticsEvent("best50_export", {
         viewMode,
         outcome: "success",

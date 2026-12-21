@@ -25,6 +25,7 @@ export interface OcrJobDispatchMessage {
   filename: string;
   mimetype: string;
   objectKey: string;
+  storage?: 'nats' | 'oss';
   createdAt: string;
 }
 

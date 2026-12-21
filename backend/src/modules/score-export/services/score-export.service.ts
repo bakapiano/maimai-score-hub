@@ -15,11 +15,19 @@ import {
   hasScoreHistoryKeyChange,
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
+import { StringCodec } from 'nats';
 
+import { OssMediaService } from '../../../common/oss/oss-media.service';
 import { PgService } from '../../../common/pg/pg.service';
 import type { ChartPayload, ScoreChangeRow } from '../../../common/pg/schema';
+import { RedisService } from '../../../common/redis/redis.service';
 import { CoverService } from '../../cover/services/cover.service';
 import { MusicService } from '../../music/services/music.service';
+import {
+  SdgbNatsClientService,
+  SdgbNatsNoRespondersError,
+  SdgbNatsTimeoutError,
+} from '../../sdgb-worker/services/sdgb-nats-client.service';
 import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
 import { SyncService } from '../../sync/services/sync.service';
 import type { SyncScore } from '../../sync/sync.types';
@@ -33,12 +41,18 @@ import {
   buildVersionBuckets,
 } from '../score-export.buckets';
 import {
+  SCORE_EXPORT_RENDER_SUBJECT,
+  type ScoreExportRenderRequest,
+  type ScoreExportRenderResponse,
+} from '../score-export.nats';
+import {
   DEFAULT_EXPORT_IMAGE_FORMAT,
   type CompactCard,
   type ExportImageFormat,
   type HistoryExportCard,
   type MusicRow,
   type PlatePlan,
+  type ScoreExportDelivery,
 } from '../score-export.types';
 import {
   renderBest50Image,
@@ -109,7 +123,431 @@ export class ScoreExportService
     private readonly covers: CoverService,
     private readonly users: UsersService,
     @Optional() private readonly pg?: PgService,
+    @Optional() private readonly natsClient?: SdgbNatsClientService,
+    @Optional() private readonly redis?: RedisService,
+    @Optional() private readonly ossMedia?: OssMediaService,
   ) {}
+
+  private static readonly NATS_RENDER_TIMEOUT_MS = 15_000;
+  private static readonly OSS_EXPORT_CACHE_TTL_SECONDS = 12 * 60 * 60;
+  private static readonly natsCodec = StringCodec();
+
+  private exportCacheRedisKey(cacheHash: string): string {
+    return this.redis
+      ? this.redis.key(`score-export:oss:v1:${cacheHash}`)
+      : `score-export:oss:v1:${cacheHash}`;
+  }
+
+  private buildExportObjectKey(cacheHash: string, format: ExportImageFormat): string {
+    const ext = format === 'png' ? 'png' : 'jpg';
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    return `exports/${day}/${cacheHash}.${ext}`;
+  }
+
+  private formatContentType(format: ExportImageFormat): string {
+    return format === 'png' ? 'image/png' : 'image/jpeg';
+  }
+
+  private async tryOffloadExport(input: {
+    cacheSeed: string;
+    filename: string;
+    format: ExportImageFormat;
+    buildRequest: (objectKey: string) => ScoreExportRenderRequest;
+  }): Promise<ScoreExportDelivery | null> {
+    if (!this.ossMedia?.isExportCdnEnabled() || !this.natsClient?.isEnabled()) {
+      return null;
+    }
+
+    const cacheHash = this.ossMedia.computeExportCacheKey(input.cacheSeed);
+    const redisKey = this.exportCacheRedisKey(cacheHash);
+    if (this.redis) {
+      try {
+        const cachedObjectKey = await this.redis.getJson<string>(redisKey);
+        if (
+          typeof cachedObjectKey === 'string' &&
+          cachedObjectKey.startsWith('exports/')
+        ) {
+          return {
+            mode: 'url',
+            url: this.ossMedia.signExportCdnUrl(cachedObjectKey),
+            filename: input.filename,
+          };
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Score export OSS cache read failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    const objectKey = this.buildExportObjectKey(cacheHash, input.format);
+    const request = input.buildRequest(objectKey);
+    try {
+      const reply = await this.natsClient.request(
+        SCORE_EXPORT_RENDER_SUBJECT,
+        ScoreExportService.natsCodec.encode(JSON.stringify(request)),
+        { timeoutMs: ScoreExportService.NATS_RENDER_TIMEOUT_MS },
+      );
+      const parsed = JSON.parse(
+        ScoreExportService.natsCodec.decode(reply.data),
+      ) as ScoreExportRenderResponse;
+      if (!parsed.ok) {
+        this.logger.warn(
+          `Remote score export worker returned error (${request.kind}): ${parsed.error}; falling back to local render`,
+        );
+        return null;
+      }
+      if (this.redis) {
+        await this.redis
+          .setJson(redisKey, parsed.objectKey, {
+            ttlSeconds: ScoreExportService.OSS_EXPORT_CACHE_TTL_SECONDS,
+          })
+          .catch(() => undefined);
+      }
+      this.logger.log(
+        `Remote score export ok kind=${request.kind} worker=${parsed.workerId} renderMs=${parsed.renderMs} uploadMs=${parsed.uploadMs} bytes=${parsed.sizeBytes}`,
+      );
+      return {
+        mode: 'url',
+        url: this.ossMedia.signExportCdnUrl(parsed.objectKey),
+        filename: input.filename,
+      };
+    } catch (err) {
+      if (err instanceof SdgbNatsNoRespondersError) {
+        this.logger.debug(
+          `No remote score-export worker online (${request.kind}); falling back to local render`,
+        );
+      } else if (err instanceof SdgbNatsTimeoutError) {
+        this.logger.warn(
+          `Remote score-export worker timed out (${request.kind}); falling back to local render`,
+        );
+      } else {
+        this.logger.warn(
+          `Remote score-export offload failed (${request.kind}): ${err instanceof Error ? err.message : String(err)}; falling back to local render`,
+        );
+      }
+      return null;
+    }
+  }
+
+  async deliverBest50Image(
+    friendCode: string,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+    filename = `best50.${format === 'png' ? 'png' : 'jpg'}`,
+  ): Promise<ScoreExportDelivery> {
+    const [{ scores, musicMap, chartMap, scoreVersion }, profile] =
+      await Promise.all([
+        this.loadData(friendCode),
+        this.loadOptionalProfile(friendCode),
+      ]);
+    const summary = buildRatingSummary(scores, musicMap);
+    if (!summary) {
+      throw new NotFoundException('No rating data');
+    }
+    const newCards = summary.newTop.map((score) =>
+      this.buildCompactCard(score, musicMap, chartMap),
+    );
+    const oldCards = summary.oldTop.map((score) =>
+      this.buildCompactCard(score, musicMap, chartMap),
+    );
+    const payload = {
+      rating: Math.round(summary.totalSum),
+      newSum: summary.newSum,
+      oldSum: summary.oldSum,
+      newCards,
+      oldCards,
+      profile,
+    };
+
+    const offloaded = await this.tryOffloadExport({
+      cacheSeed: JSON.stringify({
+        kind: 'best50',
+        friendCode,
+        scoreVersion,
+        format,
+        profile,
+        rating: payload.rating,
+      }),
+      filename,
+      format,
+      buildRequest: (objectKey) => ({
+        kind: 'best50',
+        objectKey,
+        filename,
+        format,
+        payload,
+      }),
+    });
+    if (offloaded) {
+      return offloaded;
+    }
+
+    ensureFontsLoaded();
+    const cacheKey = this.buildBest50CacheKey(friendCode, format, payload);
+    const cached = this.best50ResultCache.get(cacheKey);
+    if (cached) {
+      return {
+        mode: 'buffer',
+        buffer: cached,
+        filename,
+        contentType: this.formatContentType(format),
+      };
+    }
+    const rendered = await renderBest50Image(
+      payload,
+      (musicId) => this.loadCoverImage(musicId),
+      (url) => this.loadRemoteImage(url),
+      format,
+    );
+    this.best50ResultCache.set(cacheKey, rendered);
+    return {
+      mode: 'buffer',
+      buffer: rendered,
+      filename,
+      contentType: this.formatContentType(format),
+    };
+  }
+
+  async deliverLevelScoresImage(
+    friendCode: string,
+    levelKey: string | undefined,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+    filename = `level.${format === 'png' ? 'png' : 'jpg'}`,
+  ): Promise<ScoreExportDelivery> {
+    const [{ scores, musics, musicMap, scoreVersion }, profile] =
+      await Promise.all([
+        this.loadData(friendCode, true),
+        this.loadOptionalProfile(friendCode),
+      ]);
+    const filteredMusics = musics.filter((m) => m.type !== 'utage');
+    const filteredScores = scores.filter((s) => s.type !== 'utage');
+    const buckets = buildLevelBuckets(filteredMusics, filteredScores);
+    if (!buckets.length) {
+      throw new NotFoundException('No level data');
+    }
+    const current = buckets.find((b) => b.levelKey === levelKey) ?? buckets[0];
+    const resolvedLevelKey = levelKey ?? current.levelKey;
+    const rating = this.calculateCurrentRating(scores, musicMap);
+
+    const offloaded = await this.tryOffloadExport({
+      cacheSeed: JSON.stringify({
+        kind: 'level',
+        friendCode,
+        scoreVersion,
+        levelKey: resolvedLevelKey,
+        format,
+        profile,
+        rating,
+      }),
+      filename,
+      format,
+      buildRequest: (objectKey) => ({
+        kind: 'level',
+        objectKey,
+        filename,
+        format,
+        payload: {
+          bucket: current,
+          levelKey: resolvedLevelKey,
+          profile,
+          rating,
+        },
+      }),
+    });
+    if (offloaded) {
+      return offloaded;
+    }
+
+    ensureFontsLoaded();
+    const buffer = await renderLevelScoresImage(
+      current,
+      resolvedLevelKey,
+      profile,
+      rating,
+      (musicId) => this.loadCoverImage(musicId),
+      (url) => this.loadRemoteImage(url),
+      format,
+    );
+    return {
+      mode: 'buffer',
+      buffer,
+      filename,
+      contentType: this.formatContentType(format),
+    };
+  }
+
+  async deliverVersionScoresImage(
+    friendCode: string,
+    versionKey: string | undefined,
+    minLevel: number | undefined,
+    plan: PlatePlan = 'jiang',
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+    filename = `version.${format === 'png' ? 'png' : 'jpg'}`,
+  ): Promise<ScoreExportDelivery> {
+    const [{ scores, musics, musicMap, scoreVersion }, profile] =
+      await Promise.all([
+        this.loadData(friendCode, true),
+        this.loadOptionalProfile(friendCode),
+      ]);
+    const filteredMusics = musics.filter((m) => m.type !== 'utage');
+    const filteredScores = scores.filter((s) => s.type !== 'utage');
+    const buckets = buildVersionBuckets(filteredMusics, filteredScores);
+    if (!buckets.length) {
+      throw new NotFoundException('No version data');
+    }
+    let current = resolveVersionBucket(buckets, versionKey);
+    current = filterByMinLevel(current, minLevel);
+    current = filterRemasterForVersion(current, versionKey);
+    const resolvedVersionKey = versionKey ?? current.versionKey;
+    const rating = this.calculateCurrentRating(scores, musicMap);
+
+    const offloaded = await this.tryOffloadExport({
+      cacheSeed: JSON.stringify({
+        kind: 'version',
+        friendCode,
+        scoreVersion,
+        versionKey: resolvedVersionKey,
+        minLevel: minLevel ?? null,
+        plan,
+        format,
+        profile,
+        rating,
+      }),
+      filename,
+      format,
+      buildRequest: (objectKey) => ({
+        kind: 'version',
+        objectKey,
+        filename,
+        format,
+        payload: {
+          bucket: current,
+          versionKey: resolvedVersionKey,
+          profile,
+          rating,
+          plan,
+        },
+      }),
+    });
+    if (offloaded) {
+      return offloaded;
+    }
+
+    ensureFontsLoaded();
+    const buffer = await renderVersionScoresImage(
+      current,
+      resolvedVersionKey,
+      profile,
+      rating,
+      plan,
+      (musicId) => this.loadCoverImage(musicId),
+      (url) => this.loadRemoteImage(url),
+      format,
+    );
+    return {
+      mode: 'buffer',
+      buffer,
+      filename,
+      contentType: this.formatContentType(format),
+    };
+  }
+
+  async deliverScoreHistoryImage(
+    friendCode: string,
+    query: ScoreHistoryExportQuery,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+    filename = `score-history-${query.date}.${format === 'png' ? 'png' : 'jpg'}`,
+  ): Promise<ScoreExportDelivery> {
+    this.assertTimeZone(query.timeZone);
+    const rows = await this.scoreHistory.listRawObservedBetween(
+      friendCode,
+      new Date(query.start),
+      new Date(query.end),
+    );
+    if (!rows.length) {
+      throw new NotFoundException('No score history for selected day');
+    }
+    const musics = await this.loadAllMusics();
+    const { musicMap } = this.getMusicCatalog(musics);
+    const mergedCards = this.mergeHistoryCards(rows, musicMap);
+    const cards = query.keyChangesOnly
+      ? mergedCards.filter((card) =>
+          hasScoreHistoryKeyChange({
+            before: card.before,
+            after: card.after,
+            beforeDxStar: card.beforeDxStar,
+            afterDxStar: card.afterDxStar,
+          }),
+        )
+      : mergedCards;
+    if (!cards.length) {
+      throw new NotFoundException(
+        'No score history matches the selected filters',
+      );
+    }
+    const [profile, { scores, scoreVersion }] = await Promise.all([
+      this.loadOptionalProfile(friendCode),
+      this.loadData(friendCode, false),
+    ]);
+    const rating = this.calculateCurrentRating(scores, musicMap);
+
+    const offloaded = await this.tryOffloadExport({
+      cacheSeed: JSON.stringify({
+        kind: 'history',
+        friendCode,
+        scoreVersion,
+        query,
+        cardCount: cards.length,
+        latestObservedAt: cards[0]?.observedAt?.toISOString() ?? null,
+        format,
+        profile,
+        rating,
+      }),
+      filename,
+      format,
+      buildRequest: (objectKey) => ({
+        kind: 'history',
+        objectKey,
+        filename,
+        format,
+        payload: {
+          date: query.date,
+          dayStartHour: query.dayStartHour,
+          timeZone: query.timeZone,
+          cards: cards.map((c) => ({
+            ...c,
+            observedAt: c.observedAt.toISOString(),
+          })),
+          profile,
+          rating,
+        },
+      }),
+    });
+    if (offloaded) {
+      return offloaded;
+    }
+
+    ensureFontsLoaded();
+    const buffer = await renderScoreHistoryImage(
+      {
+        date: query.date,
+        dayStartHour: query.dayStartHour,
+        timeZone: query.timeZone,
+        cards,
+        profile,
+        rating,
+      },
+      (musicId) => this.loadCoverImage(musicId),
+      (url) => this.loadRemoteImage(url),
+      format,
+    );
+    return {
+      mode: 'buffer',
+      buffer,
+      filename,
+      contentType: this.formatContentType(format),
+    };
+  }
 
   onApplicationBootstrap(): void {
     if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) {
@@ -446,7 +884,13 @@ export class ScoreExportService
           chartMap: new Map<string, ChartPayload>(),
         };
 
-    return { scores, musics, musicMap, chartMap };
+    return {
+      scores,
+      musics,
+      musicMap,
+      chartMap,
+      scoreVersion: sync.scoreVersion ?? 0,
+    };
   }
 
   private getMusicCatalog(musics: MusicRow[]) {

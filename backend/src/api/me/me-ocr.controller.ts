@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -14,9 +15,16 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
+import {
+  OcrCreateOssJobRequestSchema,
+  OcrUploadGrantRequestSchema,
+  type OcrCreateOssJobRequest,
+  type OcrUploadGrantRequest,
+} from '@maimai-score-hub/shared';
 import type { Request } from 'express';
 import sharp from 'sharp';
 
+import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { MetricsService } from '../../modules/observability/services/metrics.service';
 import { OcrService } from '../../modules/ocr/services/ocr.service';
@@ -53,6 +61,28 @@ export class MeOcrController {
     private readonly ocr: OcrService,
     @Optional() private readonly metrics?: MetricsService,
   ) {}
+
+  @Post('upload-grants')
+  @HttpCode(200)
+  async issueUploadGrants(
+    @Req() req: AuthedRequest,
+    @Body(new ZodValidationPipe(OcrUploadGrantRequestSchema))
+    body: OcrUploadGrantRequest,
+  ) {
+    const userId = req.user?.sub ?? 'unknown';
+    return this.ocr.issueUploadGrants(userId, body);
+  }
+
+  @Post('jobs/from-oss')
+  @HttpCode(202)
+  async createJobFromOss(
+    @Req() req: AuthedRequest,
+    @Body(new ZodValidationPipe(OcrCreateOssJobRequestSchema))
+    body: OcrCreateOssJobRequest,
+  ) {
+    const userId = req.user?.sub ?? 'unknown';
+    return this.ocr.createJobFromOss(userId, body);
+  }
 
   @Post('jobs')
   @HttpCode(202)
