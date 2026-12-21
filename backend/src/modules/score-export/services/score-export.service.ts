@@ -154,7 +154,7 @@ export class ScoreExportService
     format: ExportImageFormat;
     buildRequest: (objectKey: string) => ScoreExportRenderRequest;
   }): Promise<ScoreExportDelivery | null> {
-    if (!this.ossMedia?.isExportCdnEnabled() || !this.natsClient?.isEnabled()) {
+    if (!this.ossMedia?.isExportCdnEnabled() || !this.natsClient?.isConnected()) {
       return null;
     }
 
