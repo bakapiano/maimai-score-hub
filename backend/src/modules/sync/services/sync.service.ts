@@ -76,7 +76,7 @@ type JobLike = {
 };
 
 type ScoreSnapshot = SyncScore;
-type ObservedScoreField = 'score' | 'dxScore' | 'fc' | 'fs';
+type ObservedScoreField = 'score' | 'dxScore' | 'fc' | 'fs' | 'playCount';
 // undefined means this source did not observe the field; null is an observed
 // empty value. Keep partial observations partial until the transactional merge.
 type ScoreObservation = Omit<SyncScore, ObservedScoreField | 'rating'> &
@@ -264,6 +264,14 @@ function observedNumeric(value: unknown): string | null | undefined {
   }
   return typeof value === 'string' && numScore(value) >= 0 ? value : undefined;
 }
+function observedPlayCount(value: unknown): number | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
 
 function validObservation(value: unknown): Date | null {
   const parsed =
@@ -322,6 +330,9 @@ function userScoreRowToSyncScore(row: UserScoreRow): SyncScore {
     rating: row.rating ?? null,
     isNew: row.isNew ?? null,
   };
+  if (row.playCount !== null && row.playCount !== undefined) {
+    base.playCount = row.playCount;
+  }
   if (row.observedAt !== null && row.observedAt !== undefined) {
     base.observedAt =
       row.observedAt instanceof Date
@@ -349,6 +360,7 @@ function syncScoreToUserScoreInsert(
     fs: score.fs,
     rating: score.rating,
     isNew: score.isNew,
+    playCount: score.playCount ?? null,
     observedAt: score.observedAt ?? null,
     updatedAt: now,
   };
@@ -369,7 +381,8 @@ function hasScoreDataChanged(
     previous.rating !== next.rating ||
     previous.cid !== next.cid ||
     previous.type !== next.type ||
-    previous.isNew !== next.isNew
+    previous.isNew !== next.isNew ||
+    (previous.playCount ?? null) !== (next.playCount ?? null)
   );
 }
 
@@ -418,6 +431,10 @@ function mergeScoreObservation(
 ): ScoreSnapshot {
   const score = fresh.score === undefined ? (old?.score ?? null) : fresh.score;
   const fc = fresh.fc === undefined ? (old?.fc ?? null) : fresh.fc;
+  const playCount =
+    fresh.playCount === undefined
+      ? (old?.playCount ?? null)
+      : fresh.playCount;
   const achievement = normalizeAchievement(score);
   const base: Omit<ScoreSnapshot, 'observedAt'> = {
     musicId: fresh.musicId,
@@ -434,6 +451,7 @@ function mergeScoreObservation(
       fresh.detailLevel !== null && achievement !== null
         ? getRating(fresh.detailLevel, achievement, fc)
         : null,
+    ...(playCount !== null ? { playCount } : {}),
   };
   if (old && !hasScoreDataChanged(old, base)) {
     return old;
@@ -1066,6 +1084,7 @@ export class SyncService {
             fs: sql`excluded.fs`,
             rating: sql`excluded.rating`,
             isNew: sql`excluded.is_new`,
+            playCount: sql`COALESCE(excluded.play_count, ${userScores.playCount})`,
             observedAt: sql`excluded.observed_at`,
             updatedAt: sql`excluded.updated_at`,
           },
@@ -2124,6 +2143,7 @@ export class SyncService {
           score,
           fc: this.mapComboStatus(detail.comboStatus),
           fs: this.mapSyncStatus(detail.syncStatus),
+          playCount: observedPlayCount(detail.playCount),
           onlyIfExisting,
           detailLevel: chart.detailLevel ?? null,
           isNew: music.isNew ?? null,

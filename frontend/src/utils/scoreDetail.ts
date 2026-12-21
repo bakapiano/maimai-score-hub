@@ -28,6 +28,7 @@ export function buildScoreDetailFromEntry(
     fs: entry.score?.fs ?? null,
     fc: entry.score?.fc ?? null,
     dxScore: entry.score?.dxScore || null,
+    playCount: entry.score?.playCount ?? null,
     chartPayload: entry.chart || null,
     songMetadata: {
       title: entry.music.title,

@@ -372,6 +372,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
       fs: score.fs || null,
       fc: score.fc || null,
       dxScore: score.dxScore || null,
+      playCount: score.playCount ?? null,
       chartPayload: chart || null,
       songMetadata: music
         ? {

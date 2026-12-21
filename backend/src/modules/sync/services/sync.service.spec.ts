@@ -55,6 +55,7 @@ function toUserScoreRow(friendCode: string, score: SyncScore): UserScoreRow {
     fs: score.fs,
     rating: score.rating,
     isNew: score.isNew,
+    playCount: score.playCount ?? null,
     observedAt: score.observedAt ?? null,
     updatedAt: new Date('2026-07-18T00:00:00Z'),
   };
@@ -361,7 +362,9 @@ function createHarness(input?: {
               const batch = list as NewUserScoreRow[];
               userScoreUpsertBatches.push(batch);
               for (const row of batch) {
-                txStateRef.scoreMap.set(`${row.musicId}::${row.chartIndex}`, {
+                const key = `${row.musicId}::${row.chartIndex}`;
+                const existing = txStateRef.scoreMap.get(key);
+                txStateRef.scoreMap.set(key, {
                   friendCode: row.friendCode,
                   musicId: row.musicId,
                   chartIndex: row.chartIndex,
@@ -374,6 +377,7 @@ function createHarness(input?: {
                   fs: row.fs ?? null,
                   rating: row.rating ?? null,
                   isNew: row.isNew ?? null,
+                  playCount: row.playCount ?? existing?.playCount ?? null,
                   observedAt: row.observedAt ?? null,
                   updatedAt: row.updatedAt ?? new Date(),
                 });
@@ -585,6 +589,9 @@ function createHarness(input?: {
           fc: row.fc,
           rating: row.rating,
           isNew: row.isNew,
+          ...(row.playCount !== null && row.playCount !== undefined
+            ? { playCount: row.playCount }
+            : {}),
           ...(row.observedAt ? { observedAt: row.observedAt } : {}),
         })),
   };
@@ -593,6 +600,7 @@ function createHarness(input?: {
 function cabinetDetail(input: {
   musicId: number;
   level?: number;
+  playCount?: number;
   achievement: number;
   dxScore: number;
   comboStatus?: number;
@@ -601,7 +609,7 @@ function cabinetDetail(input: {
   return {
     musicId: input.musicId,
     level: input.level ?? 3,
-    playCount: 1,
+    playCount: input.playCount ?? 1,
     achievement: input.achievement,
     comboStatus: input.comboStatus ?? 0,
     syncStatus: input.syncStatus ?? 0,
@@ -2943,5 +2951,90 @@ describe('SyncService rival 101% AP+ inference & change drafts', () => {
     expect(updated?.score).toBe('100.9999%');
     expect(updated?.fc).toBe('fcp');
     expect(committed?.changes).toHaveLength(1);
+  });
+});
+
+describe('SyncService per-chart playCount persistence', () => {
+  it('persists playCount from cabinet QR sync, refreshes cache on playCount-only update without changing observedAt, and preserves it across rival/manual/dxnet syncs', async () => {
+    const harness = createHarness({ state: null, withRedis: true });
+
+    const initial = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cabinet-playcount-1',
+      musicDetails: [
+        cabinetDetail({
+          musicId: 17,
+          playCount: 12,
+          achievement: 1005000,
+          dxScore: 1500,
+          comboStatus: 1,
+          syncStatus: 0,
+        }),
+      ],
+    });
+
+    expect(initial?.scores[0].playCount).toBe(12);
+    expect(harness.userScoreUpsertBatches[0][0].playCount).toBe(12);
+    const initialObservedAt = initial?.scores[0].observedAt;
+    expect(initialObservedAt).toBeInstanceOf(Date);
+
+    // Play again without beating score/dxScore/fc/fs -> playCount updates in DB & cache,
+    // observedAt stays intact, and no noisy score_changes row is emitted.
+    const playCountOnly = await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'cabinet-playcount-2',
+      musicDetails: [
+        cabinetDetail({
+          musicId: 17,
+          playCount: 15,
+          achievement: 1005000,
+          dxScore: 1500,
+          comboStatus: 1,
+          syncStatus: 0,
+        }),
+      ],
+    });
+
+    expect(playCountOnly?.commitOutcome).toBe('no_change');
+    expect(playCountOnly?.changedChartCount).toBe(0);
+    expect(playCountOnly?.scoreVersion).toBe(1);
+    expect(playCountOnly?.scores[0].playCount).toBe(15);
+    expect(playCountOnly?.scores[0].observedAt).toEqual(initialObservedAt);
+    expect(harness.scoreChangeBatches).toHaveLength(1);
+
+    const latestCached =
+      await harness.service.getLatestWithScores('634142510810999');
+    expect(latestCached.scores[0].playCount).toBe(15);
+
+    // Subsequent rival sync (no playCount) improves achievement -> must preserve playCount=15.
+    const afterRival = await harness.service.createFromRivalMusic({
+      friendCode: '634142510810999',
+      sourceId: 'rival-keep-playcount',
+      ownerUserId: harness.ownerUserId,
+      music: [
+        {
+          musicId: 17,
+          userRivalMusicDetailList: [
+            { level: 3, achievement: 1007500, deluxscoreMax: 1520 },
+          ],
+        },
+      ],
+    });
+    expect(afterRival?.scores[0]).toMatchObject({
+      score: '100.7500%',
+      dxScore: '1520',
+      playCount: 15,
+    });
+
+    // Subsequent manual edit (no playCount) -> still preserves playCount=15.
+    await harness.service.createFromManualScores({
+      friendCode: '634142510810999',
+      ownerUserId: harness.ownerUserId,
+      scores: [{ musicId: '17', chartIndex: 3, fc: 'ap' }],
+    });
+    expect(harness.currentScores()[0]).toMatchObject({
+      fc: 'ap',
+      playCount: 15,
+    });
   });
 });

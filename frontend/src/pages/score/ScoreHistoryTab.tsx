@@ -20,6 +20,7 @@ import {
 import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
 import type { MusicRow } from "../../types/music";
+import type { SyncScore } from "../../types/syncScore";
 import { downloadBlob } from "../../utils/downloadBlob";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import {
@@ -148,6 +149,7 @@ function HistoryResults({
   visibleItems,
   keyChangesOnly,
   musicMap,
+  playCountMap,
 }: {
   loadingDay: boolean;
   error: string | null;
@@ -156,6 +158,7 @@ function HistoryResults({
   visibleItems: ScoreHistoryDisplayItem[];
   keyChangesOnly: boolean;
   musicMap: Map<string, MusicRow>;
+  playCountMap: Map<string, number>;
 }) {
   if (loadingDay) {
     return <HistoryCardListSkeleton count={3} />;
@@ -185,7 +188,11 @@ function HistoryResults({
   }
   return (
     <Stack key={selectedDay} gap="sm" className="msh-view-enter">
-      <ScoreHistoryCards items={visibleItems} musicMap={musicMap} />
+      <ScoreHistoryCards
+        items={visibleItems}
+        musicMap={musicMap}
+        playCountMap={playCountMap}
+      />
       {error ? <Text c="red">{error}</Text> : null}
     </Stack>
   );
@@ -284,10 +291,19 @@ function ScoreHistoryToolbar({
   );
 }
 
-export function ScoreHistoryTab() {
+export function ScoreHistoryTab({ scores = [] }: { scores?: SyncScore[] }) {
   const { token, offline, profile } = useAuth();
   const { musicMap } = useMusic();
   const timeZone = useMemo(() => resolveScoreHistoryTimeZone(), []);
+  const playCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of scores) {
+      if (typeof s.playCount === "number" && s.playCount > 0) {
+        map.set(`${s.musicId}::${s.chartIndex}`, s.playCount);
+      }
+    }
+    return map;
+  }, [scores]);
 
   const [settings, setSettings] = useState(readScoreHistorySettings);
   const initialCache = useMemo(
@@ -601,6 +617,7 @@ export function ScoreHistoryTab() {
         visibleItems={displayItems}
         keyChangesOnly={settings.keyChangesOnly}
         musicMap={musicMap}
+        playCountMap={playCountMap}
       />
     </Stack>
   );
