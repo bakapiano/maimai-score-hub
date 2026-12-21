@@ -143,6 +143,7 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: baseline;
+  gap: 4px;
   white-space: nowrap;
   font-size: var(--mantine-font-size-xs);
   line-height: 1;
