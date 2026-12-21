@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import ssl
+import urllib.error
+import urllib.request
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from email.utils import formatdate
 from typing import Any
 
 from .config import Settings
@@ -282,6 +288,7 @@ class OcrNatsWorker:
         total_images = int(job.get("totalImages", 1))
         filename = str(job.get("filename") or f"image-{index + 1}")
         object_key = str(job.get("objectKey") or "")
+        storage = str(job.get("storage") or "nats").strip().lower()
 
         if not job_id or not object_key:
             logger.warning("Dropping incomplete OCR job message: %s", raw_text)
@@ -290,7 +297,9 @@ class OcrNatsWorker:
 
         in_progress_task = asyncio.create_task(self._keep_in_progress(msg))
         try:
-            item = await self._recognize_object(object_key, filename, index)
+            item = await self._recognize_object(
+                object_key, filename, index, storage=storage
+            )
         finally:
             in_progress_task.cancel()
             try:
@@ -309,7 +318,7 @@ class OcrNatsWorker:
         if delivered:
             self._processed_count += 1
             await msg.ack()
-            await self._delete_object_best_effort(object_key)
+            await self._delete_object_best_effort(object_key, storage=storage)
         else:
             self._error_count += 1
             logger.warning(
@@ -319,15 +328,71 @@ class OcrNatsWorker:
             )
             await msg.nak(delay=3)
 
+    def _oss_enabled(self) -> bool:
+        return bool(
+            self._settings.oss_bucket
+            and self._settings.oss_endpoint
+            and self._settings.oss_access_key_id
+            and self._settings.oss_access_key_secret
+        )
+
+    def _oss_request_sync(self, method: str, object_key: str) -> bytes:
+        clean_key = object_key.lstrip("/")
+        if not clean_key.startswith("ocr-tmp/"):
+            raise ValueError(f"Refusing OSS access outside ocr-tmp/: {clean_key}")
+        if not self._oss_enabled():
+            raise RuntimeError("OSS credentials are not configured on OCR worker")
+        date_str = formatdate(usegmt=True)
+        canon_res = f"/{self._settings.oss_bucket}/{clean_key}"
+        string_to_sign = f"{method}\n\n\n{date_str}\n{canon_res}"
+        sig = base64.b64encode(
+            hmac.new(
+                self._settings.oss_access_key_secret.encode("utf-8"),
+                string_to_sign.encode("utf-8"),
+                hashlib.sha1,
+            ).digest()
+        ).decode("ascii")
+        url = f"https://{self._settings.oss_bucket}.{self._settings.oss_endpoint}/{clean_key}"
+        req = urllib.request.Request(
+            url,
+            method=method,
+            headers={
+                "Date": date_str,
+                "Authorization": f"OSS {self._settings.oss_access_key_id}:{sig}",
+            },
+        )
+        # Bypass any local Clash proxy for direct domestic Aliyun OSS access.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=20) as resp:
+            if method == "GET":
+                data = resp.read(self._settings.max_file_bytes + 1)
+                if len(data) > self._settings.max_file_bytes:
+                    raise ValueError("OCR image exceeds max_file_bytes")
+                return data
+            return b""
+
     async def _recognize_object(
-        self, object_key: str, filename: str, index: int
+        self,
+        object_key: str,
+        filename: str,
+        index: int,
+        *,
+        storage: str = "nats",
     ) -> RecognitionItem:
         try:
-            obj = await self._obj_store.get(object_key)
-            body = bytes(obj.data) if obj and obj.data else b""
+            if storage == "oss":
+                body = await asyncio.to_thread(
+                    self._oss_request_sync, "GET", object_key
+                )
+            else:
+                obj = await self._obj_store.get(object_key)
+                body = bytes(obj.data) if obj and obj.data else b""
         except Exception as exc:
             logger.warning(
-                "Failed to fetch OCR image object=%s: %s", object_key, exc
+                "Failed to fetch OCR image storage=%s object=%s: %s",
+                storage,
+                object_key,
+                exc,
             )
             return RecognitionItem(
                 index=index,
@@ -396,7 +461,17 @@ class OcrNatsWorker:
                 await asyncio.sleep(float(attempt))
         return False
 
-    async def _delete_object_best_effort(self, object_key: str) -> None:
+    async def _delete_object_best_effort(
+        self, object_key: str, *, storage: str = "nats"
+    ) -> None:
+        if storage == "oss":
+            try:
+                await asyncio.to_thread(
+                    self._oss_request_sync, "DELETE", object_key
+                )
+            except Exception:
+                pass
+            return
         if self._obj_store is None:
             return
         try:

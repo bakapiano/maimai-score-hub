@@ -42,7 +42,6 @@ import {
 } from "../../components/MusicScoreCard";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
 import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
-import { apiUrl } from "../../api/baseUrl";
 import {
   ScoreDisplayFilterContent,
 } from "../../components/ScoreDisplayFilter";
@@ -58,7 +57,7 @@ import {
 import type { SyncScore } from "../../types/syncScore";
 import classes from "./LevelScoresTab.module.css";
 import { notifications } from "@mantine/notifications";
-import { downloadBlob } from "../../utils/downloadBlob";
+import { downloadScoreExport } from "../../utils/downloadScoreExport";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
@@ -385,19 +384,11 @@ export function LevelScoresTab({
     if (!token || !current) {return;}
     setExporting(true);
     try {
-      const res = await fetch(
-        apiUrl(
-          `/me/score-exports/level?level=${encodeURIComponent(current.levelKey)}`,
-        ),
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!res.ok) {
-        throw new Error(`导出失败 (HTTP ${res.status})`);
-      }
-      const blob = await res.blob();
-      await downloadBlob(blob, `level-${current.levelKey}.png`);
+      await downloadScoreExport({
+        path: `/me/score-exports/level?level=${encodeURIComponent(current.levelKey)}`,
+        token,
+        fallbackFilename: `level-${current.levelKey}.png`,
+      });
       recordAnalyticsEvent("level_export", {
         level: current.levelKey,
         outcome: "success",

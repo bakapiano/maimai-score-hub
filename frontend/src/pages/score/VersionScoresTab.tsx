@@ -36,7 +36,6 @@ import {
 import { PLAN_OPTIONS, type PlatePlan } from "../../constants/platePlan";
 import { ScoreDetailModal } from "../../components/ScoreDetailModal";
 import { ScoreGridSkeleton } from "../../components/LoadingPlaceholders";
-import { apiUrl } from "../../api/baseUrl";
 import type { SyncScore } from "../../types/syncScore";
 import {
   getVersionSortIndex,
@@ -44,7 +43,7 @@ import {
   MAI_LEGACY_VERSIONS,
 } from "../../constants/versions";
 import { notifications } from "@mantine/notifications";
-import { downloadBlob } from "../../utils/downloadBlob";
+import { downloadScoreExport } from "../../utils/downloadScoreExport";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
@@ -515,17 +514,11 @@ export function VersionScoresTab({
         version: current.versionKey,
         plan: platePlan,
       });
-      const res = await fetch(
-        apiUrl(`/me/score-exports/version?${params.toString()}`),
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!res.ok) {
-        throw new Error(`导出失败 (HTTP ${res.status})`);
-      }
-      const blob = await res.blob();
-      await downloadBlob(blob, `version-${current.versionKey}-${platePlan}.png`);
+      await downloadScoreExport({
+        path: `/me/score-exports/version?${params.toString()}`,
+        token,
+        fallbackFilename: `version-${current.versionKey}-${platePlan}.png`,
+      });
       recordAnalyticsEvent("version_export", {
         version: current.versionKey,
         plan: platePlan,

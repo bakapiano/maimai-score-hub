@@ -6,7 +6,6 @@ import {
 import { IconDownload, IconSettings } from "@tabler/icons-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { apiUrl } from "../../api/baseUrl";
 import {
   fetchScoreHistoryCalendar,
   fetchScoreHistoryFeed,
@@ -21,7 +20,7 @@ import { useAuth } from "../../providers/AuthContext";
 import { useMusic } from "../../providers/MusicContext";
 import type { MusicRow } from "../../types/music";
 import type { SyncScore } from "../../types/syncScore";
-import { downloadBlob } from "../../utils/downloadBlob";
+import { downloadScoreExport } from "../../utils/downloadScoreExport";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   getDxStarForScore,
@@ -217,16 +216,11 @@ async function downloadDayHistoryImage(input: {
     dayStartHour: String(input.dayStartHour),
     keyChangesOnly: String(input.keyChangesOnly),
   });
-  const response = await fetch(apiUrl(`/me/score-exports/history?${params}`), {
-    headers: { Authorization: `Bearer ${input.token}` },
+  await downloadScoreExport({
+    path: `/me/score-exports/history?${params}`,
+    token: input.token,
+    fallbackFilename: `score-history-${input.selectedDay}.png`,
   });
-  if (!response.ok) {
-    throw new Error(`导出失败 (HTTP ${response.status})`);
-  }
-  await downloadBlob(
-    await response.blob(),
-    `score-history-${input.selectedDay}.png`,
-  );
 }
 
 function ScoreHistoryToolbar({

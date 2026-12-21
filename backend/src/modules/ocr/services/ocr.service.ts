@@ -1,27 +1,35 @@
 import {
   BadGatewayException,
+  BadRequestException,
   GatewayTimeoutException,
   HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
+  NotImplementedException,
   OnModuleInit,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  OCR_DIRECT_UPLOAD_MAX_BYTES,
   OcrBatchRecognitionResponseSchema,
   OcrRecognitionItemSchema,
   type OcrBatchRecognitionResponse,
+  type OcrCreateOssJobRequest,
   type OcrJobCreatedResponse,
   type OcrJobDetailResponse,
   type OcrJobStatus,
   type OcrRecognitionItem,
+  type OcrUploadGrantRequest,
+  type OcrUploadGrantResponse,
 } from '@maimai-score-hub/shared';
 import { StringCodec, type Msg, type ObjectStore } from 'nats';
 import { randomUUID } from 'node:crypto';
 
+import { OssMediaService } from '../../../common/oss/oss-media.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { MetricsService } from '../../observability/services/metrics.service';
 import { SdgbNatsClientService } from '../../sdgb-worker/services/sdgb-nats-client.service';
@@ -86,6 +94,36 @@ const MARK_FAILED_LUA = [
   "return {'failed', meta}",
 ].join('\n');
 
+interface StoredUploadGrantManifest {
+  jobId: string;
+  userId: string;
+  createdAt: string;
+  objects: Array<{
+    index: number;
+    filename: string;
+    contentType: string;
+    objectKey: string;
+  }>;
+}
+
+const OCR_RL_USER_PER_MIN = 20;
+const OCR_RL_USER_PER_DAY = 100;
+const OCR_RL_GLOBAL_PER_DAY = 5_000;
+const OCR_UPLOAD_GRANT_TTL_SECONDS = 90;
+const OCR_UPLOAD_MANIFEST_TTL_SECONDS = 240;
+
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+const INCR_WINDOW_LUA = [
+  'local current = redis.call("INCRBY", KEYS[1], tonumber(ARGV[1]))',
+  'if current == tonumber(ARGV[1]) then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2])) end',
+  'return current',
+].join('\n');
+
 @Injectable()
 export class OcrService implements OnModuleInit {
   private readonly logger = new Logger(OcrService.name);
@@ -105,6 +143,7 @@ export class OcrService implements OnModuleInit {
     @Optional() private readonly natsClient?: SdgbNatsClientService,
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly ossMedia?: OssMediaService,
   ) {
     const rawBaseUrl = config.get<string>(
       'OCR_API_URL',
@@ -287,6 +326,199 @@ export class OcrService implements OnModuleInit {
       return 'http';
     }
     throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
+  }
+
+  private uploadGrantKey(jobId: string): string {
+    return this.redis
+      ? this.redis.key(`ocr:upload_grant:${jobId}`)
+      : `ocr:upload_grant:${jobId}`;
+  }
+
+  private async enforceDirectUploadRateLimit(
+    userId: string,
+    imageCount: number,
+  ): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const [uMin, uDay, gDay] = await Promise.all([
+      this.redis.eval(
+        INCR_WINDOW_LUA,
+        [this.redis.key(`ocr:rl:u1m:${safeUid}`)],
+        [String(imageCount), '60'],
+      ),
+      this.redis.eval(
+        INCR_WINDOW_LUA,
+        [this.redis.key(`ocr:rl:u1d:${safeUid}:${day}`)],
+        [String(imageCount), '86400'],
+      ),
+      this.redis.eval(
+        INCR_WINDOW_LUA,
+        [this.redis.key(`ocr:rl:g1d:${day}`)],
+        [String(imageCount), '86400'],
+      ),
+    ]);
+    if (Number(uMin) > OCR_RL_USER_PER_MIN) {
+      throw new HttpException(
+        '图片识别上传过于频繁，请 1 分钟后再试',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (Number(uDay) > OCR_RL_USER_PER_DAY) {
+      throw new HttpException(
+        '今日图片识别次数已达上限，请明天再试',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (Number(gDay) > OCR_RL_GLOBAL_PER_DAY) {
+      throw new HttpException(
+        '当前全站图片识别队列已达今日限额，请稍后再试',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  async issueUploadGrants(
+    userId: string,
+    input: OcrUploadGrantRequest,
+  ): Promise<OcrUploadGrantResponse> {
+    if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
+      throw new NotImplementedException('OCR direct OSS upload is not enabled');
+    }
+    if (!this.natsClient?.isEnabled() || !this.redis) {
+      throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
+    }
+    const natsOnline = await this.isNatsWorkerOnline();
+    if (!natsOnline) {
+      throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
+    }
+    await this.enforceDirectUploadRateLimit(userId, input.files.length);
+
+    const jobId = randomUUID();
+    const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const grants = input.files.map((file, index) => {
+      const ext = MIME_TO_EXT[file.contentType] ?? 'jpg';
+      const objectKey = `ocr-tmp/${safeUid}/${jobId}/${index}.${ext}`;
+      const grant = this.ossMedia!.createOcrPostUploadGrant({
+        objectKey,
+        contentType: file.contentType,
+        maxBytes: Math.min(file.sizeBytes, OCR_DIRECT_UPLOAD_MAX_BYTES),
+        expiresInSeconds: OCR_UPLOAD_GRANT_TTL_SECONDS,
+      });
+      return {
+        index,
+        filename: file.filename,
+        contentType: file.contentType,
+        objectKey: grant.objectKey,
+        uploadUrl: grant.uploadUrl,
+        fields: grant.fields,
+        expiresAt: grant.expiresAt,
+      };
+    });
+
+    const manifest: StoredUploadGrantManifest = {
+      jobId,
+      userId,
+      createdAt: new Date().toISOString(),
+      objects: grants.map((g) => ({
+        index: g.index,
+        filename: g.filename,
+        contentType: g.contentType,
+        objectKey: g.objectKey,
+      })),
+    };
+    await this.redis.setJson(this.uploadGrantKey(jobId), manifest, {
+      ttlSeconds: OCR_UPLOAD_MANIFEST_TTL_SECONDS,
+    });
+
+    return {
+      jobId,
+      expiresAt: grants[0].expiresAt,
+      grants,
+    };
+  }
+
+  async createJobFromOss(
+    userId: string,
+    input: OcrCreateOssJobRequest,
+  ): Promise<OcrJobCreatedResponse> {
+    if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
+      throw new NotImplementedException('OCR direct OSS upload is not enabled');
+    }
+    if (!this.natsClient?.isEnabled() || !this.redis) {
+      throw new ServiceUnavailableException('OCR NATS transport is unavailable');
+    }
+    const grantKey = this.uploadGrantKey(input.jobId);
+    const manifest =
+      await this.redis.getJson<StoredUploadGrantManifest>(grantKey);
+    if (!manifest || manifest.userId !== userId) {
+      throw new BadRequestException('上传凭证无效或已过期，请重新上传');
+    }
+    const expectedByIndex = new Map(
+      manifest.objects.map((o) => [o.index, o] as const),
+    );
+    const seen = new Set<number>();
+    for (const obj of input.objects) {
+      const expected = expectedByIndex.get(obj.index);
+      if (
+        !expected ||
+        expected.objectKey !== obj.objectKey ||
+        seen.has(obj.index)
+      ) {
+        throw new BadRequestException('提交的图片对象与上传凭证不匹配');
+      }
+      seen.add(obj.index);
+    }
+    await this.redis.del(grantKey);
+
+    await this.ensureNatsResources();
+    const nc = await this.natsClient.getConnection();
+    const js = nc.jetstream();
+
+    const createdAt = new Date().toISOString();
+    const meta: StoredJobMeta = {
+      jobId: input.jobId,
+      userId,
+      totalImages: input.objects.length,
+      transport: 'nats',
+      createdAt,
+      recordMetrics: true,
+    };
+
+    const key = this.jobKey(input.jobId);
+    await this.redis.hSet(key, 'meta', JSON.stringify(meta));
+    await this.redis.hSet(key, 'updatedAt', createdAt);
+    await this.redis.expire(key, this.jobTtlSeconds);
+
+    const sorted = [...input.objects].sort((a, b) => a.index - b.index);
+    for (let i = 0; i < sorted.length; i += 1) {
+      const obj = sorted[i];
+      const payload: OcrJobDispatchMessage = {
+        jobId: input.jobId,
+        index: i,
+        totalImages: sorted.length,
+        filename: obj.filename || `image-${i + 1}`,
+        mimetype: obj.contentType || 'image/jpeg',
+        objectKey: obj.objectKey,
+        storage: 'oss',
+        createdAt,
+      };
+      await js.publish(
+        OCR_RECOGNIZE_SUBJECT,
+        sc.encode(JSON.stringify(payload)),
+        { msgID: `${input.jobId}:${i}` },
+      );
+    }
+
+    return {
+      jobId: input.jobId,
+      status: 'queued',
+      totalImages: sorted.length,
+      completedImages: 0,
+      createdAt,
+    };
   }
 
   private async createNatsJob(
