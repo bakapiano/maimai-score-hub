@@ -408,10 +408,10 @@ function AchievementRow({
           <Text
             component="div"
             className={classes.playCountMetric}
-            aria-label={`游玩 ${playCount}次`}
+            aria-label={`游玩 ${playCount} 次`}
           >
             <Text span className={classes.playCountLabel}>
-              游玩{" "}
+              游玩
             </Text>
             <Text span className={classes.playCountValue}>
               <NumberFormatter value={playCount} thousandSeparator />
