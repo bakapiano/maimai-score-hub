@@ -6,6 +6,7 @@ import {
 import type * as Shared from '@maimai-score-hub/shared';
 import { getRating } from '../../../common/rating';
 import type { ChartPayload } from '../../music/music.types';
+import { musics } from '../../../common/pg/schema';
 import {
   CabinetIdentityMatcherService,
   type CabinetIdentityScan,
@@ -71,7 +72,14 @@ function ratingHarness(chartRows: readonly CabinetRatingChart[]) {
   const pg = {
     db: {
       select: jest.fn(() => ({
-        from: jest.fn(() => Promise.resolve([...catalog.values()])),
+        from: jest.fn((table: unknown) => {
+          if (table === musics) {
+            return Promise.resolve([...catalog.values()]);
+          }
+          return {
+            where: jest.fn().mockResolvedValue([]),
+          };
+        }),
       })),
       insert: jest.fn(() => ({
         values: insertValues,
@@ -572,6 +580,8 @@ describe('CabinetIdentityMatcherService resolveFriendCode failure logging', () =
           cabinetUserId: 123456,
           rivalName: 'PLAYER',
           rating: 15_414,
+          totalAwake: null,
+          ratingSource: 'computed_b50',
           bot: { friendCode: '999999999999999', cabinetUserId: 999 },
         },
         {

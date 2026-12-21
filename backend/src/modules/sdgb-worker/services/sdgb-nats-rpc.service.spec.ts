@@ -81,6 +81,7 @@ describe('SdgbNatsRpcService interactive RPCs', () => {
     );
     expect(sentReq.qrCode).toBe('SGWCMAID123');
     expect(sentReq.callerUid).toBe(99n);
+    expect(sentReq.skipMusic).toBeUndefined();
     expect(res).toEqual({
       cabinetUserId: 12345678,
       rivalName: 'MAIMAI',
@@ -387,5 +388,48 @@ describe('SdgbNatsRpcService get_music_score timeout semantics (C-R3-03)', () =>
       outcomeUnknown: true,
     });
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SdgbNatsRpcService scan_qr preview metadata', () => {
+  it('passes skip_music=true in ScanQrReq and decodes preview fields (including zero values) from ScanQrResp', async () => {
+    const { nats, rpc } = makeMockNats();
+    const respBytes = toBinary(
+      sdgbProtoV1.ScanQrRespSchema,
+      create(sdgbProtoV1.ScanQrRespSchema, {
+        cabinetUserId: 88888888n,
+        rivalName: 'ＮＥＷＢＩＥ',
+        hash: '',
+        musicCount: 0,
+        playerRating: 0,
+        totalAwake: 0,
+        lastRomVersion: '1.60.00',
+        lastDataVersion: '1.60.01',
+      }),
+    );
+    nats.request.mockResolvedValue({ data: respBytes, subject: '_INBOX.1b' });
+
+    const res = await rpc.scanQr({
+      qrCode: 'SGWCMAID-PREVIEW',
+      skipMusic: true,
+    });
+    const sentReq = fromBinary(
+      sdgbProtoV1.ScanQrReqSchema,
+      requestCall(nats.request, 0)[1],
+    );
+    expect(sentReq.qrCode).toBe('SGWCMAID-PREVIEW');
+    expect(sentReq.skipMusic).toBe(true);
+    expect(res).toEqual({
+      cabinetUserId: 88888888,
+      rivalName: 'ＮＥＷＢＩＥ',
+      hash: '',
+      music: [],
+      musicCount: 0,
+      playerRating: 0,
+      totalAwake: 0,
+      lastRomVersion: '1.60.00',
+      lastDataVersion: '1.60.01',
+      workerMeta: undefined,
+    });
   });
 });

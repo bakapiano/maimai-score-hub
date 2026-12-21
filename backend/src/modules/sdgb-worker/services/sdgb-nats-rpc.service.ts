@@ -228,6 +228,9 @@ export class SdgbNatsRpcService {
         const req = create(sdgbProtoV1.ScanQrReqSchema, {
           qrCode: payload.qrCode,
           callerUid: toBigIntOrZero(payload.callerUid),
+          ...(payload.skipMusic !== undefined
+            ? { skipMusic: payload.skipMusic }
+            : {}),
         });
         const reply = await this.requestInteractiveWithFailover(
           'scan_qr',
@@ -249,6 +252,18 @@ export class SdgbNatsRpcService {
           hash: resp.hash,
           music,
           musicCount: resp.musicCount || music.length,
+          ...(resp.playerRating !== undefined
+            ? { playerRating: resp.playerRating }
+            : {}),
+          ...(resp.totalAwake !== undefined
+            ? { totalAwake: resp.totalAwake }
+            : {}),
+          ...(resp.lastRomVersion !== undefined
+            ? { lastRomVersion: resp.lastRomVersion }
+            : {}),
+          ...(resp.lastDataVersion !== undefined
+            ? { lastDataVersion: resp.lastDataVersion }
+            : {}),
           workerMeta,
         };
       },

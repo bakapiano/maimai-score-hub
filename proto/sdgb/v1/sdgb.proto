@@ -116,6 +116,8 @@ message ScanQrReq {
   string qr_code = 1;
   // Optional caller UID override; 0 means use worker default caller UID.
   int64 caller_uid = 2;
+  // When true, skip fetching rival music list (QR login only needs preview metadata).
+  optional bool skip_music = 3;
 }
 
 message ScanQrResp {
@@ -127,6 +129,14 @@ message ScanQrResp {
   uint32 music_count = 5;
   WorkerMeta worker_meta = 6;
   RpcError err = 7;
+  // Native player rating from GetUserPreviewApi.
+  optional int32 player_rating = 8;
+  // Native totalAwake (DX awakening / tour star count) from GetUserPreviewApi.
+  optional int32 total_awake = 9;
+  // Native lastRomVersion from GetUserPreviewApi.
+  optional string last_rom_version = 10;
+  // Native lastDataVersion from GetUserPreviewApi.
+  optional string last_data_version = 11;
 }
 
 message AddRivalReq {

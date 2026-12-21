@@ -149,6 +149,7 @@ export type QrLoginStatus =
   | 'matched'
   | 'failed';
 export type CabinetIdentityPurpose = 'login' | 'cabinet_binding';
+export type CabinetRatingSource = 'preview' | 'computed_b50';
 
 /** Retention: 24h after created_at (PgRetentionService). */
 export const qrLoginAttempts = pgTable(
@@ -165,6 +166,9 @@ export const qrLoginAttempts = pgTable(
     cabinetUserId: bigint('cabinet_user_id', { mode: 'number' }).notNull(),
     rivalName: text('rival_name'),
     computedRating: doublePrecision('computed_rating'),
+    expectedAwakeningCount: integer('expected_awakening_count'),
+    ratingSource: text('rating_source').$type<CabinetRatingSource>(),
+    beforeFriendCodes: text('before_friend_codes').array(),
     botUserFriendCode: text('bot_user_friend_code'),
     dxnetJobId: text('dxnet_job_id'),
     resolvedFriendCode: text('resolved_friend_code'),
@@ -266,6 +270,7 @@ export type BotFriendEntry = {
   friendCode: string;
   userName: string | null;
   rating: number | null;
+  awakeningCount?: number | null;
 };
 
 export const botStatuses = pgTable('bot_statuses', {

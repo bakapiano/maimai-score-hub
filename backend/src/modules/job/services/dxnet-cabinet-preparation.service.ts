@@ -14,6 +14,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgService } from '../../../common/pg/pg.service';
 import {
   ACTIVE_QUEUE_STATUSES,
+  botStatuses,
   jobs,
   qrLoginAttempts,
   type JobCabinetFriendship,
@@ -67,6 +68,10 @@ export class DxnetCabinetPreparationService {
     }
 
     try {
+      await this.recordPreAddRivalSnapshotForIdentityAttempt(
+        job,
+        botFriendCode,
+      );
       const idempotencyKey = this.addRivalIdempotencyKey(
         job.id,
         body.execution.deliveryEpoch,
@@ -142,6 +147,50 @@ export class DxnetCabinetPreparationService {
     return job.friendCode
       ? this.friendship.getTargetCabinetUserId(job.friendCode)
       : null;
+  }
+
+  private async recordPreAddRivalSnapshotForIdentityAttempt(
+    job: JobRow,
+    botFriendCode: string,
+  ): Promise<void> {
+    const identityAttemptId =
+      typeof job.context?.identityAttemptId === 'string'
+        ? job.context.identityAttemptId
+        : null;
+    if (!identityAttemptId) {
+      return;
+    }
+    if (
+      job.cabinetFriendship?.sdgbJobId &&
+      job.cabinetFriendship.botFriendCode === botFriendCode
+    ) {
+      return;
+    }
+    try {
+      const [botRow] = await this.pg.db
+        .select({
+          friends: botStatuses.friends,
+          friendsSnapshotUpdatedAt: botStatuses.friendsSnapshotUpdatedAt,
+        })
+        .from(botStatuses)
+        .where(eq(botStatuses.friendCode, botFriendCode))
+        .limit(1);
+      if (!botRow?.friendsSnapshotUpdatedAt) {
+        return;
+      }
+      const beforeFriendCodes = (botRow.friends ?? []).map(
+        (friend) => friend.friendCode,
+      );
+      await this.pg.db
+        .update(qrLoginAttempts)
+        .set({
+          botUserFriendCode: botFriendCode,
+          beforeFriendCodes,
+        })
+        .where(eq(qrLoginAttempts.id, identityAttemptId));
+    } catch {
+      // Best-effort: missing pre-addRival delta baseline falls back to full-snapshot matching.
+    }
   }
 
   private addRivalIdempotencyKey(

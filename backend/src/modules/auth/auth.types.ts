@@ -1,6 +1,7 @@
 import type {
   AuthSessionRow,
   CabinetIdentityPurpose,
+  CabinetRatingSource,
   PasskeyCredentialRow,
   PasskeyDeviceType,
   QrLoginAttemptRow,
@@ -10,6 +11,7 @@ import type {
 export type {
   AuthSessionRow,
   CabinetIdentityPurpose,
+  CabinetRatingSource,
   PasskeyCredentialRow,
   PasskeyDeviceType,
   QrLoginAttemptRow,
