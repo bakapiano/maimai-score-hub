@@ -432,7 +432,7 @@ async function main() {
       ? {
           tls: {
             ...(NATS_TLS_SERVERNAME ? { servername: NATS_TLS_SERVERNAME } : {}),
-          },
+          } as unknown as ConnectionOptions['tls'],
         }
       : {}),
   };

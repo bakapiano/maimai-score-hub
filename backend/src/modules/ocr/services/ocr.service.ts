@@ -344,17 +344,17 @@ export class OcrService implements OnModuleInit {
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const [uMin, uDay, gDay] = await Promise.all([
-      this.redis.eval(
+      this.redis.evalScript<number>(
         INCR_WINDOW_LUA,
         [this.redis.key(`ocr:rl:u1m:${safeUid}`)],
         [String(imageCount), '60'],
       ),
-      this.redis.eval(
+      this.redis.evalScript<number>(
         INCR_WINDOW_LUA,
         [this.redis.key(`ocr:rl:u1d:${safeUid}:${day}`)],
         [String(imageCount), '86400'],
       ),
-      this.redis.eval(
+      this.redis.evalScript<number>(
         INCR_WINDOW_LUA,
         [this.redis.key(`ocr:rl:g1d:${day}`)],
         [String(imageCount), '86400'],
@@ -387,10 +387,10 @@ export class OcrService implements OnModuleInit {
     if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
       throw new NotImplementedException('OCR direct OSS upload is not enabled');
     }
-    if (!this.natsClient?.isEnabled() || !this.redis) {
+    if (!this.natsClient?.isConnected() || !this.redis) {
       throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
     }
-    const natsOnline = await this.isNatsWorkerOnline();
+    const natsOnline = await this.hasOnlineNatsWorker();
     if (!natsOnline) {
       throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
     }
@@ -447,7 +447,7 @@ export class OcrService implements OnModuleInit {
     if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
       throw new NotImplementedException('OCR direct OSS upload is not enabled');
     }
-    if (!this.natsClient?.isEnabled() || !this.redis) {
+    if (!this.natsClient?.isConnected() || !this.redis) {
       throw new ServiceUnavailableException('OCR NATS transport is unavailable');
     }
     const grantKey = this.uploadGrantKey(input.jobId);
