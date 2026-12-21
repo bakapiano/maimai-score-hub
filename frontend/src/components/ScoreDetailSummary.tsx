@@ -187,15 +187,28 @@ function useMeasuredCoverSize(deps: unknown[]) {
     }
 
     const updateSize = () => {
-      const height = Math.round(element.getBoundingClientRect().height);
+      const style = window.getComputedStyle(element);
+      const rowGap = Number.parseFloat(style.rowGap || style.gap || "0") || 0;
+      const children = Array.from(element.children);
+      const naturalHeight = Math.round(
+        children.reduce(
+          (sum, child) => sum + child.getBoundingClientRect().height,
+          0,
+        ) + Math.max(0, children.length - 1) * rowGap,
+      );
+      const height =
+        naturalHeight > 0
+          ? naturalHeight
+          : Math.round(element.getBoundingClientRect().height);
       const headerWidth = Math.round(
         element.parentElement?.getBoundingClientRect().width ?? 0,
       );
       if (height > 0) {
+        const isNarrow = headerWidth > 0 && headerWidth < 420;
         const widthCap =
-          headerWidth > 0 ? Math.floor(headerWidth * 0.34) : 136;
-        const maxSize = Math.max(84, Math.min(136, widthCap));
-        const minSize = headerWidth > 0 && headerWidth < 420 ? 84 : 96;
+          headerWidth > 0 ? Math.floor(headerWidth * (isNarrow ? 0.3 : 0.34)) : 136;
+        const maxSize = Math.max(84, Math.min(isNarrow ? 104 : 136, widthCap));
+        const minSize = isNarrow ? 84 : 96;
         const clamped = Math.max(minSize, Math.min(height, maxSize));
         setCoverSize((current) => (current === clamped ? current : clamped));
       }
@@ -300,8 +313,13 @@ function SummaryHeader({
   scoreData: DetailedMusicScoreCardProps;
   songInfoRef: React.RefObject<HTMLDivElement | null>;
 }) {
+  const levelDisplay =
+    detailLevelText !== levelText
+      ? `${levelText} (${detailLevelText})`
+      : String(levelText);
+
   return (
-    <Group wrap="nowrap" align="flex-start" className={classes.summaryHeader}>
+    <Group wrap="nowrap" align="stretch" className={classes.summaryHeader}>
       <Box
         className={classes.coverFrame}
         style={coverSize ? { width: coverSize, height: coverSize } : undefined}
@@ -314,13 +332,14 @@ function SummaryHeader({
         />
       </Box>
       <Stack gap="xs" className={classes.songInfo} ref={songInfoRef}>
-        <Group gap={6}>
+        <Group gap={6} wrap="nowrap" className={classes.headerBadgeRow}>
           <Badge variant="filled" color={scoreData.type === "dx" ? "orange" : "blue"}>
             {formatTypeLabel(scoreData.type)}
           </Badge>
           {scoreData.songMetadata?.isNew ? (
             <Badge variant="light" color="teal">
-              新曲 / B15
+              <span className={classes.b15LabelFull}>新曲 / B15</span>
+              <span className={classes.b15LabelShort}>B15</span>
             </Badge>
           ) : null}
           <Badge variant="light" color="gray" leftSection={<IconHash size={12} />}>
@@ -339,19 +358,16 @@ function SummaryHeader({
             ) : null}
           </Stack>
         </Group>
-        <Group gap="xs">
+        <Group gap={6} wrap="nowrap" className={classes.headerBadgeRow}>
           <Badge
             className={classes.levelBadge}
             style={{ "--difficulty-color": difficultyColor } as CSSProperties}
           >
             {difficultyName}
           </Badge>
-          <Badge variant="default">{levelText}</Badge>
-          {detailLevelText !== levelText ? (
-            <Badge variant="light" color="gray">
-              定数 {detailLevelText}
-            </Badge>
-          ) : null}
+          <Badge variant="default" className={classes.levelValueBadge}>
+            {levelDisplay}
+          </Badge>
         </Group>
       </Stack>
     </Group>

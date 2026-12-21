@@ -73,6 +73,20 @@
 .songInfo {
   flex: 1;
   min-width: 0;
+  justify-content: space-between;
+}
+
+.headerBadgeRow {
+  min-width: 0;
+}
+
+.b15LabelShort {
+  display: none;
+}
+
+.levelValueBadge {
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
 }
 
 .songTitleRow {
@@ -127,8 +141,8 @@
 }
 
 .statusIcon {
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -136,14 +150,14 @@
 }
 
 .statusIconImage {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
 }
 
 .statusIcon:empty {
-  width: 30px;
-  height: 30px;
-  margin-right: 2px;
+  width: 26px;
+  height: 26px;
+  margin-inline: 5px;
   border: 1px dashed light-dark(var(--mantine-color-gray-4), var(--mantine-color-dark-3));
   background: light-dark(var(--mantine-color-white), var(--mantine-color-dark-5));
 }
@@ -542,8 +556,30 @@
   .coverFrame {
     width: 84px;
     height: 84px;
-    max-width: 112px;
-    max-height: 112px;
+    max-width: 104px;
+    max-height: 104px;
+  }
+
+  .songInfo {
+    gap: 6px;
+  }
+
+  .headerBadgeRow {
+    gap: 5px;
+  }
+
+  .headerBadgeRow :global(.mantine-Badge-root) {
+    height: 20px;
+    padding-inline: 7px;
+    font-size: 11px;
+  }
+
+  .b15LabelFull {
+    display: none;
+  }
+
+  .b15LabelShort {
+    display: inline;
   }
 
   .songTitle {
@@ -563,7 +599,7 @@
   }
 
   .achievementText {
-    font-size: clamp(1.08rem, 4.8vw, 1.32rem);
+    font-size: clamp(1.06rem, 4.6vw, 1.3rem);
   }
 
   .rankImage {
@@ -571,18 +607,19 @@
   }
 
   .statusIcon {
-    width: 26px;
-    height: 26px;
+    width: 30px;
+    height: 30px;
   }
 
   .statusIconImage {
-    width: 24px;
-    height: 24px;
+    width: 30px;
+    height: 30px;
   }
 
   .statusIcon:empty {
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
+    margin-inline: 4px;
   }
 
   .playCountMetric {
