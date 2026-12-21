@@ -138,6 +138,28 @@
   background: light-dark(var(--mantine-color-white), var(--mantine-color-dark-5));
 }
 
+.playCountMetric {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+  font-size: var(--mantine-font-size-xs);
+  line-height: 1;
+}
+
+.playCountLabel,
+.playCountUnit {
+  color: var(--mantine-color-dimmed);
+}
+
+.playCountValue {
+  font-size: var(--mantine-font-size-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: light-dark(var(--mantine-color-gray-8), var(--mantine-color-gray-1));
+}
+
 .statTile {
   min-width: 0;
   min-height: 74px;
@@ -527,6 +549,10 @@
 
   .rankImage {
     width: 64px;
+  }
+
+  .playCountValue {
+    font-size: var(--mantine-font-size-sm);
   }
 
   .statTile {

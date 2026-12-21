@@ -436,9 +436,11 @@ function ScoreHistoryCard({
 export function ScoreHistoryCards({
   items,
   musicMap,
+  playCountMap,
 }: {
   items: ScoreHistoryDisplayItem[];
   musicMap: Map<string, MusicRow>;
+  playCountMap?: Map<string, number>;
 }) {
   const [selectedScore, setSelectedScore] =
     useState<DetailedMusicScoreCardProps | null>(null);
@@ -455,6 +457,7 @@ export function ScoreHistoryCards({
       dxScore: change.after.dxScore ?? null,
       fc: change.after.fc ?? null,
       fs: change.after.fs ?? null,
+      playCount: playCountMap?.get(`${change.musicId}::${change.chartIndex}`) ?? null,
       chartPayload: chart ?? null,
       songMetadata: music
         ? {

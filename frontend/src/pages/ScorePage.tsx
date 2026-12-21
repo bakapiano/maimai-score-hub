@@ -350,7 +350,7 @@ function ScorePageTabs({
       <Tabs.Panel value="history" pt="md" className={panelClassName}>
         <ChunkErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<TabLoadingFallback />}>
-            <ScoreHistoryTab />
+            <ScoreHistoryTab scores={scores} />
           </Suspense>
         </ChunkErrorBoundary>
       </Tabs.Panel>

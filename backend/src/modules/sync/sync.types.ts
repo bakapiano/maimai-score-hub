@@ -15,6 +15,7 @@ export type SyncScore = {
   fc: string | null;
   rating: number | null;
   isNew: boolean | null;
+  playCount?: number | null;
   /** Backend time of the latest accepted observation of this chart. */
   observedAt?: Date | null;
 };

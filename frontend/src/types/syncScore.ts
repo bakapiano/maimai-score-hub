@@ -9,4 +9,5 @@ export type SyncScore = {
   fc?: string | null;
   rating?: number | null;
   isNew?: boolean | null;
+  playCount?: number | null;
 };

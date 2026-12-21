@@ -366,9 +366,15 @@ function AchievementRow({
   scoreData: DetailedMusicScoreCardProps;
 }) {
   const rankAsset = rank ? RANK_ASSET[rank] : null;
+  const playCount =
+    typeof scoreData.playCount === "number" &&
+    Number.isFinite(scoreData.playCount) &&
+    scoreData.playCount > 0
+      ? Math.floor(scoreData.playCount)
+      : null;
 
   return (
-    <Group className={classes.achievementRow} align="center" gap="sm" wrap="nowrap">
+    <Group className={classes.achievementRow} align="center" gap="sm" wrap="wrap">
       <Group gap="sm" wrap="nowrap" className={classes.achievementMain}>
         {rankAsset ? (
           <Image
@@ -393,6 +399,29 @@ function AchievementRow({
           ) : null}
         </Box>
       </Group>
+      {playCount !== null ? (
+        <Tooltip
+          label={`该谱面累计游玩 ${playCount.toLocaleString("en-US")} 次（机台二维码同步）`}
+          openDelay={200}
+          withinPortal
+        >
+          <Text
+            component="div"
+            className={classes.playCountMetric}
+            aria-label={`游玩 ${playCount}次`}
+          >
+            <Text span className={classes.playCountLabel}>
+              游玩{" "}
+            </Text>
+            <Text span className={classes.playCountValue}>
+              <NumberFormatter value={playCount} thousandSeparator />
+            </Text>
+            <Text span className={classes.playCountUnit}>
+              次
+            </Text>
+          </Text>
+        </Tooltip>
+      ) : null}
     </Group>
   );
 }

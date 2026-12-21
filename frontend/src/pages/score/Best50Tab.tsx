@@ -150,6 +150,7 @@ export function Best50Tab({ scores, loading }: Best50TabProps) {
       fs: score.fs || null,
       fc: score.fc || null,
       dxScore: score.dxScore || null,
+      playCount: score.playCount ?? null,
       chartPayload: chart || null,
       songMetadata: music
         ? {

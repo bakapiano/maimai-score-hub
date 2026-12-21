@@ -92,6 +92,7 @@ export const userScores = pgTable(
     fs: text('fs'),
     rating: doublePrecision('rating'),
     isNew: boolean('is_new'),
+    playCount: integer('play_count'),
     /** Backend time of the latest accepted observation of this chart. */
     observedAt: tsz('observed_at'),
     updatedAt: updatedAt(),
