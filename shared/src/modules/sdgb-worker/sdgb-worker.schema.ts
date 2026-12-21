@@ -73,6 +73,7 @@ export const SdgbFailureClassSchema = z.enum([
 export const ScanQrPayloadSchema = z.object({
   qrCode: z.string().min(1),
   callerUid: z.number().int().positive().optional(),
+  skipMusic: z.boolean().optional(),
 });
 export const GetRivalHashPayloadSchema = z.object({
   cabinetUserId: z.number().int().positive(),
@@ -111,6 +112,10 @@ export const ScanQrResultSchema = z.object({
   rivalName: z.string().optional(),
   music: z.array(MusicEntrySchema),
   hash: z.string(),
+  playerRating: z.number().int().nullable().optional(),
+  totalAwake: z.number().int().nullable().optional(),
+  lastRomVersion: z.string().nullable().optional(),
+  lastDataVersion: z.string().nullable().optional(),
 });
 export const GetRivalHashResultSchema = z.object({
   hash: z.string(),

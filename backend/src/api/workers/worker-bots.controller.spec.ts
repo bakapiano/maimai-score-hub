@@ -150,6 +150,7 @@ describe('WorkerBotStatusController snapshot selection & stale gating', () => {
           friendCode: '111111111111111',
           userName: 'NEWEST',
           rating: 15_500,
+          awakeningCount: null,
         },
       ],
       new Date('2026-12-14T10:02:00.000Z'),
@@ -163,7 +164,9 @@ describe('WorkerBotStatusController snapshot selection & stale gating', () => {
       },
     ]);
   });
+});
 
+describe('WorkerBotStatusController stale snapshot gating', () => {
   it('skips patchProfilesFromFriendList when every snapshot is rejected as stale', async () => {
     const botStatusService = {
       report: jest.fn().mockResolvedValue(undefined),
@@ -198,6 +201,70 @@ describe('WorkerBotStatusController snapshot selection & stale gating', () => {
     } as never);
 
     expect(usersService.patchProfilesFromFriendList).not.toHaveBeenCalled();
+  });
+});
+
+describe('WorkerBotStatusController awakeningCount persistence', () => {
+  it('persists awakeningCount onto bot friend snapshot rows when reported by worker', async () => {
+    const botStatusService = {
+      report: jest.fn().mockResolvedValue(undefined),
+    };
+    const botFriendSnapshotService = {
+      report: jest.fn().mockResolvedValue(true),
+    };
+    const usersService = {
+      patchProfilesFromFriendList: jest
+        .fn()
+        .mockResolvedValue({ matched: 1, modified: 1 }),
+    };
+    const controller = new WorkerBotStatusController(
+      botStatusService as never,
+      botFriendSnapshotService as never,
+      usersService as never,
+    );
+
+    await controller.reportBotStatus({
+      bots: [
+        {
+          friendCode: '100000000000000',
+          available: true,
+          friendsUpdatedAt: '2026-12-21T01:00:00.000Z',
+          friends: [
+            {
+              friendCode: '111111111111111',
+              userName: 'ｍａｉｍａｉ',
+              rating: 16_322,
+              awakeningCount: 893,
+            },
+            {
+              friendCode: '222222222222222',
+              userName: 'NEWBIE',
+              rating: 0,
+              awakeningCount: 0,
+            },
+          ],
+        },
+      ],
+    } as never);
+
+    expect(botFriendSnapshotService.report).toHaveBeenCalledWith(
+      '100000000000000',
+      [
+        {
+          friendCode: '111111111111111',
+          userName: 'ｍａｉｍａｉ',
+          rating: 16_322,
+          awakeningCount: 893,
+        },
+        {
+          friendCode: '222222222222222',
+          userName: 'NEWBIE',
+          rating: 0,
+          awakeningCount: 0,
+        },
+      ],
+      new Date('2026-12-21T01:00:00.000Z'),
+    );
   });
 });
 

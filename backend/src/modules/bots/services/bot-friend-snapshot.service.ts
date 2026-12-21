@@ -8,6 +8,7 @@ export interface BotFriendRow {
   friendCode: string;
   userName: string | null;
   rating: number | null;
+  awakeningCount?: number | null;
 }
 
 @Injectable()

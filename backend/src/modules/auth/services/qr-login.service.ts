@@ -145,7 +145,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     let scan: Awaited<ReturnType<SdgbJobDispatcher['scanQr']>>;
     try {
       scan = await this.sdgb.scanQr(
-        { qrCode: qrCode.trim() },
+        { qrCode: qrCode.trim(), skipMusic: true },
         { tag: `qr-login`, timeoutMs: 120_000 },
       );
     } catch (err) {
@@ -196,6 +196,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       cabinetUserId: identity.cabinetUserId,
       rivalName: identity.rivalName,
       computedRating: identity.rating,
+      expectedAwakeningCount: identity.totalAwake,
+      ratingSource: identity.ratingSource,
+      beforeFriendCodes: null,
       botUserFriendCode: identity.bot.friendCode,
       dxnetJobId: null,
       resolvedFriendCode: null,
@@ -248,6 +251,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       cabinetUserId: identity.cabinetUserId,
       rivalName: identity.rivalName,
       rating: identity.rating,
+      awakeningCount: identity.totalAwake,
     });
   }
 
@@ -257,6 +261,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     cabinetUserId: number;
     rivalName: string | null;
     rating: number | null;
+    awakeningCount?: number | null;
   }): Promise<void> {
     const placeholderProfile = {
       avatarUrl: null,
@@ -267,7 +272,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       ratingBgUrl: null,
       courseRankUrl: null,
       classRankUrl: null,
-      awakeningCount: null,
+      awakeningCount: input.awakeningCount ?? null,
     };
     let user: Awaited<ReturnType<QrLoginService['findOrCreateQrUser']>>;
     try {
@@ -340,7 +345,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       ratingBgUrl: null;
       courseRankUrl: null;
       classRankUrl: null;
-      awakeningCount: null;
+      awakeningCount: number | null;
     },
   ) {
     const { user, created } = await this.users.findOrCreateByFriendCode({
@@ -649,6 +654,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       cabinetUserId: current.cabinetUserId,
       rivalName: current.rivalName,
       rating: current.computedRating,
+      awakeningCount: current.expectedAwakeningCount ?? null,
     });
   }
 

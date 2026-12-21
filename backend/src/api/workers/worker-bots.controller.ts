@@ -49,6 +49,7 @@ export class WorkerBotStatusController {
           friendCode: f.friendCode,
           userName: f.userName ?? null,
           rating: f.rating ?? null,
+          awakeningCount: f.awakeningCount ?? null,
         })),
         observedAt,
       );

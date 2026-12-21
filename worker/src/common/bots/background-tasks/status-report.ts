@@ -231,7 +231,7 @@ function buildHeartbeatFromSnapshot(
   };
 }
 
-function toBotStatusFriend({
+export function toBotStatusFriend({
   isFavorite: _isFavorite,
   ...friend
 }: FriendInfo): BotStatusFriend {
