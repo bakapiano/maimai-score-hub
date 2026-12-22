@@ -14,6 +14,7 @@ export type AuthLoginMethod =
   | 'passkey'
   | 'dxnet_qr'
   | 'cabinet_qr';
+export type AuthRegisterMethod = 'dxnet_qr' | 'cabinet_qr';
 export type ProberProviderLabel = 'diving_fish' | 'lxns';
 export type JobMetricKind = 'dxnet' | 'cabinet_qr' | 'auto_update' | 'ocr';
 export type DisplayModeLabel = 'pwa' | 'browser' | 'unknown';
@@ -61,6 +62,9 @@ export class MetricsService {
 
   // Conversion Funnels
   private readonly authLoginTotal: Counter<'method' | 'outcome' | 'error_code'>;
+  private readonly authRegisterTotal: Counter<
+    'method' | 'outcome' | 'error_code'
+  >;
   private readonly cabinetBindTotal: Counter<'outcome' | 'error_code'>;
   private readonly proberExportTotal: Counter<
     'provider' | 'kind' | 'status' | 'error_class'
@@ -183,6 +187,12 @@ export class MetricsService {
     this.authLoginTotal = new Counter({
       name: 'msh_auth_login_total',
       help: 'Authentication login attempts by method and outcome',
+      labelNames: ['method', 'outcome', 'error_code'],
+      registers: [this.registry],
+    });
+    this.authRegisterTotal = new Counter({
+      name: 'msh_auth_register_total',
+      help: 'New user registration attempts by method and outcome',
       labelNames: ['method', 'outcome', 'error_code'],
       registers: [this.registry],
     });
@@ -472,6 +482,21 @@ export class MetricsService {
     errorCode?: string | null,
   ): void {
     this.authLoginTotal.inc({
+      method,
+      outcome,
+      error_code:
+        outcome === 'success'
+          ? 'none'
+          : sanitizeLabel(errorCode || 'unknown', 48, 'unknown'),
+    });
+  }
+
+  recordAuthRegister(
+    method: AuthRegisterMethod,
+    outcome: 'success' | 'failed',
+    errorCode?: string | null,
+  ): void {
+    this.authRegisterTotal.inc({
       method,
       outcome,
       error_code:

@@ -148,6 +148,53 @@ function sanitizeAutoUpdateJobType(source: unknown): string {
   return 'auto_update_score';
 }
 
+export function classifyDxnetJobErrorCode(
+  job: Pick<JobRow, 'jobType' | 'stage' | 'errorCode' | 'error'>,
+  fallbackCode: string,
+): string {
+  const isFriendAuthJob =
+    job.jobType === 'send_friend_request' ||
+    job.jobType === 'accept_friend_request';
+  const rawCode = job.errorCode?.trim();
+  if (rawCode) {
+    if (
+      rawCode === 'job_deadline_exceeded' &&
+      isFriendAuthJob &&
+      (job.stage === 'wait_acceptance' || job.stage === 'wait_user_request')
+    ) {
+      return 'user_friend_request_timeout';
+    }
+    return rawCode;
+  }
+
+  const msg = job.error ?? '';
+  if (/等待.*超时|wait.*timeout/i.test(msg)) {
+    return 'user_friend_request_timeout';
+  }
+  if (/未找到该好友代码|找不到.*好友/i.test(msg)) {
+    return 'friend_code_not_found';
+  }
+  if (/好友请求已被取消或删除/i.test(msg)) {
+    return 'friend_request_canceled';
+  }
+  if (/130103|好友数已达到上限/i.test(msg)) {
+    return 'friend_limit_reached';
+  }
+  if (/friend_vs_block|还不是好友/i.test(msg)) {
+    return 'not_friend_with_bot';
+  }
+  if (/Targeted Friend VS pages missed/i.test(msg)) {
+    return 'targeted_score_missed';
+  }
+  if (/HTTP\s*567|567|限流/i.test(msg)) {
+    return 'dxnet_rate_limited';
+  }
+  if (/HTTP\s*5\d\d|ECONNRESET|请求超时|timed out|terminated/i.test(msg)) {
+    return 'dxnet_upstream_error';
+  }
+  return fallbackCode;
+}
+
 function getDxnetTimelineEventName(input: {
   statusChanged: boolean;
   stageChanged: boolean;
@@ -1811,16 +1858,17 @@ export class JobService implements OnModuleInit {
     autoUpdate: boolean,
     metricKind: 'dxnet' | 'auto_update',
   ): void {
+    const classifiedErrorCode =
+      updated.status === 'failed'
+        ? classifyDxnetJobErrorCode(updated, `${metricKind}_job_failed`)
+        : null;
     this.metrics?.recordJobTerminal({
       kind: metricKind,
       type: autoUpdate
         ? sanitizeAutoUpdateJobType(updated.context?.source)
         : updated.jobType,
       status: updated.status,
-      errorClass:
-        updated.status === 'failed'
-          ? updated.errorCode || `${metricKind}_job_failed`
-          : null,
+      errorClass: classifiedErrorCode,
       durationSeconds: totalDurationMs !== null ? totalDurationMs / 1000 : null,
     });
     if (
@@ -1835,11 +1883,12 @@ export class JobService implements OnModuleInit {
       (updated.jobType === 'send_friend_request' ||
         updated.jobType === 'accept_friend_request')
     ) {
-      this.metrics?.recordAuthLogin(
-        'dxnet_qr',
-        'failed',
-        updated.errorCode || 'dxnet_job_failed',
-      );
+      const authErrorCode = classifiedErrorCode || 'dxnet_job_failed';
+      if (updated.context?.authFlow === 'register') {
+        this.metrics?.recordAuthRegister('dxnet_qr', 'failed', authErrorCode);
+      } else {
+        this.metrics?.recordAuthLogin('dxnet_qr', 'failed', authErrorCode);
+      }
     }
   }
 

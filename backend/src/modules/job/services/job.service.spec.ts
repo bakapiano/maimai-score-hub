@@ -8,7 +8,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 
 import type { JobRow } from '../../../common/pg/schema';
 import { DxnetAutoUpdateIneligibleException } from '../dxnet-job.exceptions';
-import { JobService } from './job.service';
+import { classifyDxnetJobErrorCode, JobService } from './job.service';
 
 function makeStatsSubject(input: {
   totalCount: number;
@@ -710,6 +710,7 @@ describe('JobService sync DAU accounting', () => {
       recordJobStageDuration: jest.fn(),
       recordJobTerminal: jest.fn(),
       recordAuthLogin: jest.fn(),
+      recordAuthRegister: jest.fn(),
     };
     const dau = { recordActiveUser: jest.fn() };
     const service = new JobService(
@@ -817,6 +818,53 @@ describe('JobService sync DAU accounting', () => {
       );
     },
   );
+
+  it('classifies DXNet user vs server errors accurately', () => {
+    expect(
+      classifyDxnetJobErrorCode(
+        {
+          jobType: 'send_friend_request',
+          stage: 'wait_acceptance',
+          errorCode: 'job_deadline_exceeded',
+          error: 'DXNet job deadline exceeded',
+        },
+        'dxnet_job_failed',
+      ),
+    ).toBe('user_friend_request_timeout');
+    expect(
+      classifyDxnetJobErrorCode(
+        {
+          jobType: 'accept_friend_request',
+          stage: 'wait_user_request',
+          errorCode: null,
+          error: '等待用户发送好友申请超时',
+        },
+        'dxnet_job_failed',
+      ),
+    ).toBe('user_friend_request_timeout');
+    expect(
+      classifyDxnetJobErrorCode(
+        {
+          jobType: 'send_friend_request',
+          stage: 'send_request',
+          errorCode: null,
+          error: '未找到该好友代码对应的用户，请检查好友代码是否正确!',
+        },
+        'dxnet_job_failed',
+      ),
+    ).toBe('friend_code_not_found');
+    expect(
+      classifyDxnetJobErrorCode(
+        {
+          jobType: 'update_score',
+          stage: 'update_score',
+          errorCode: null,
+          error: 'Targeted Friend VS pages missed charts: 11821_3/type1',
+        },
+        'dxnet_job_failed',
+      ),
+    ).toBe('targeted_score_missed');
+  });
 });
 
 describe('JobService auto-update task lookup partial-index predicates', () => {

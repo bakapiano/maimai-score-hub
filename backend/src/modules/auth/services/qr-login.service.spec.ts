@@ -243,7 +243,10 @@ function makeGuardFixture(input: {
       user: { id: input.user._id },
     }),
   };
-  const metrics = { recordAuthLogin: jest.fn() };
+  const metrics = {
+    recordAuthLogin: jest.fn(),
+    recordAuthRegister: jest.fn(),
+  };
   const identityMatcher = input.resolvedFriendCode
     ? {
         resolveFriendCode: jest
@@ -293,7 +296,7 @@ describe('QrLoginService slow-path cabinetUserId overwrite guard', () => {
         error: expect.stringContaining('已绑定其他机台二维码') as string,
       }),
     );
-    expect(metrics.recordAuthLogin).toHaveBeenCalledWith(
+    expect(metrics.recordAuthRegister).toHaveBeenCalledWith(
       'cabinet_qr',
       'failed',
       'cabinet_user_mismatch',
@@ -339,7 +342,7 @@ describe('QrLoginService slow-path cabinetUserId overwrite guard', () => {
         refreshToken: 'ref-unbound',
       }),
     );
-    expect(metrics.recordAuthLogin).toHaveBeenCalledWith(
+    expect(metrics.recordAuthRegister).toHaveBeenCalledWith(
       'cabinet_qr',
       'success',
     );
@@ -373,7 +376,7 @@ describe('QrLoginService slow-path cabinetUserId overwrite guard', () => {
     expect(updateSetMock).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'failed' }),
     );
-    expect(metrics.recordAuthLogin).toHaveBeenCalledWith(
+    expect(metrics.recordAuthRegister).toHaveBeenCalledWith(
       'cabinet_qr',
       'failed',
       'cabinet_user_mismatch',
@@ -421,7 +424,7 @@ describe('QrLoginService legacy runSlowPath overwrite guard', () => {
         error: expect.stringContaining('已绑定其他机台二维码') as string,
       }),
     );
-    expect(metrics.recordAuthLogin).toHaveBeenCalledWith(
+    expect(metrics.recordAuthRegister).toHaveBeenCalledWith(
       'cabinet_qr',
       'failed',
       'cabinet_user_mismatch',

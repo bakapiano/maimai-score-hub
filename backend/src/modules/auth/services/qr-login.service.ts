@@ -212,7 +212,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
 
     // Fire and forget — FE polls.
     this.runSlowPath(attemptId, identity).catch((err) => {
-      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'slow_path_failed');
+      this.metrics?.recordAuthRegister('cabinet_qr', 'failed', 'slow_path_failed');
       const errorMessage = err instanceof Error ? err.message : String(err);
       this.logger.warn(
         `QR-login slow path failed attemptId=${attemptId} purpose=login cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} bot=${identity.bot.friendCode} error=${errorMessage}`,
@@ -287,7 +287,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
         await this.setAttemptStatus(input.attemptId, 'failed', {
           error: err.message,
         });
-        this.metrics?.recordAuthLogin(
+        this.metrics?.recordAuthRegister(
           'cabinet_qr',
           'failed',
           'cabinet_user_mismatch',
@@ -305,7 +305,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       token: signed.token,
       refreshToken: signed.refreshToken,
     });
-    this.metrics?.recordAuthLogin('cabinet_qr', 'success');
+    this.metrics?.recordAuthRegister('cabinet_qr', 'success');
     this.dau?.recordActiveUser('login', input.friendCode);
     this.dau?.recordActiveUser('site', input.friendCode);
   }
@@ -703,7 +703,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     if (purpose === 'cabinet_binding') {
       this.metrics?.recordCabinetBind('failed', errorCode);
     } else {
-      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', errorCode);
+      this.metrics?.recordAuthRegister('cabinet_qr', 'failed', errorCode);
     }
   }
 
