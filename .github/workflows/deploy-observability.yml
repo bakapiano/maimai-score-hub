@@ -95,6 +95,7 @@ jobs:
               COMPOSE_CMD="docker compose"
             fi
 
+            sudo $COMPOSE_CMD -f docker-compose.yml up -d --force-recreate grafana
             sudo $COMPOSE_CMD -f docker-compose.yml up -d
 
             for i in $(seq 1 40); do

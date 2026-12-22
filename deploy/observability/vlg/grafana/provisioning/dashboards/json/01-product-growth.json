@@ -9,7 +9,7 @@
   ],
   "timezone": "Asia/Shanghai",
   "schemaVersion": 39,
-  "version": 10,
+  "version": 11,
   "refresh": "1m",
   "editable": true,
   "graphTooltip": 1,
@@ -69,7 +69,7 @@
         "uid": "vm"
       },
       "gridPos": {
-        "h": 6,
+        "h": 5,
         "w": 12,
         "x": 0,
         "y": 1
@@ -302,7 +302,7 @@
         "uid": "vm"
       },
       "gridPos": {
-        "h": 6,
+        "h": 5,
         "w": 12,
         "x": 12,
         "y": 1
@@ -466,10 +466,10 @@
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
+        "h": 6,
         "w": 12,
         "x": 0,
-        "y": 7
+        "y": 6
       },
       "options": {
         "tooltip": {
@@ -477,7 +477,7 @@
           "sort": "desc"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
@@ -586,10 +586,10 @@
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
+        "h": 6,
         "w": 12,
         "x": 12,
-        "y": 7
+        "y": 6
       },
       "options": {
         "tooltip": {
@@ -597,7 +597,7 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
@@ -715,23 +715,23 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 15
+        "y": 12
       }
     },
     {
       "id": 201,
       "type": "timeseries",
-      "title": "二维码注册 · 成功率走势（排除二维码失效）",
-      "description": "新用户微信二维码首次扫码注册：左轴堆叠柱展示 成功 / User Issue / Server Issue（已排除 qr_expired）；右轴折线为成功率 %。",
+      "title": "二维码注册（排除二维码失效）",
+      "description": "新用户微信二维码首次扫码注册：堆叠柱展示 成功 / User Issue / Server Issue（已排除 qr_expired）；折线为成功率 %。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
+        "h": 6,
+        "w": 7,
         "x": 0,
-        "y": 16
+        "y": 13
       },
       "options": {
         "tooltip": {
@@ -739,12 +739,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -783,7 +781,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -795,10 +793,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -829,7 +823,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -871,7 +865,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -933,19 +927,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -981,17 +971,17 @@
     {
       "id": 202,
       "type": "table",
-      "title": "二维码注册 · 失败原因统计（排除二维码失效）",
-      "description": "当前时间窗内 二维码注册 失败原因聚合（按次数倒序）。",
+      "title": "二维码注册 · 失败统计",
+      "description": "当前时间窗内 二维码注册 失败原因聚合（按次数倒序，已排除二维码失效）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 16
+        "h": 6,
+        "w": 5,
+        "x": 7,
+        "y": 13
       },
       "options": {
         "showHeader": true,
@@ -1045,7 +1035,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -1065,12 +1055,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -1088,7 +1078,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -1118,17 +1108,17 @@
     {
       "id": 203,
       "type": "timeseries",
-      "title": "加好友注册 · 成功率走势",
-      "description": "新用户加好友验证注册（dxnet_qr）：左轴堆叠柱展示 成功 / User Issue（超时、好友码不存在、取消、好友满）/ Server Issue；右轴折线为成功率 %。",
+      "title": "加好友注册",
+      "description": "新用户加好友验证注册（dxnet_qr）：堆叠柱展示 成功 / User Issue / Server Issue；折线为成功率 %。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 24
+        "h": 6,
+        "w": 7,
+        "x": 12,
+        "y": 13
       },
       "options": {
         "tooltip": {
@@ -1136,12 +1126,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -1180,7 +1168,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1192,10 +1180,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -1226,7 +1210,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1268,7 +1252,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1330,19 +1314,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -1378,17 +1358,17 @@
     {
       "id": 204,
       "type": "table",
-      "title": "加好友注册 · 失败原因统计",
+      "title": "加好友注册 · 失败统计",
       "description": "当前时间窗内 加好友注册 失败原因聚合（按次数倒序）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 24
+        "h": 6,
+        "w": 5,
+        "x": 19,
+        "y": 13
       },
       "options": {
         "showHeader": true,
@@ -1442,7 +1422,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -1462,12 +1442,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -1485,7 +1465,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -1521,23 +1501,23 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 32
+        "y": 19
       }
     },
     {
       "id": 301,
       "type": "timeseries",
-      "title": "二维码登录 · 成功率走势（排除二维码失效）",
-      "description": "已绑码用户微信二维码快速登录（cabinet_qr）：左轴堆叠柱展示 成功 / User Issue / Server Issue（已排除 qr_expired）；右轴折线为成功率 %。",
+      "title": "二维码登录（排除二维码失效）",
+      "description": "已绑码用户微信二维码快速登录（cabinet_qr，已排除 qr_expired）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
+        "h": 6,
+        "w": 7,
         "x": 0,
-        "y": 33
+        "y": 20
       },
       "options": {
         "tooltip": {
@@ -1545,12 +1525,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -1589,7 +1567,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1601,10 +1579,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -1635,7 +1609,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1677,7 +1651,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1739,19 +1713,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -1787,17 +1757,17 @@
     {
       "id": 302,
       "type": "table",
-      "title": "二维码登录 · 失败原因统计（排除二维码失效）",
-      "description": "当前时间窗内 二维码登录 失败原因聚合（按次数倒序）。",
+      "title": "二维码登录 · 失败统计",
+      "description": "当前时间窗内 二维码登录 失败原因聚合（按次数倒序，已排除二维码失效）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 33
+        "h": 6,
+        "w": 5,
+        "x": 7,
+        "y": 20
       },
       "options": {
         "showHeader": true,
@@ -1851,7 +1821,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -1871,12 +1841,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -1894,7 +1864,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -1924,17 +1894,17 @@
     {
       "id": 303,
       "type": "timeseries",
-      "title": "加好友登录 · 成功率走势",
-      "description": "老用户加好友验证登录（dxnet_qr）：左轴堆叠柱展示 成功 / User Issue / Server Issue；右轴折线为成功率 %。",
+      "title": "加好友登录",
+      "description": "老用户加好友验证登录（dxnet_qr）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 41
+        "h": 6,
+        "w": 7,
+        "x": 12,
+        "y": 20
       },
       "options": {
         "tooltip": {
@@ -1942,12 +1912,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -1986,7 +1954,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -1998,10 +1966,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -2032,7 +1996,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2074,7 +2038,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2136,19 +2100,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -2184,17 +2144,17 @@
     {
       "id": 304,
       "type": "table",
-      "title": "加好友登录 · 失败原因统计",
+      "title": "加好友登录 · 失败统计",
       "description": "当前时间窗内 加好友登录 失败原因聚合（按次数倒序）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 41
+        "h": 6,
+        "w": 5,
+        "x": 19,
+        "y": 20
       },
       "options": {
         "showHeader": true,
@@ -2248,7 +2208,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -2268,12 +2228,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -2291,7 +2251,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -2321,17 +2281,17 @@
     {
       "id": 305,
       "type": "timeseries",
-      "title": "密码登录 · 成功率走势",
-      "description": "账号密码登录（password）：User Issue = 账号/密码错误（invalid_credentials）；Server Issue = 其余服务端异常。",
+      "title": "密码登录",
+      "description": "账号密码登录（password）：User Issue = invalid_credentials。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
+        "h": 6,
+        "w": 7,
         "x": 0,
-        "y": 49
+        "y": 26
       },
       "options": {
         "tooltip": {
@@ -2339,12 +2299,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -2383,7 +2341,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2395,10 +2353,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -2429,7 +2383,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2471,7 +2425,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2533,19 +2487,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -2581,17 +2531,17 @@
     {
       "id": 306,
       "type": "table",
-      "title": "密码登录 · 失败原因统计",
+      "title": "密码登录 · 失败统计",
       "description": "当前时间窗内 密码登录 失败原因聚合（按次数倒序）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 49
+        "h": 6,
+        "w": 5,
+        "x": 7,
+        "y": 26
       },
       "options": {
         "showHeader": true,
@@ -2645,7 +2595,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -2665,12 +2615,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -2688,7 +2638,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -2718,17 +2668,17 @@
     {
       "id": 307,
       "type": "timeseries",
-      "title": "Passkey 登录 · 成功率走势",
-      "description": "Passkey / WebAuthn 登录（passkey）：User Issue = challenge_expired / invalid_passkey；Server Issue = 其余服务端异常。",
+      "title": "Passkey 登录",
+      "description": "Passkey / WebAuthn 登录（passkey）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 57
+        "h": 6,
+        "w": 7,
+        "x": 12,
+        "y": 26
       },
       "options": {
         "tooltip": {
@@ -2736,12 +2686,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -2780,7 +2728,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2792,10 +2740,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -2826,7 +2770,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2868,7 +2812,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -2930,19 +2874,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -2978,17 +2918,17 @@
     {
       "id": 308,
       "type": "table",
-      "title": "Passkey 登录 · 失败原因统计",
+      "title": "Passkey 登录 · 失败统计",
       "description": "当前时间窗内 Passkey 登录 失败原因聚合（按次数倒序）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 57
+        "h": 6,
+        "w": 5,
+        "x": 19,
+        "y": 26
       },
       "options": {
         "showHeader": true,
@@ -3042,7 +2982,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -3062,12 +3002,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -3085,7 +3025,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -3121,23 +3061,23 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 65
+        "y": 32
       }
     },
     {
       "id": 401,
       "type": "timeseries",
-      "title": "二维码更新 · 成功率走势（排除二维码失效）",
-      "description": "用户手动扫码更新成绩（cabinet_qr · get_music_score）：已排除 QR_EXPIRED；User Issue = 机台已登录 / 账号不匹配；Server Issue = 上游网络/超时/会话异常。",
+      "title": "二维码更新（排除二维码失效）",
+      "description": "用户手动扫码更新成绩（cabinet_qr · get_music_score，已排除 QR_EXPIRED）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
+        "h": 6,
+        "w": 8,
         "x": 0,
-        "y": 66
+        "y": 33
       },
       "options": {
         "tooltip": {
@@ -3145,12 +3085,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -3189,7 +3127,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3201,10 +3139,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -3235,7 +3169,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3277,7 +3211,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3339,19 +3273,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -3385,156 +3315,19 @@
       ]
     },
     {
-      "id": 402,
-      "type": "table",
-      "title": "二维码更新 · 失败原因统计（排除二维码失效）",
-      "description": "当前时间窗内 二维码更新 失败原因聚合（按次数倒序）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "vm"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 66
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        },
-        "sortBy": [
-          {
-            "displayName": "次数",
-            "desc": true
-          }
-        ]
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "indexByName": {
-              "issue_type": 0,
-              "error_class": 1,
-              "Value": 2
-            },
-            "renameByName": {
-              "issue_type": "类别",
-              "error_class": "失败原因",
-              "Value": "次数"
-            }
-          }
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "left",
-            "cellOptions": {
-              "type": "auto"
-            },
-            "inspect": false
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "类别"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 108
-              },
-              {
-                "id": "custom.align",
-                "value": "center"
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-background",
-                  "mode": "basic"
-                }
-              },
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "Server Issue": {
-                        "text": "Server Issue",
-                        "color": "semi-dark-red",
-                        "index": 0
-                      },
-                      "User Issue": {
-                        "text": "User Issue",
-                        "color": "orange",
-                        "index": 1
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "次数"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 76
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "unit",
-                "value": "locale"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              }
-            ]
-          }
-        ]
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
-          "instant": true,
-          "format": "table"
-        }
-      ]
-    },
-    {
       "id": 403,
       "type": "timeseries",
-      "title": "图片识图更新 · 成功率走势",
-      "description": "用户手动上传截图 OCR 识图更新（ocr · recognize）：User Issue = 请求格式/图片校验错误；Server Issue = OCR 超时或服务不可用。",
+      "title": "图片识图更新",
+      "description": "用户手动上传截图 OCR 识图更新（ocr · recognize）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 74
+        "h": 6,
+        "w": 8,
+        "x": 8,
+        "y": 33
       },
       "options": {
         "tooltip": {
@@ -3542,12 +3335,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -3586,7 +3377,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3598,10 +3389,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -3632,7 +3419,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3674,7 +3461,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3736,19 +3523,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -3782,156 +3565,19 @@
       ]
     },
     {
-      "id": 404,
-      "type": "table",
-      "title": "图片识图更新 · 失败原因统计",
-      "description": "当前时间窗内 图片识图更新 失败原因聚合（按次数倒序）。",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "vm"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 74
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false
-        },
-        "sortBy": [
-          {
-            "displayName": "次数",
-            "desc": true
-          }
-        ]
-      },
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "indexByName": {
-              "issue_type": 0,
-              "error_class": 1,
-              "Value": 2
-            },
-            "renameByName": {
-              "issue_type": "类别",
-              "error_class": "失败原因",
-              "Value": "次数"
-            }
-          }
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "left",
-            "cellOptions": {
-              "type": "auto"
-            },
-            "inspect": false
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "类别"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 108
-              },
-              {
-                "id": "custom.align",
-                "value": "center"
-              },
-              {
-                "id": "custom.cellOptions",
-                "value": {
-                  "type": "color-background",
-                  "mode": "basic"
-                }
-              },
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "Server Issue": {
-                        "text": "Server Issue",
-                        "color": "semi-dark-red",
-                        "index": 0
-                      },
-                      "User Issue": {
-                        "text": "User Issue",
-                        "color": "orange",
-                        "index": 1
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "次数"
-            },
-            "properties": [
-              {
-                "id": "custom.width",
-                "value": 76
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              },
-              {
-                "id": "unit",
-                "value": "locale"
-              },
-              {
-                "id": "decimals",
-                "value": 0
-              }
-            ]
-          }
-        ]
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"ocr\",type=\"recognize\",status=\"failed\",error_class!~\"none|BadRequestException|PayloadTooLargeException|UnsupportedMediaTypeException\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"ocr\",type=\"recognize\",status=\"failed\",error_class=~\"BadRequestException|PayloadTooLargeException|UnsupportedMediaTypeException\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
-          "instant": true,
-          "format": "table"
-        }
-      ]
-    },
-    {
       "id": 405,
       "type": "timeseries",
-      "title": "DXNet 手动更新 · 成功率走势",
-      "description": "仅包含用户手动触发的 DXNet 成绩同步（kind=\"dxnet\", type=\"update_score\"，已排除自动更新及好友验证任务）。",
+      "title": "DXNet 手动更新",
+      "description": "仅用户手动触发的 DXNet 成绩同步（kind=\"dxnet\", type=\"update_score\"，排除自动更新）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
-        "w": 16,
-        "x": 0,
-        "y": 82
+        "h": 6,
+        "w": 8,
+        "x": 16,
+        "y": 33
       },
       "options": {
         "tooltip": {
@@ -3939,12 +3585,10 @@
           "sort": "none"
         },
         "legend": {
-          "displayMode": "table",
+          "displayMode": "list",
           "placement": "bottom",
           "showLegend": true,
           "calcs": [
-            "sum",
-            "mean",
             "lastNotNull"
           ]
         }
@@ -3983,7 +3627,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -3995,10 +3639,6 @@
               {
                 "id": "custom.axisPlacement",
                 "value": "left"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "次数"
               }
             ]
           },
@@ -4029,7 +3669,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -4071,7 +3711,7 @@
               },
               {
                 "id": "custom.barWidthFactor",
-                "value": 0.62
+                "value": 0.65
               },
               {
                 "id": "custom.stacking",
@@ -4133,19 +3773,15 @@
               },
               {
                 "id": "custom.showPoints",
-                "value": "always"
+                "value": "auto"
               },
               {
                 "id": "custom.pointSize",
-                "value": 4
+                "value": 3
               },
               {
                 "id": "custom.axisPlacement",
                 "value": "right"
-              },
-              {
-                "id": "custom.axisLabel",
-                "value": "成功率 %"
               }
             ]
           }
@@ -4179,19 +3815,19 @@
       ]
     },
     {
-      "id": 406,
+      "id": 402,
       "type": "table",
-      "title": "DXNet 手动更新 · 失败原因统计",
-      "description": "当前时间窗内 DXNet 手动更新 失败原因聚合（按次数倒序）。",
+      "title": "二维码更新 · 失败统计",
+      "description": "当前时间窗内 二维码更新 失败原因聚合（按次数倒序，已排除二维码失效）。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
       "gridPos": {
-        "h": 8,
+        "h": 5,
         "w": 8,
-        "x": 16,
-        "y": 82
+        "x": 0,
+        "y": 39
       },
       "options": {
         "showHeader": true,
@@ -4245,7 +3881,7 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 108
+                "value": 94
               },
               {
                 "id": "custom.align",
@@ -4265,12 +3901,12 @@
                     "type": "value",
                     "options": {
                       "Server Issue": {
-                        "text": "Server Issue",
+                        "text": "Server",
                         "color": "semi-dark-red",
                         "index": 0
                       },
                       "User Issue": {
-                        "text": "User Issue",
+                        "text": "User",
                         "color": "orange",
                         "index": 1
                       }
@@ -4288,7 +3924,281 @@
             "properties": [
               {
                 "id": "custom.width",
-                "value": 76
+                "value": 58
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "instant": true,
+          "format": "table"
+        }
+      ]
+    },
+    {
+      "id": 404,
+      "type": "table",
+      "title": "图片识图更新 · 失败统计",
+      "description": "当前时间窗内 图片识图更新 失败原因聚合（按次数倒序）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 39
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "次数",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "issue_type": 0,
+              "error_class": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "issue_type": "类别",
+              "error_class": "失败原因",
+              "Value": "次数"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "类别"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 94
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Server Issue": {
+                        "text": "Server",
+                        "color": "semi-dark-red",
+                        "index": 0
+                      },
+                      "User Issue": {
+                        "text": "User",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "次数"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 58
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"ocr\",type=\"recognize\",status=\"failed\",error_class!~\"none|BadRequestException|PayloadTooLargeException|UnsupportedMediaTypeException\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"ocr\",type=\"recognize\",status=\"failed\",error_class=~\"BadRequestException|PayloadTooLargeException|UnsupportedMediaTypeException\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "instant": true,
+          "format": "table"
+        }
+      ]
+    },
+    {
+      "id": 406,
+      "type": "table",
+      "title": "DXNet 手动更新 · 失败统计",
+      "description": "当前时间窗内 DXNet 手动更新 失败原因聚合（按次数倒序）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 39
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "次数",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "issue_type": 0,
+              "error_class": 1,
+              "Value": 2
+            },
+            "renameByName": {
+              "issue_type": "类别",
+              "error_class": "失败原因",
+              "Value": "次数"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "类别"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 94
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "Server Issue": {
+                        "text": "Server",
+                        "color": "semi-dark-red",
+                        "index": 0
+                      },
+                      "User Issue": {
+                        "text": "User",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "次数"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 58
               },
               {
                 "id": "custom.align",
@@ -4324,7 +4234,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 90
+        "y": 44
       },
       "panels": [
         {
@@ -4336,10 +4246,10 @@
             "uid": "vm"
           },
           "gridPos": {
-            "h": 9,
+            "h": 6,
             "w": 12,
             "x": 0,
-            "y": 91
+            "y": 45
           },
           "options": {
             "tooltip": {
@@ -4455,10 +4365,10 @@
             "uid": "vm"
           },
           "gridPos": {
-            "h": 9,
+            "h": 6,
             "w": 12,
             "x": 12,
-            "y": 91
+            "y": 45
           },
           "options": {
             "tooltip": {
