@@ -151,7 +151,13 @@ async function drawPlateCard(
   ctx.fillStyle = '#1f2937';
   ctx.fillRect(x, y, size, size);
   if (image) {
-    ctx.drawImage(image, x, y, size, size);
+    ctx.drawImage(
+      image as Parameters<typeof ctx.drawImage>[0],
+      x,
+      y,
+      size,
+      size,
+    );
   }
 
   if (!completed) {

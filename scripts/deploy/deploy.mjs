@@ -9,10 +9,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function usage() {
-  console.error(`Usage: node scripts/deploy/deploy.mjs <frontend|backend|admin> [options]
+  console.error(`Usage: node scripts/deploy/deploy.mjs <frontend|backend|admin|observability> [options]
 
 Options:
   --allow-dirty                Allow deploying with uncommitted changes in target paths
+  --allow-unmerged             Allow deploying a commit not yet merged into origin/main
   --skip-checks                Skip lint/test checks (build still runs for static targets)
   --dry-run                    Run local checks & packaging, print SSH plan without uploading
   --confirm-dxnet-v2-cutover   (backend) Pass DXNET_V2_CUTOVER_CONFIRMED=true
@@ -85,9 +86,63 @@ function runNpm(prefixDir, args) {
   run(npmCmd(), fullArgs, { shell: process.platform === "win32" });
 }
 
-function checkGitState(scopedPaths, allowDirty) {
+function checkMainMergedGuard(sha, allowUnmerged) {
+  if (allowUnmerged) {
+    console.warn("[WARN] Skipping origin/main ancestry check (--allow-unmerged)");
+    return;
+  }
+  const fetchRes = spawnSync("git", ["fetch", "origin", "main", "--quiet"], {
+    cwd: REPO_ROOT,
+    stdio: "ignore",
+  });
+  if (fetchRes.status !== 0) {
+    console.warn(
+      "[WARN] Could not fetch origin/main; verifying against local origin/main ref",
+    );
+  }
+  const check = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", sha, "origin/main"],
+    { cwd: REPO_ROOT, stdio: "ignore" },
+  );
+  if (check.status !== 0) {
+    console.error(
+      `\nRefusing to deploy: HEAD (${sha.slice(0, 7)}) is not merged into origin/main.\n` +
+        `Merge your PR with green CI first (then checkout origin/main), or pass --allow-unmerged for emergency deploys.`,
+    );
+    process.exit(1);
+  }
+  console.log(`Main guard: ${sha.slice(0, 7)} is merged into origin/main`);
+}
+
+function updateDeployedTag(target, sha) {
+  const tagName = `deployed/${target}`;
+  const tagRes = spawnSync("git", ["tag", "-f", tagName, sha], {
+    cwd: REPO_ROOT,
+    stdio: "ignore",
+  });
+  if (tagRes.status !== 0) {
+    console.warn(`[WARN] Failed to update local tag ${tagName}`);
+    return;
+  }
+  const pushRes = spawnSync(
+    "git",
+    ["push", "-f", "origin", `refs/tags/${tagName}`],
+    { cwd: REPO_ROOT, stdio: "ignore" },
+  );
+  if (pushRes.status === 0) {
+    console.log(`Updated deploy pointer tag: ${tagName} -> ${sha.slice(0, 7)}`);
+  } else {
+    console.warn(
+      `[WARN] Updated local tag ${tagName} -> ${sha.slice(0, 7)} (remote push skipped/failed)`,
+    );
+  }
+}
+
+function checkGitState(scopedPaths, allowDirty, allowUnmerged) {
   const sha = runCapture("git", ["rev-parse", "HEAD"]);
   const shortSha = sha.slice(0, 7);
+  checkMainMergedGuard(sha, allowUnmerged);
   const scopedStatus = runCapture("git", ["status", "--porcelain", "--", ...scopedPaths]);
   if (scopedStatus) {
     if (!allowDirty) {
@@ -99,10 +154,10 @@ function checkGitState(scopedPaths, allowDirty) {
     console.warn(
       `\n[WARN] Deploying with dirty working tree (--allow-dirty):\n${scopedStatus}`,
     );
-    return `${sha}-dirty-${Math.floor(Date.now() / 1000)}`;
+    return { sha, release: `${sha}-dirty-${Math.floor(Date.now() / 1000)}`, isDirty: true };
   }
   console.log(`Git HEAD: ${shortSha} (${sha}) [clean in ${scopedPaths.join(", ")}]`);
-  return sha;
+  return { sha, release: sha, isDirty: false };
 }
 
 function sshCommonArgs(cfg) {
@@ -240,13 +295,14 @@ function main() {
   }
 
   const target = args[0];
-  if (!["frontend", "backend", "admin"].includes(target)) {
+  if (!["frontend", "backend", "admin", "observability"].includes(target)) {
     console.error(`Unknown deploy target: ${target}`);
     usage();
     process.exit(1);
   }
 
   const allowDirty = args.includes("--allow-dirty");
+  const allowUnmerged = args.includes("--allow-unmerged");
   const skipChecks = args.includes("--skip-checks");
   const dryRun = args.includes("--dry-run");
   const confirmDxnetV2Cutover = args.includes("--confirm-dxnet-v2-cutover");
@@ -263,6 +319,7 @@ function main() {
     key: process.env.DEPLOY_SSH_KEY || "",
     webRoot: process.env.DEPLOY_WEB_ROOT || "/var/lib/maimai-score-hub-web",
     backendPath: process.env.DEPLOY_BACKEND_PATH || "/root/maimai-score-hub-backend",
+    observabilityPath: process.env.DEPLOY_OBSERVABILITY_PATH || "/srv/maimai-vlg",
   };
 
   if (!cfg.host) {
@@ -280,8 +337,11 @@ function main() {
       `==> Deploying [${target}] to ${cfg.user}@${cfg.host}:${cfg.port}${cfg.jump ? ` (via ${cfg.jump})` : ""}${dryRun ? " [DRY-RUN]" : ""}`,
     );
 
+    let deployedState = null;
+
     if (target === "frontend") {
-      const release = checkGitState(["frontend", "shared"], allowDirty);
+      deployedState = checkGitState(["frontend", "shared"], allowDirty, allowUnmerged);
+      const { release } = deployedState;
       if (!skipChecks) {
         runNpm("frontend", ["run", "typecheck"]);
         runNpm("frontend", ["run", "lint:check"]);
@@ -329,7 +389,8 @@ function main() {
         cfg,
       );
     } else if (target === "admin") {
-      const release = checkGitState(["admin", "shared"], allowDirty);
+      deployedState = checkGitState(["admin", "shared"], allowDirty, allowUnmerged);
+      const { release } = deployedState;
       if (!skipChecks) {
         runNpm("admin", ["run", "lint"]);
       }
@@ -354,7 +415,8 @@ function main() {
         cfg,
       );
     } else if (target === "backend") {
-      const release = checkGitState(["backend", "shared"], allowDirty);
+      deployedState = checkGitState(["backend", "shared"], allowDirty, allowUnmerged);
+      const { release } = deployedState;
       runNpm("shared", ["run", "build"]);
       if (!skipChecks) {
         runNpm("backend", ["run", "typecheck"]);
@@ -393,6 +455,40 @@ function main() {
         ],
         cfg,
       );
+    } else if (target === "observability") {
+      deployedState = checkGitState(["deploy/observability/vlg"], allowDirty, allowUnmerged);
+      const { release } = deployedState;
+
+      const archiveName = `maimai-vlg-${release}.tgz`;
+      const localArchive = path.join(tmpDir, archiveName);
+      const remoteArchive = `/tmp/${archiveName}`;
+      run("tar", [
+        "-czf",
+        localArchive,
+        "-C",
+        path.join(REPO_ROOT, "deploy", "observability", "vlg"),
+        ".",
+      ]);
+      const sizeKb = (fs.statSync(localArchive).size / 1024).toFixed(1);
+      console.log(`Packaged ${archiveName} (${sizeKb} KB)`);
+
+      if (dryRun) {
+        console.log(
+          `[DRY-RUN] Would upload to ${remoteArchive} and deploy VLG stack under ${cfg.observabilityPath}`,
+        );
+        return;
+      }
+
+      scpUpload(localArchive, remoteArchive, cfg);
+      sshRunRemoteScript(
+        path.join(__dirname, "remote-deploy-observability.sh"),
+        [cfg.observabilityPath, remoteArchive, release],
+        cfg,
+      );
+    }
+
+    if (!dryRun && deployedState && !deployedState.isDirty && !allowUnmerged) {
+      updateDeployedTag(target, deployedState.sha);
     }
 
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
