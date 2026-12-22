@@ -50,3 +50,4 @@ jobs:
           node --experimental-strip-types --test src/tests/friend-lifecycle-and-priority.test.ts
           node --experimental-strip-types --test src/tests/dxnet-request-reduction.test.ts
           node --experimental-strip-types --test src/tests/job-preflight.test.ts
+          node --experimental-strip-types --test src/tests/cold-start-throttle.test.ts

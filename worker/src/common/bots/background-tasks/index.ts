@@ -19,6 +19,8 @@ export type PeriodicTask = {
   intervalMs: number;
   run: () => Promise<void>;
   runImmediately?: boolean;
+  /** Optional delay before the first run on startup (takes precedence over runImmediately). */
+  initialDelayMs?: number;
   shouldSkip?: () => boolean;
 };
 
@@ -71,14 +73,31 @@ function startPeriodicTask(task: PeriodicTask): StopTask {
       });
   };
 
-  if (task.runImmediately) {
+  let initialTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  const initialDelayMs = task.initialDelayMs;
+  if (initialDelayMs !== undefined && initialDelayMs > 0) {
+    initialTimeoutId = setTimeout(() => {
+      initialTimeoutId = null;
+      run();
+    }, initialDelayMs);
+  } else if (task.runImmediately || initialDelayMs === 0) {
     run();
   }
 
   const intervalId = setInterval(run, task.intervalMs);
-  console.log(`[${task.name}] Started (interval: ${task.intervalMs}ms)`);
+  console.log(
+    `[${task.name}] Started (interval: ${task.intervalMs}ms${
+      initialDelayMs !== undefined && initialDelayMs > 0
+        ? `, initialDelay: ${initialDelayMs}ms`
+        : ""
+    })`,
+  );
 
   return () => {
+    if (initialTimeoutId) {
+      clearTimeout(initialTimeoutId);
+      initialTimeoutId = null;
+    }
     clearInterval(intervalId);
     console.log(`[${task.name}] Stopped`);
   };

@@ -63,12 +63,22 @@ export const WORKER_DEFAULTS = {
   cleanupIntervalMs: 5 * 60_000,
   /** Cookie 健康检查间隔 (ms) - 默认 1 分钟 */
   cookieHealthCheckIntervalMs: 60 * 1000,
+  /** Cookie 健康检查冷启动延迟 (ms) - 默认 3 秒，避免与容器重启残余流量叠加 */
+  cookieHealthCheckInitialDelayMs: getEnvInt(
+    "BOT_HEALTH_CHECK_INITIAL_DELAY_MS",
+    3_000,
+  ),
   /** Bot 状态上报间隔 (ms) - 默认 1 分钟 */
   botStatusReportIntervalMs: 60_000,
   /** Bot 好友列表快照刷新间隔 (ms) - 默认 5 分钟 */
   botFriendListRefreshIntervalMs: getEnvInt(
     "BOT_FRIEND_LIST_REFRESH_INTERVAL_MS",
     5 * 60_000,
+  ),
+  /** Bot 好友列表快照冷启动延迟 (ms) - 默认 6 秒，与健康检查错峰 */
+  botFriendListRefreshInitialDelayMs: getEnvInt(
+    "BOT_FRIEND_LIST_REFRESH_INITIAL_DELAY_MS",
+    6_000,
   ),
   /** Job 因 bot 暂不可用而延后重试的时间 (ms) */
   queueRetryDelayMs: getEnvInt(
