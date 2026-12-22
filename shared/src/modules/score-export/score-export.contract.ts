@@ -11,6 +11,9 @@ const QueryBooleanSchema = z
 export const ExportImageFormatSchema = z.enum(["jpeg", "png"]);
 export type ExportImageFormatQuery = z.infer<typeof ExportImageFormatSchema>;
 
+export const ExportDeliveryModeSchema = z.enum(["url", "redirect"]);
+export type ExportDeliveryModeQuery = z.infer<typeof ExportDeliveryModeSchema>;
+
 export const ScoreHistoryExportQuerySchema = z
   .object({
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -20,6 +23,7 @@ export const ScoreHistoryExportQuerySchema = z
     dayStartHour: z.coerce.number().int().min(0).max(23),
     keyChangesOnly: QueryBooleanSchema,
     format: ExportImageFormatSchema.optional(),
+    delivery: ExportDeliveryModeSchema.optional(),
   })
   .strict()
   .refine((query) => query.start < query.end, {
@@ -37,7 +41,10 @@ export const scoreExportContract = c.router({
   best50: {
     method: "GET",
     path: "/me/score-exports/best50",
-    query: c.type<{ format?: ExportImageFormatQuery }>(),
+    query: c.type<{
+      format?: ExportImageFormatQuery;
+      delivery?: ExportDeliveryModeQuery;
+    }>(),
     responses: {
       200: c.otherResponse({
         contentType: "image/jpeg",
@@ -48,7 +55,11 @@ export const scoreExportContract = c.router({
   level: {
     method: "GET",
     path: "/me/score-exports/level",
-    query: c.type<{ level?: string; format?: ExportImageFormatQuery }>(),
+    query: c.type<{
+      level?: string;
+      format?: ExportImageFormatQuery;
+      delivery?: ExportDeliveryModeQuery;
+    }>(),
     responses: {
       200: c.otherResponse({
         contentType: "image/jpeg",
@@ -64,6 +75,7 @@ export const scoreExportContract = c.router({
       minLevel?: string;
       plan?: string;
       format?: ExportImageFormatQuery;
+      delivery?: ExportDeliveryModeQuery;
     }>(),
     responses: {
       200: c.otherResponse({
