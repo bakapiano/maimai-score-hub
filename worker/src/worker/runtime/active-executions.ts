@@ -5,6 +5,7 @@ export interface ActiveExecution {
   controller: AbortController;
   lane: DxnetExecutionLane | null;
   executionRegistered: boolean;
+  friendCode: string | null;
 }
 
 export class ActiveExecutionRegistry {
@@ -16,6 +17,7 @@ export class ActiveExecutionRegistry {
       controller: new AbortController(),
       lane,
       executionRegistered: false,
+      friendCode: null,
     };
     const current = this.executions.get(deliveryId) ?? new Set();
     current.add(execution);
@@ -59,6 +61,21 @@ export class ActiveExecutionRegistry {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+  }
+
+  hasOtherActiveExecutionForFriendCode(
+    friendCode: string,
+    excludeDeliveryId: string,
+  ): boolean {
+    for (const execution of this.all()) {
+      if (
+        execution.deliveryId !== excludeDeliveryId &&
+        execution.friendCode === friendCode
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private all(): ActiveExecution[] {

@@ -1,4 +1,5 @@
 import { botManager } from "../../common/bots/bot-manager.ts";
+import { runCleanup } from "../../common/bots/background-tasks/cleanup-friends.ts";
 import {
   DxnetWorkerApiError,
   getJob,
@@ -21,6 +22,9 @@ import {
 
 const WORKER_ID =
   process.env.WORKER_ID || `dxnet-worker-${process.env.HOSTNAME || "unknown"}`;
+/** Pause accepting new background cabinet-friendship jobs when bot approaches DXNet's 100-friend cap. */
+const BACKGROUND_FRIEND_HIGH_WATERMARK = 80;
+const BACKGROUND_BACKPRESSURE_DELAY_MS = 10_000;
 
 class DeliverySettledSignal extends Error {
   constructor(action: string) {
@@ -133,6 +137,22 @@ export class DxnetJobProcessor {
       return;
     }
     active.lane = job.routing.lane;
+    active.friendCode = job.friendCode ?? null;
+    if (
+      job.routing.lane === "background" &&
+      job.cabinetFriendshipStatus &&
+      job.cabinetFriendshipStatus !== "not_required"
+    ) {
+      const cachedFriendCount =
+        botManager.friendListSnapshots.getSnapshot()?.friends.length ?? 0;
+      if (cachedFriendCount >= BACKGROUND_FRIEND_HIGH_WATERMARK) {
+        console.warn(
+          `[Worker] Bot ${bot.friendCode} friend count ${cachedFriendCount} >= ${BACKGROUND_FRIEND_HIGH_WATERMARK}; delaying background job ${job.id} and triggering cleanup`,
+        );
+        void runCleanup(botManager);
+        delayDelivery(delivery, Date.now() + BACKGROUND_BACKPRESSURE_DELAY_MS);
+      }
+    }
     try {
       if (requiresSharedEligibility(job, bot.friendCode)) {
         await this.sharedEligibility.ensureEligible(
@@ -179,6 +199,13 @@ export class DxnetJobProcessor {
         bot.client,
         execution,
         active.controller,
+        {
+          shouldKeepTemporaryFriend: (friendCode) =>
+            this.active.hasOtherActiveExecutionForFriendCode(
+              friendCode,
+              delivery.deliveryId,
+            ),
+        },
       );
       const finalJob = await handler.execute();
       rescheduleIfNeeded(delivery, finalJob);

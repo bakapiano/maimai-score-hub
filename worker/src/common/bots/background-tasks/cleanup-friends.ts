@@ -9,12 +9,33 @@ import {
   getRunningQrLoginRivalNames,
   getUsersActivity,
 } from "../../backend/jobs.ts";
+import {
+  REQUEST_PRIORITY_BACKGROUND,
+  REQUEST_PRIORITY_EMERGENCY_CLEANUP,
+} from "../../maimai/infra/request-priority.ts";
+import { runWithRequestContext } from "../../maimai/infra/request-runtime.ts";
 import { WORKER_DEFAULTS } from "../../config.ts";
 import type { PeriodicTask } from "./index.ts";
 import type { FriendInfo } from "../../types.ts";
 
-const INACTIVE_FRIEND_EVICTION_MS = 30 * 60 * 1000;
-const FRIEND_COUNT_SOFT_LIMIT = 50;
+/** Keep unbound (manual-friend) users for 7 days so regular users don't re-add every sync. */
+export const INACTIVE_FRIEND_EVICTION_MS = 7 * 24 * 60 * 60 * 1000;
+/** Soft LRU cap for retained unbound friends (keeps QR get_full_friend_list to ~3-4 pages). */
+export const FRIEND_COUNT_SOFT_LIMIT = 30;
+/** Elevate cleanup above background auto-update (1) when friend count reaches this watermark. */
+export const CLEANUP_HIGH_WATERMARK_FRIENDS = 50;
+
+export function resolveCleanupScanPriority(cachedFriendCount: number): number {
+  return cachedFriendCount >= CLEANUP_HIGH_WATERMARK_FRIENDS
+    ? REQUEST_PRIORITY_EMERGENCY_CLEANUP
+    : REQUEST_PRIORITY_BACKGROUND;
+}
+
+export function resolveCleanupRemovalPriority(friendCount: number): number {
+  return friendCount >= CLEANUP_HIGH_WATERMARK_FRIENDS
+    ? REQUEST_PRIORITY_EMERGENCY_CLEANUP
+    : REQUEST_PRIORITY_BACKGROUND;
+}
 
 interface UserActivity {
   friendCode: string;
@@ -148,7 +169,9 @@ export async function runCleanup(manager: BotManager): Promise<void> {
   console.log("[CleanupService] Starting cleanup...");
 
   try {
-    await cleanupForBot(bot);
+    const cachedFriendCount =
+      manager.friendListSnapshots.getSnapshot()?.friends.length ?? 0;
+    await cleanupForBot(bot, { cachedFriendCount });
     console.log("[CleanupService] Cleanup completed");
   } catch (err) {
     console.error("[CleanupService] Cleanup failed:", err);
@@ -157,40 +180,52 @@ export async function runCleanup(manager: BotManager): Promise<void> {
   }
 }
 
+export interface CleanupForBotOptions {
+  cachedFriendCount?: number;
+  getActiveFriendCodes?: (botFriendCode: string) => Promise<string[]>;
+  getRunningQrLoginRivalNames?: () => Promise<string[]>;
+  getUsersActivity?: (friendCodes: string[]) => Promise<UserActivity[]>;
+  nowMs?: number;
+}
+
 /**
  * 为单个 bot 执行清理
  */
-async function cleanupForBot(bot: ManagedBot): Promise<void> {
+export async function cleanupForBot(
+  bot: ManagedBot,
+  options: CleanupForBotOptions = {},
+): Promise<void> {
   const botFriendCode = bot.friendCode;
   console.log(`[CleanupService] Cleaning up for bot ${botFriendCode}`);
 
   const client = bot.client;
+  const fetchActiveFriendCodes =
+    options.getActiveFriendCodes ?? getActiveFriendCodes;
+  const fetchRunningQrNames =
+    options.getRunningQrLoginRivalNames ?? getRunningQrLoginRivalNames;
+  const fetchUsersActivity = options.getUsersActivity ?? getUsersActivity;
 
   try {
-    // 1. 获取当前好友请求和好友列表
-    //    拉全量好友：好友上限 100，全量翻页最多约 11 页，5s spacing 下
-    //    ~1 分钟。
-    //    步骤 4 的「驱逐 30min inactive」必须看到全量好友才有意义 —— 之前
-    //    maxPages=3 只看前 30 个，而 inactive 好友按活跃倒序沉在列表末尾，
-    //    永远进不了前 30，导致好友数一路涨到上限也清不掉。
-    //    getSentRequests / getAcceptRequests 本来就只 1 页，不需要分页。
-    const [sentRequests, acceptRequests, friendInfos] = await Promise.all([
-      client.friends.getSentRequests(),
-      client.friends.getAcceptRequests(),
-      client.friends.getFriendList(),
-    ]);
+    const scanPriority = resolveCleanupScanPriority(
+      options.cachedFriendCount ?? 0,
+    );
+    const [sentRequests, acceptRequests, friendInfos] =
+      await runWithRequestContext({ requestPriority: scanPriority }, () =>
+        Promise.all([
+          client.friends.getSentRequests(),
+          client.friends.getAcceptRequests(),
+          client.friends.getFriendList(),
+        ]),
+      );
     const friends = friendInfos.map((f) => f.friendCode);
 
     console.log(
-      `[CleanupService] Bot ${botFriendCode} has ${sentRequests.length} sent requests, ${acceptRequests.length} accept requests and ${friends.length} friends`,
+      `[CleanupService] Bot ${botFriendCode} has ${sentRequests.length} sent requests, ${acceptRequests.length} accept requests and ${friends.length} friends (scanPriority=${scanPriority})`,
     );
 
-    // 2. 获取活跃的 friendCode 列表，以及 QR 登录慢路径中尚未解析出
-    // friendCode 的玩家名。后者需要按 name 暂时保护，否则刚加上的好友
-    // 可能在快照刷新前被 cleanup 删掉。
     const [activeFriendCodes, runningRivalNames] = await Promise.all([
-      getActiveFriendCodes(botFriendCode),
-      getRunningQrLoginRivalNames(),
+      fetchActiveFriendCodes(botFriendCode),
+      fetchRunningQrNames(),
     ]);
     const activeSet = new Set(activeFriendCodes);
     const protectedRivalNameSet = new Set(
@@ -203,85 +238,81 @@ async function cleanupForBot(bot: ManagedBot): Promise<void> {
       `[CleanupService] Bot ${botFriendCode} has ${activeFriendCodes.length} active jobs and ${protectedRivalNameSet.size} running QR-login names`,
     );
 
-    // 3. 取消不在活跃列表中的好友请求（好友请求仍然定期清理）
-    const requestsToCancel = sentRequests.filter(
-      (req) => !activeSet.has(req.friendCode),
-    );
-    for (const req of requestsToCancel) {
-      try {
-        console.log(
-          `[CleanupService] Canceling friend request to ${req.friendCode}`,
-        );
-        await client.friends.cancelFriendRequest(req.friendCode);
-      } catch (err) {
-        console.error(
-          `[CleanupService] Failed to cancel friend request to ${req.friendCode}:`,
-          err,
-        );
+    const removalPriority = resolveCleanupRemovalPriority(friends.length);
+    await runWithRequestContext({ requestPriority: removalPriority }, async () => {
+      // 3. 取消不在活跃列表中的好友请求（好友请求仍然定期清理）
+      const requestsToCancel = sentRequests.filter(
+        (req) => !activeSet.has(req.friendCode),
+      );
+      for (const req of requestsToCancel) {
+        try {
+          console.log(
+            `[CleanupService] Canceling friend request to ${req.friendCode}`,
+          );
+          await client.friends.cancelFriendRequest(req.friendCode);
+        } catch (err) {
+          console.error(
+            `[CleanupService] Failed to cancel friend request to ${req.friendCode}:`,
+            err,
+          );
+        }
       }
-    }
 
-    // 4. 拒绝不在活跃列表中的待接受好友请求
-    const requestsToBlock = acceptRequests.filter(
-      (req) => !activeSet.has(req.friendCode),
-    );
-    for (const req of requestsToBlock) {
-      try {
-        console.log(
-          `[CleanupService] Blocking friend request from ${req.friendCode}`,
-        );
-        await client.friends.blockFriendRequest(req.friendCode);
-      } catch (err) {
-        console.error(
-          `[CleanupService] Failed to block friend request from ${req.friendCode}:`,
-          err,
-        );
+      // 4. 拒绝不在活跃列表中的待接受好友请求
+      const requestsToBlock = acceptRequests.filter(
+        (req) => !activeSet.has(req.friendCode),
+      );
+      for (const req of requestsToBlock) {
+        try {
+          console.log(
+            `[CleanupService] Blocking friend request from ${req.friendCode}`,
+          );
+          await client.friends.blockFriendRequest(req.friendCode);
+        } catch (err) {
+          console.error(
+            `[CleanupService] Failed to block friend request from ${req.friendCode}:`,
+            err,
+          );
+        }
       }
-    }
 
-    // 5. 清除超过 30 分钟未活跃的好友
-    const friendsToRemove: string[] = [];
-    {
-      const activityData = await getUsersActivity(friends);
+      // 5. 清除孤儿机台临时好友 & 超过 7 天未活跃或超出 30 人 LRU 软上限的未绑码好友
+      const friendsToRemove: string[] = [];
+      {
+        const activityData = await fetchUsersActivity(friends);
 
-      // 淘汰不在活跃任务 / QR 登录保护名中的好友：
-      //  - friend name 命中正在 QR 登录的 rivalName → 保留（此时可能还没有 friendCode）
-      //  - 已绑定 cabinetUserId → 驱逐，可通过 addRival 恢复
-      //  - 有 lastActiveAt 且距今 > 30min → 驱逐
-      //  - lastActiveAt 为 null / 无活跃记录：
-      //      后端能查到该 user（注册用户但久未活跃）→ 驱逐
-      //      后端查不到 → 驱逐
-      //  - 上述清理后好友数仍 >50：按 lastActiveAt 从旧到新继续驱逐到 <=50
-      const inactiveFriends = selectInactiveFriends({
-        friends: friendInfos,
-        activeFriendCodes: activeSet,
-        protectedRivalNames: protectedRivalNameSet,
-        activityData,
-      });
+        const inactiveFriends = selectInactiveFriends({
+          friends: friendInfos,
+          activeFriendCodes: activeSet,
+          protectedRivalNames: protectedRivalNameSet,
+          activityData,
+          nowMs: options.nowMs,
+        });
 
-      if (inactiveFriends.length > 0) {
-        console.log(
-          `[CleanupService] Bot ${botFriendCode} evicting ${inactiveFriends.length} inactive/abandoned friends`,
-        );
-        friendsToRemove.push(...inactiveFriends);
+        if (inactiveFriends.length > 0) {
+          console.log(
+            `[CleanupService] Bot ${botFriendCode} evicting ${inactiveFriends.length} inactive/abandoned friends (priority=${removalPriority})`,
+          );
+          friendsToRemove.push(...inactiveFriends);
+        }
       }
-    }
 
-    for (const friendCode of friendsToRemove) {
-      try {
-        console.log(`[CleanupService] Removing friend ${friendCode}`);
-        await client.friends.removeFriend(friendCode);
-      } catch (err) {
-        console.error(
-          `[CleanupService] Failed to remove friend ${friendCode}:`,
-          err,
-        );
+      for (const friendCode of friendsToRemove) {
+        try {
+          console.log(`[CleanupService] Removing friend ${friendCode}`);
+          await client.friends.removeFriend(friendCode);
+        } catch (err) {
+          console.error(
+            `[CleanupService] Failed to remove friend ${friendCode}:`,
+            err,
+          );
+        }
       }
-    }
 
-    console.log(
-      `[CleanupService] Bot ${botFriendCode} cleanup done: canceled ${requestsToCancel.length} sent requests, blocked ${requestsToBlock.length} accept requests, removed ${friendsToRemove.length} friends`,
-    );
+      console.log(
+        `[CleanupService] Bot ${botFriendCode} cleanup done: canceled ${requestsToCancel.length} sent requests, blocked ${requestsToBlock.length} accept requests, removed ${friendsToRemove.length} friends`,
+      );
+    });
   } catch (err) {
     console.error(
       `[CleanupService] Failed to cleanup for bot ${botFriendCode}:`,

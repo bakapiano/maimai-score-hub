@@ -24,6 +24,9 @@ export class JobSession {
     client: MaimaiClient,
     execution: JobExecutionIdentity,
     abortController: AbortController,
+    options?: {
+      shouldKeepTemporaryFriend?: (friendCode: string) => boolean;
+    },
   ) {
     this.execution = execution;
     this.abortController = abortController;
@@ -36,6 +39,7 @@ export class JobSession {
       fail: (error, patch) => this.fail(error, patch),
       completeJob: () => this.completeJob(),
       sleep: (ms) => this.sleep(ms),
+      shouldKeepTemporaryFriend: options?.shouldKeepTemporaryFriend,
     };
   }
 

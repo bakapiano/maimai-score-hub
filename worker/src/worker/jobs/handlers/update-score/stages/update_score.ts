@@ -18,6 +18,18 @@ export function hasPreparedCabinetFriendship(
   );
 }
 
+/**
+ * Bound QR users' temporary cabinet friendships (added via SDGB addRival)
+ * are removed immediately after score scraping completes so the bot friend
+ * list never accumulates toward DXNet's 100-friend cap. Unbound manual-friend
+ * users (pinned + cabinetFriendshipStatus='not_required') are kept for LRU reuse.
+ */
+export function shouldRemoveTemporaryCabinetFriend(
+  job: Pick<Job, "routing" | "cabinetFriendshipStatus">,
+): boolean {
+  return hasPreparedCabinetFriendship(job);
+}
+
 export function usesOptimisticFcfsFriendshipCheck(
   job: Pick<
     Job,
@@ -132,4 +144,19 @@ export async function updateScore(ctx: JobExecutionContext): Promise<void> {
 
   const cost = ctx.job.updatedAt.getTime() - ctx.job.createdAt.getTime();
   console.log(`[JobHandler] Job ${ctx.job.id}: Completed! Cost: ${cost}ms`);
+
+  if (
+    shouldRemoveTemporaryCabinetFriend(ctx.job) &&
+    !ctx.shouldKeepTemporaryFriend?.(friendCode) &&
+    typeof ctx.client.friends?.removeFriend === "function"
+  ) {
+    try {
+      await ctx.client.friends.removeFriend(friendCode);
+    } catch (err) {
+      console.warn(
+        `[JobHandler] Job ${ctx.job.id}: Best-effort temporary friend removal failed for ${friendCode}:`,
+        err,
+      );
+    }
+  }
 }

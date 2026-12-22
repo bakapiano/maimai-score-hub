@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "async_hooks";
 
-import { REQUEST_PRIORITY_BACKGROUND } from "./request-priority.ts";
+import { REQUEST_PRIORITY_MAINTENANCE } from "./request-priority.ts";
 
 const REQUEST_INTERVAL_MS = 834;
 const INITIAL_FREEZE_DURATION_MS = 60_000;
@@ -98,7 +98,7 @@ export class RequestThrottle {
   }
 
   waitForSlot(
-    priority = REQUEST_PRIORITY_BACKGROUND,
+    priority: number = REQUEST_PRIORITY_MAINTENANCE,
     signal?: AbortSignal,
   ): Promise<void> {
     if (signal?.aborted) return Promise.reject(abortError(signal));
