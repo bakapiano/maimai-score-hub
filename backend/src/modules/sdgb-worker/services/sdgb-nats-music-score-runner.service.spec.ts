@@ -540,7 +540,7 @@ describe('SdgbNatsMusicScoreRunnerService Round 3 hardening (C-R3-03, C-R3-06, C
       updateSets[0].leaseExpiresAt as never,
     ).sql;
     expect(claimLeaseSql).toContain(
-      "clock_timestamp() + interval '90 seconds'",
+      "clock_timestamp() + interval '45 seconds'",
     );
   });
 });

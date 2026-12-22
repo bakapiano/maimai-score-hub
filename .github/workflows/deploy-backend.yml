@@ -348,6 +348,16 @@ jobs:
               fi
             done
 
+            log_active_sdgb_sessions() {
+              local phase="$1"
+              sudo $COMPOSE_CMD exec -T postgres sh -c 'psql -U "${POSTGRES_USER:-maimai}" -d "${POSTGRES_DB:-maimai_web}" -Atc "
+                SELECT '\''sdgb_active='\'' || count(*) FILTER (WHERE status IN ('\''queued'\'','\''processing'\''))
+                    || '\'' sdgb_cleanup_pending='\'' || count(*) FILTER (WHERE cleanup_status = '\''pending'\'')
+                    || '\'' qr_login_active='\'' || (SELECT count(*) FROM qr_login_attempts WHERE status IN ('\''pending'\'','\''adding_rival'\'','\''waiting_snapshot'\''))
+                FROM sdgb_jobs;
+              "' </dev/null 2>/dev/null | sed "s/^/[deploy][$phase] /" || true
+            }
+
             roll_one_replica() {
               echo "── rolling one replica ──"
               sudo $COMPOSE_CMD up -d --no-deps --no-recreate --scale backend=3 backend
@@ -357,6 +367,10 @@ jobs:
                 sudo $COMPOSE_CMD logs --tail=100 backend
                 exit 1
               fi
+
+              # Allow nginx internal DNS cache (valid=5s) to pick up the new replica before
+              # draining the oldest one.
+              sleep 6
 
               local oldest_id
               oldest_id=$(sudo $COMPOSE_CMD ps -q backend \
@@ -369,9 +383,11 @@ jobs:
                 echo "❌ Could not identify oldest backend container"
                 exit 1
               fi
-              echo "Stopping oldest backend container $oldest_id..."
-              sudo docker stop --time=60 "$oldest_id"
+              log_active_sdgb_sessions "pre-stop"
+              echo "Gracefully draining oldest backend container $oldest_id (timeout=120s; waiting for in-flight SDGB/login jobs to land)..."
+              sudo docker stop --time=120 "$oldest_id"
               sudo docker rm "$oldest_id"
+              log_active_sdgb_sessions "post-stop"
 
               sudo $COMPOSE_CMD up -d --no-deps --no-recreate --scale backend=2 backend
               sleep 5
@@ -390,7 +406,7 @@ jobs:
               fi
               echo "Stopping and removing legacy MongoDB backend container(s) before starting PG replicas: $LEGACY_MONGO_IDS"
               for cid in $LEGACY_MONGO_IDS; do
-                sudo docker stop --time=60 "$cid" || true
+                sudo docker stop --time=120 "$cid" || true
                 sudo docker rm -f "$cid"
               done
               sudo $COMPOSE_CMD up -d --no-deps --force-recreate --scale backend=2 backend
@@ -464,6 +480,7 @@ jobs:
                 && curl --resolve api.maiscorehub.bakapiano.com:443:127.0.0.1 \
                   -fsS https://api.maiscorehub.bakapiano.com/api/v1/health; then
                 echo "✅ Deployment successful"
+                log_active_sdgb_sessions "post-deploy"
                 sudo $COMPOSE_CMD ps backend
                 # Clean up dangling images
                 sudo docker image prune -f

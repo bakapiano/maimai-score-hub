@@ -1,7 +1,7 @@
 import {
+  BeforeApplicationShutdown,
   Injectable,
   Logger,
-  OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -86,7 +86,9 @@ const RETRY_CONNECT_INTERVAL_MS = 3_000;
 const DRAIN_TIMEOUT_MS = 5_000;
 
 @Injectable()
-export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
+export class SdgbNatsClientService
+  implements OnModuleInit, BeforeApplicationShutdown
+{
   private readonly logger = new Logger(SdgbNatsClientService.name);
   private readonly servers: string[];
   private readonly connectOptions: ConnectionOptions;
@@ -136,7 +138,12 @@ export class SdgbNatsClientService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  /**
+   * Close NATS in `beforeApplicationShutdown` (after all `onModuleDestroy`
+   * hooks finish draining in-flight SDGB get_music_score & QR-login RPCs and
+   * any emergency cleanupSession logouts).
+   */
+  async beforeApplicationShutdown(): Promise<void> {
     this.destroyed = true;
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
