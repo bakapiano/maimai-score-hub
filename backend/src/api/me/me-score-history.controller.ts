@@ -14,6 +14,7 @@ import {
 } from '@maimai-score-hub/shared';
 import type { Request } from 'express';
 
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { ScoreChangeHistoryService } from '../../modules/sync/services/score-change-history.service';
@@ -25,6 +26,9 @@ type AuthedRequest = Request & { user?: { friendCode?: string } };
 export class MeScoreHistoryController {
   constructor(private readonly history: ScoreChangeHistoryService) {}
 
+  @ExternalApiCompat({
+    consumers: ['MaiScore-QQBot/1.0'],
+  })
   @Get()
   async list(
     @Req() req: AuthedRequest,

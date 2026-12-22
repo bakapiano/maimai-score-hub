@@ -13,6 +13,7 @@ import {
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
 
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { ScoreExportService } from '../../modules/score-export/services/score-export.service';
@@ -68,6 +69,11 @@ function sendExportDelivery(
 export class MeScoreExportController {
   constructor(private readonly exporter: ScoreExportService) {}
 
+  @ExternalApiCompat({
+    consumers: ['MaiScore-QQBot/1.0', 'Node scripts'],
+    notes:
+      'Default returns binary/302 redirect; delivery=url returns JSON { url, filename }',
+  })
   @Get('best50')
   async best50(
     @Req() req: AuthedRequest,
@@ -152,7 +158,7 @@ export class MeScoreExportController {
       resolvedFormat,
       `score-history-${query.date}.${ext}`,
     );
-    sendExportDelivery(res, delivery, deliveryMode);
+    sendExportDelivery(res, delivery, query.delivery ?? deliveryMode);
   }
 }
 

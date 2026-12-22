@@ -36,6 +36,7 @@ import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { AuthSessionService } from '../../modules/auth/services/auth-session.service';
 import { CabinetService } from '../../modules/users/services/cabinet.service';
 import { UsersService } from '../../modules/users/services/users.service';
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { getImportToken } from '../../common/prober/diving-fish/api';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
@@ -91,6 +92,18 @@ export class MeController {
     @Optional() private readonly metrics?: MetricsService,
   ) {}
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'Dart/Flutter App',
+      'python-httpx Bot',
+      'MaiScore-QQBot/1.0',
+      'MarisaBot-maimai-sync/1.0',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep has* flags and profile fields backward-compatible',
+  })
   @Get()
   async profile(@Req() req: AuthedRequest) {
     // AuthGuard populates req.user; also allow legacy req.userId
@@ -103,6 +116,11 @@ export class MeController {
     return toSafeProfile(user as unknown as Record<string, unknown>);
   }
 
+  @ExternalApiCompat({
+    consumers: ['Airmai (iOS)', 'Dart/Flutter App', 'python-httpx Bot'],
+    notes:
+      'Airmai sends trailing slash; keep divingFishImportToken/lxnsImportToken/autoUpdate optional fields',
+  })
   @Patch()
   async updateProfile(
     @Req() req: AuthedRequest,
@@ -214,6 +232,11 @@ export class MeController {
    *   - JSON  body { qrCode: "SGWCMAID..." }
    *   - multipart/form-data field `image` (PNG/JPG)
    */
+  @ExternalApiCompat({
+    consumers: ['python-httpx Bot'],
+    notes:
+      'Accepts JSON { qrCode } or multipart image; keep 201/202/409 semantics',
+  })
   @Put('cabinet')
   @HttpCode(201)
   @UseInterceptors(FileInterceptor('image'))
