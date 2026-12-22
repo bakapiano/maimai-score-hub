@@ -208,7 +208,13 @@ async function drawHistoryCard(
 
   const cover = await loadCoverImage(card.musicId);
   if (cover) {
-    ctx.drawImage(cover, x + 9.516, y + 9.516, 76.703, 76.703);
+    ctx.drawImage(
+      cover as Parameters<typeof ctx.drawImage>[0],
+      x + 9.516,
+      y + 9.516,
+      76.703,
+      76.703,
+    );
   } else {
     ctx.fillStyle = '#1f2937';
     ctx.fillRect(x + 9.516, y + 9.516, 76.703, 76.703);

@@ -21,6 +21,7 @@ import { useMusic } from "../../providers/MusicContext";
 import type { MusicRow } from "../../types/music";
 import type { SyncScore } from "../../types/syncScore";
 import { downloadScoreExport } from "../../utils/downloadScoreExport";
+import { buildHistoryScoreExportPath } from "../../utils/scoreExportUrl";
 import { recordAnalyticsEvent } from "../../utils/observability";
 import {
   getDxStarForScore,
@@ -208,16 +209,15 @@ async function downloadDayHistoryImage(input: {
     input.selectedDay,
     input.dayStartHour,
   );
-  const params = new URLSearchParams({
-    date: input.selectedDay,
-    start: String(start),
-    end: String(end),
-    timeZone: input.timeZone,
-    dayStartHour: String(input.dayStartHour),
-    keyChangesOnly: String(input.keyChangesOnly),
-  });
   await downloadScoreExport({
-    path: `/me/score-exports/history?${params}`,
+    path: buildHistoryScoreExportPath({
+      selectedDay: input.selectedDay,
+      start,
+      end,
+      timeZone: input.timeZone,
+      dayStartHour: input.dayStartHour,
+      keyChangesOnly: input.keyChangesOnly,
+    }),
     token: input.token,
     fallbackFilename: `score-history-${input.selectedDay}.png`,
   });

@@ -1,13 +1,13 @@
 import { apiUrl } from "../api/baseUrl";
 import { downloadBlob } from "./downloadBlob";
+import { appendExportDeliveryUrl } from "./scoreExportUrl";
 
 export async function downloadScoreExport(input: {
   path: string;
   token: string;
   fallbackFilename: string;
 }): Promise<void> {
-  const separator = input.path.includes("?") ? "&" : "?";
-  const requestUrl = apiUrl(`${input.path}${separator}delivery=url`);
+  const requestUrl = apiUrl(appendExportDeliveryUrl(input.path));
   const res = await fetch(requestUrl, {
     headers: { Authorization: `Bearer ${input.token}` },
   });

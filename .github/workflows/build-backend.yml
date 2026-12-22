@@ -39,11 +39,11 @@ jobs:
       - name: Install dependencies
         run: npm install --install-links=true
 
-      - name: Test current-catalog B50
-        run: npm test -- --runInBand src/common/rating.spec.ts src/modules/sync/services/sync.service.spec.ts src/modules/score-export/services/score-export.service.spec.ts
+      - name: Type check
+        run: npm run typecheck
 
-      # - name: Lint
-      #   run: npm run lint
+      - name: Run full backend test suite
+        run: npm test -- --maxWorkers=2
 
       - name: Build
         run: npm run build

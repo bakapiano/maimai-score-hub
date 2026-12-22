@@ -39,11 +39,11 @@ jobs:
       - name: Install dependencies
         run: npm install --install-links=true
 
-      - name: Test frontend calculations
-        run: npm test
+      - name: Type check
+        run: npm run typecheck
 
-      # - name: Lint
-      #   run: npm run lint
+      - name: Test frontend
+        run: npm test
 
       - name: Build
         run: npm run build

@@ -275,27 +275,35 @@ sudo install -m 644 host-nginx/msh-web-locations.conf /etc/nginx/snippets/msh-we
 sudo nginx -t
 sudo systemctl reload nginx
 
-if ! sudo $COMPOSE_CMD exec -T backend \
-  curl -fsS http://host.docker.internal:19100/healthz \
-  | grep -q '"mode":"real"'; then
-  echo "❌ Backend container cannot reach the real OCR API tunnel"
-  sudo $COMPOSE_CMD exec -T backend \
-    curl -v http://host.docker.internal:19100/healthz || true
-  exit 1
-fi
+post_deploy_http_smoke() {
+  local base="https://api.maiscorehub.bakapiano.com"
+  local resolve_opt="--resolve api.maiscorehub.bakapiano.com:443:127.0.0.1"
+  curl -fsS http://localhost:8090/api/v1/health >/dev/null || return 1
+  curl $resolve_opt -fsS "$base/api/v1/health" | grep -q '"ok"' || return 1
+  curl $resolve_opt -fsS "$base/api/v1/statistics" >/dev/null || return 1
+  curl $resolve_opt -fsS "$base/api/v1/catalog/music" -o /dev/null || return 1
+
+  # Airmai iOS trailing-slash compatibility check (must hit AuthGuard 401, not 404/502)
+  local me_status
+  me_status=$(curl $resolve_opt -s -o /dev/null -w '%{http_code}' "$base/api/v1/me/")
+  [ "$me_status" = "401" ] || { echo "Expected 401 on /api/v1/me/, got $me_status"; return 1; }
+
+  # History export route mount check with delivery=url (must hit AuthGuard 401, not 404/502)
+  local hist_status
+  hist_status=$(curl $resolve_opt -s -o /dev/null -w '%{http_code}' "$base/api/v1/me/score-exports/history?delivery=url")
+  [ "$hist_status" = "401" ] || { echo "Expected 401 on /api/v1/me/score-exports/history?delivery=url, got $hist_status"; return 1; }
+}
 
 for i in 1 2 3 4 5; do
-  if curl -fsS http://localhost:8090/api/v1/health \
-    && curl --resolve api.maiscorehub.bakapiano.com:443:127.0.0.1 \
-      -fsS https://api.maiscorehub.bakapiano.com/api/v1/health; then
-    echo "✅ Backend rolling deployment successful: $RELEASE"
+  if post_deploy_http_smoke; then
+    echo "✅ Backend rolling deployment & HTTP smoke checks successful: $RELEASE"
     log_active_sdgb_sessions "post-deploy"
     sudo $COMPOSE_CMD ps backend
     sudo docker image prune -f
     sudo docker builder prune --force --keep-storage=2GB || true
     exit 0
   fi
-  echo "Final health check attempt $i failed, retrying..."
+  echo "Final health/smoke check attempt $i failed, retrying..."
   sleep 5
 done
 

@@ -103,7 +103,13 @@ async function drawCard(
   const coverY = y + 12;
 
   if (coverImage) {
-    ctx.drawImage(coverImage, coverX, coverY, coverSize, coverSize);
+    ctx.drawImage(
+      coverImage as Parameters<typeof ctx.drawImage>[0],
+      coverX,
+      coverY,
+      coverSize,
+      coverSize,
+    );
   } else {
     ctx.fillStyle = '#1f2937';
     ctx.fillRect(coverX, coverY, coverSize, coverSize);
