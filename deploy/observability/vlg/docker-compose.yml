@@ -14,11 +14,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 512M
         reservations:
-          memory: 64M
-    mem_limit: 256m
-    mem_reservation: 64m
+          memory: 128M
+    mem_limit: 512m
+    mem_reservation: 128m
     environment:
       METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:?METRICS_SCRAPE_TOKEN must be set}
     extra_hosts:
