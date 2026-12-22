@@ -24,6 +24,7 @@ import {
 import type { Request } from 'express';
 import sharp from 'sharp';
 
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { MetricsService } from '../../modules/observability/services/metrics.service';
@@ -84,6 +85,10 @@ export class MeOcrController {
     return this.ocr.createJobFromOss(userId, body);
   }
 
+  @ExternalApiCompat({
+    consumers: ['Node scripts'],
+    notes: 'Multipart async OCR upload; keep 202 and job response compatible',
+  })
   @Post('jobs')
   @HttpCode(202)
   @UseInterceptors(OCR_UPLOAD_INTERCEPTOR)
@@ -120,12 +125,21 @@ export class MeOcrController {
     }
   }
 
+  @ExternalApiCompat({
+    consumers: ['Node scripts'],
+  })
   @Get('jobs/:jobId')
   async getJob(@Req() req: AuthedRequest, @Param('jobId') jobId: string) {
     const userId = req.user?.sub ?? 'unknown';
     return this.ocr.getJob(userId, jobId);
   }
 
+  @ExternalApiCompat({
+    consumers: ['Dart/Flutter App'],
+    stability: 'legacy',
+    notes:
+      'Legacy synchronous multipart OCR endpoint actively used by Dart/Flutter clients; do not remove without migration notice',
+  })
   @Post('recognize')
   @HttpCode(200)
   @UseInterceptors(OCR_UPLOAD_INTERCEPTOR)

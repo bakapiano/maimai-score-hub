@@ -138,7 +138,10 @@ export class ScoreExportService
       : `score-export:oss:v1:${cacheHash}`;
   }
 
-  private buildExportObjectKey(cacheHash: string, format: ExportImageFormat): string {
+  private buildExportObjectKey(
+    cacheHash: string,
+    format: ExportImageFormat,
+  ): string {
     const ext = format === 'png' ? 'png' : 'jpg';
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     return `exports/${day}/${cacheHash}.${ext}`;
@@ -154,7 +157,10 @@ export class ScoreExportService
     format: ExportImageFormat;
     buildRequest: (objectKey: string) => ScoreExportRenderRequest;
   }): Promise<ScoreExportDelivery | null> {
-    if (!this.ossMedia?.isExportCdnEnabled() || !this.natsClient?.isConnected()) {
+    if (
+      !this.ossMedia?.isExportCdnEnabled() ||
+      !this.natsClient?.isConnected()
+    ) {
       return null;
     }
 
@@ -496,7 +502,15 @@ export class ScoreExportService
         kind: 'history',
         friendCode,
         scoreVersion,
-        query,
+        query: {
+          date: query.date,
+          start: query.start,
+          end: query.end,
+          timeZone: query.timeZone,
+          dayStartHour: query.dayStartHour,
+          keyChangesOnly: query.keyChangesOnly,
+          format: query.format,
+        },
         cardCount: cards.length,
         latestObservedAt: cards[0]?.observedAt?.toISOString() ?? null,
         format,

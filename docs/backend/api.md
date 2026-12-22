@@ -4,6 +4,8 @@
 [目标导出规范](../specs/prober-export/README.md)更新；对应 rollout 完成前，
 其余路由仍以当前 controller/shared contract 为准。
 
+> **外部开发者兼容红线**：已被第三方 App（Airmai、rRanker、Dart/Flutter）、QQ Bot（MaiScore-QQBot、MarisaBot 等）及公开数据同步工具调用的 34 个接口，均已登记在 [外部开发者 API 兼容清单](./external-api-compatibility.md) 并标注 `@ExternalApiCompat`。修改这些接口时必须保持路径、状态码、尾斜杠与请求/响应字段向后兼容。
+
 ## 基础约定
 
 - 统一前缀：所有业务接口都挂在 `/api/v1` 下。表格中的路径省略此前缀，例如 `/health` 的完整路径是 `/api/v1/health`。

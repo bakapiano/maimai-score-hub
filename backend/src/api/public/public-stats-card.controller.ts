@@ -14,6 +14,7 @@ import {
 } from '@maimai-score-hub/shared';
 import type { StatsCardTheme } from '@maimai-score-hub/shared';
 import type { Request, Response } from 'express';
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { StatsCardService } from '../../modules/stats-card/stats-card.service';
 import {
@@ -30,6 +31,10 @@ export class PublicStatsCardController {
     private readonly rates: StatsCardRateLimit,
   ) {}
 
+  @ExternalApiCompat({
+    consumers: ['github-camo (GitHub README embeds)'],
+    notes: 'Public SVG badge embed; keep URL shape and image/svg+xml response',
+  })
   @Get(':code/card.svg')
   async image(
     @Param('code') code: string,

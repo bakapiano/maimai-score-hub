@@ -1,12 +1,18 @@
 import { Controller, Get, Param, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { CoverService } from '../../modules/cover/services/cover.service';
 
 @Controller('catalog/covers')
 export class CoverCatalogController {
   constructor(private readonly covers: CoverService) {}
 
+  @ExternalApiCompat({
+    consumers: ['Node scripts', 'External cover syncers'],
+    notes:
+      'Public cover image route; keep format/size query compatibility and immutable caching',
+  })
   @Get(':id')
   async getCover(
     @Param('id') id: string,

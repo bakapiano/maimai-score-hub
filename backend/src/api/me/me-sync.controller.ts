@@ -20,6 +20,7 @@ import {
 } from '@maimai-score-hub/shared';
 import type { Request, Response } from 'express';
 
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
@@ -109,6 +110,16 @@ export class MeSyncController {
     private readonly proberExports: ProberExportService,
   ) {}
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'MaiScore-QQBot/1.0',
+      'python-httpx Bot',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep ETag/304, scores array, and autoExportResult mirror',
+  })
   @Get('latest')
   async latest(
     @Req() req: AuthedRequest,
@@ -185,6 +196,16 @@ export class MeSyncController {
     return result;
   }
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'python-httpx Bot',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep { exportJobId, status, job } response',
+  })
   @Post('latest/exports/diving-fish')
   async exportToDivingFish(@Req() req: AuthedRequest) {
     const friendCode = requireFriendCode(req);
@@ -205,6 +226,10 @@ export class MeSyncController {
     return { exportJobId: job.id, status: job.status, job };
   }
 
+  @ExternalApiCompat({
+    consumers: ['MarisaBot-maimai-sync/1.0', 'python-httpx Bot'],
+    notes: 'Keep { exportJobId, status, job } response',
+  })
   @Post('latest/exports/lxns')
   async exportToLxns(@Req() req: AuthedRequest) {
     const friendCode = requireFriendCode(req);
@@ -225,6 +250,15 @@ export class MeSyncController {
     return { exportJobId: job.id, status: job.status, job };
   }
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'python-httpx Bot',
+    ],
+    notes: 'Airmai sends trailing slash; keep prober export polling shape',
+  })
   @Get('prober-export-jobs/:exportJobId')
   async getProberExportJob(
     @Req() req: AuthedRequest,
@@ -234,6 +268,10 @@ export class MeSyncController {
     return this.proberExports.getForUser(exportJobId, friendCode);
   }
 
+  @ExternalApiCompat({
+    consumers: ['MaiScore-QQBot/1.0'],
+    notes: 'Keep { items } wrapper response',
+  })
   @Get('prober-export-jobs')
   async listProberExportJobs(
     @Req() req: AuthedRequest,

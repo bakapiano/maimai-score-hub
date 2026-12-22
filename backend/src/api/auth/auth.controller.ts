@@ -33,6 +33,7 @@ import {
   QrExpiredError,
   QrLoginService,
 } from '../../modules/auth/services/qr-login.service';
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { decodeQrImage } from '../../common/qr-decode';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 
@@ -44,6 +45,17 @@ export class AuthController {
     private readonly qrLogin: QrLoginService,
   ) {}
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'python-httpx Bot',
+      'MaiScore-QQBot/1.0',
+      'MarisaBot-maimai-sync/1.0',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep friendCode/method request and jobId response compatible',
+  })
   @Post('login-requests')
   async loginRequest(
     @Req() req: Request,
@@ -54,12 +66,26 @@ export class AuthController {
     });
   }
 
+  @ExternalApiCompat({
+    consumers: ['rRanker-mobile/1.0'],
+    notes: 'Keep 200 status and { job } payload for active external clients',
+  })
   @Post('login-requests/:jobId/verify')
   @HttpCode(200)
   async verifyLoginRequest(@Param('jobId') jobId: string) {
     return this.auth.verifyLoginRequest(jobId);
   }
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'python-httpx Bot',
+      'MaiScore-QQBot/1.0',
+      'MarisaBot-maimai-sync/1.0',
+    ],
+    notes: 'Airmai sends trailing slash; keep status/token/user response shape',
+  })
   @Get('login-requests/:jobId')
   async loginStatus(@Req() req: Request, @Param('jobId') jobId: string) {
     return this.auth.checkStatus(jobId, {
@@ -89,6 +115,17 @@ export class AuthController {
    * Returns { token, user } on success. 4xx with { error } when the cabinet
    * lookup, b50 calc, or reverse-mapping fails (e.g. ambiguous name+rating).
    */
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'maiscorehub-top10/1.0',
+    ],
+    notes:
+      'Accepts JSON { qrCode } or multipart image; keep fast/async response union and qr_expired error code',
+  })
   @Post('qr-login')
   @HttpCode(201)
   @UseInterceptors(FileInterceptor('image'))
@@ -144,6 +181,17 @@ export class AuthController {
    * statuses: pending / fetching_before / adding_rival / fetching_after /
    * matched (token attached) / failed (error attached).
    */
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'maiscorehub-top10/1.0',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep slow-path status values and token/user fields',
+  })
   @Get('qr-login/:attemptId')
   async pollLoginByQr(@Param('attemptId') attemptId: string) {
     try {
@@ -157,6 +205,11 @@ export class AuthController {
     }
   }
 
+  @ExternalApiCompat({
+    consumers: ['Airmai (iOS)'],
+    notes:
+      'Airmai sends trailing slash; keep refreshToken request and token rotation response',
+  })
   @Post('refresh')
   @HttpCode(200)
   async refresh(
@@ -169,6 +222,12 @@ export class AuthController {
     });
   }
 
+  @ExternalApiCompat({
+    consumers: ['Airmai (iOS)'],
+    stability: 'legacy',
+    notes:
+      'Legacy JWT upgrade endpoint actively used by Airmai (with trailing slash); do not remove',
+  })
   @Post('upgrade')
   @HttpCode(200)
   async upgrade(@Req() req: Request) {

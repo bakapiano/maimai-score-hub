@@ -18,6 +18,7 @@ import { CabinetScoreJobCreateBodySchema } from '@maimai-score-hub/shared';
 
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { CabinetScoreSyncService } from '../../modules/cabinet-score-sync/cabinet-score-sync.service';
+import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { decodeQrImage } from '../../common/qr-decode';
 
 type AuthedRequest = Request & { user?: { sub?: string } };
@@ -31,6 +32,17 @@ const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 export class MeCabinetScoreJobsController {
   constructor(private readonly jobs: CabinetScoreSyncService) {}
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'maiscorehub-top10/1.0',
+    ],
+    notes:
+      'Airmai sends trailing slash; accepts JSON { qrCode } or multipart image and returns 202',
+  })
   @Post()
   @HttpCode(202)
   @UseInterceptors(
@@ -80,6 +92,9 @@ export class MeCabinetScoreJobsController {
     return this.jobs.create(ownerUserId, qrCode.trim());
   }
 
+  @ExternalApiCompat({
+    consumers: ['rRanker-mobile/1.0'],
+  })
   @Get('active')
   async active(@Req() req: AuthedRequest) {
     const ownerUserId = req.user?.sub;
@@ -89,6 +104,17 @@ export class MeCabinetScoreJobsController {
     return this.jobs.getActiveOwned(ownerUserId);
   }
 
+  @ExternalApiCompat({
+    consumers: [
+      'Airmai (iOS)',
+      'rRanker-mobile/1.0',
+      'Dart/Flutter App',
+      'MarisaBot-maimai-sync/1.0',
+      'maiscorehub-top10/1.0',
+    ],
+    notes:
+      'Airmai sends trailing slash; keep status/stage/errorCode polling shape',
+  })
   @Get(':jobId')
   async get(@Req() req: AuthedRequest, @Param('jobId') jobId: string) {
     const ownerUserId = req.user?.sub;
