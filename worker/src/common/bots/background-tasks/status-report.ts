@@ -27,6 +27,7 @@ const FRIEND_LIST_CHANGE_REPORT_DEBOUNCE_MS = Number(
 );
 
 const lastReportedSnapshotKeys = new WeakMap<BotManager, string | null>();
+const inFlightFriendListRefreshes = new WeakMap<BotManager, Promise<void>>();
 
 export function createBotStatusReportTask(manager: BotManager): PeriodicTask {
   return {
@@ -44,7 +45,7 @@ export function createBotFriendListRefreshTask(
     name: "BotFriendListRefresh",
     intervalMs: WORKER_DEFAULTS.botFriendListRefreshIntervalMs,
     run: () => refreshBotFriendList(manager),
-    runImmediately: true,
+    initialDelayMs: WORKER_DEFAULTS.botFriendListRefreshInitialDelayMs,
   };
 }
 
@@ -133,6 +134,11 @@ export async function reportBotSnapshot(
 }
 
 export async function refreshBotFriendList(manager: BotManager): Promise<void> {
+  const existing = inFlightFriendListRefreshes.get(manager);
+  if (existing) {
+    return existing;
+  }
+
   const bot = manager.getBot();
   if (!bot || bot.expired) return;
 
@@ -141,16 +147,27 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
     return;
   }
 
+  const refreshPromise = (async () => {
+    try {
+      const list = await bot.client.friends.getFriendList();
+      recordFriendList(manager, list);
+      const refreshed = getFriendListSnapshot(manager) ?? {
+        friends: list,
+        updatedAt: new Date(),
+      };
+      await postSnapshotStatus(manager, bot, refreshed, {});
+    } catch (err) {
+      console.warn("[BotFriendListRefresh] Refresh failed:", err);
+    }
+  })();
+
+  inFlightFriendListRefreshes.set(manager, refreshPromise);
   try {
-    const list = await bot.client.friends.getFriendList();
-    recordFriendList(manager, list);
-    const refreshed = getFriendListSnapshot(manager) ?? {
-      friends: list,
-      updatedAt: new Date(),
-    };
-    await postSnapshotStatus(manager, bot, refreshed, {});
-  } catch (err) {
-    console.warn("[BotFriendListRefresh] Refresh failed:", err);
+    await refreshPromise;
+  } finally {
+    if (inFlightFriendListRefreshes.get(manager) === refreshPromise) {
+      inFlightFriendListRefreshes.delete(manager);
+    }
   }
 }
 

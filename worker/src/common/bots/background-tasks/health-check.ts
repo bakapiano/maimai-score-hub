@@ -10,7 +10,7 @@ export function createHealthCheckTask(
     name: "BotHealthCheck",
     intervalMs: WORKER_DEFAULTS.cookieHealthCheckIntervalMs,
     run: () => checkBotHealth(manager),
-    runImmediately: true,
+    initialDelayMs: WORKER_DEFAULTS.cookieHealthCheckInitialDelayMs,
   };
 }
 
