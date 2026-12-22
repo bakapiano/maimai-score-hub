@@ -18,6 +18,7 @@ const EXPECTED_METRIC_NAMES = [
   'msh_page_views_total',
   'msh_product_events_total',
   'msh_auth_login_total',
+  'msh_auth_register_total',
   'msh_cabinet_bind_total',
   'msh_prober_export_total',
   'msh_prober_export_duration_seconds',
@@ -65,6 +66,8 @@ function seedSampleMetrics(metrics: MetricsService): void {
   metrics.incProductEvent('score_export', 'frontend', 'browser');
   metrics.recordAuthLogin('password', 'success');
   metrics.recordAuthLogin('cabinet_qr', 'failed', 'qr_expired');
+  metrics.recordAuthRegister('cabinet_qr', 'success');
+  metrics.recordAuthRegister('dxnet_qr', 'failed', 'user_friend_request_timeout');
   metrics.recordCabinetBind('success');
   metrics.recordProberExport({
     provider: 'diving_fish',

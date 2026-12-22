@@ -50,9 +50,10 @@ export class AuthService {
       throw new BadRequestException('friendCode is required');
     }
 
-    const { user } = await this.users.findOrCreateByFriendCode({
+    const { user, created } = await this.users.findOrCreateByFriendCode({
       friendCode: normalized,
     });
+    const authFlow = created ? 'register' : 'login';
 
     console.log(this.skipAuth);
 
@@ -68,10 +69,11 @@ export class AuthService {
       const result = await this.createLoginJob(
         normalized,
         'accept_friend_request',
+        authFlow,
       );
       const botFriendCode = result.job.botUserFriendCode;
       if (!botFriendCode) {
-        this.metrics?.recordAuthLogin('dxnet_qr', 'failed', 'no_bot');
+        this.recordFriendAuthOutcome(authFlow, 'failed', 'no_bot');
         throw new BadRequestException('当前没有可用的 Bot');
       }
 
@@ -83,7 +85,11 @@ export class AuthService {
       };
     }
 
-    const result = await this.createLoginJob(normalized, 'send_friend_request');
+    const result = await this.createLoginJob(
+      normalized,
+      'send_friend_request',
+      authFlow,
+    );
 
     return { ...result, userId: user._id };
   }
@@ -91,16 +97,33 @@ export class AuthService {
   private async createLoginJob(
     friendCode: string,
     jobType: 'accept_friend_request' | 'send_friend_request',
+    authFlow: 'register' | 'login',
   ) {
     try {
-      return await this.jobs.create({ friendCode, jobType });
+      return await this.jobs.create({
+        friendCode,
+        jobType,
+        context: { authFlow },
+      });
     } catch (err) {
-      this.metrics?.recordAuthLogin(
-        'dxnet_qr',
+      this.recordFriendAuthOutcome(
+        authFlow,
         'failed',
         extractLoginJobErrorCode(err),
       );
       throw err;
+    }
+  }
+
+  private recordFriendAuthOutcome(
+    authFlow: 'register' | 'login',
+    outcome: 'success' | 'failed',
+    errorCode?: string,
+  ): void {
+    if (authFlow === 'register') {
+      this.metrics?.recordAuthRegister('dxnet_qr', outcome, errorCode);
+    } else {
+      this.metrics?.recordAuthLogin('dxnet_qr', outcome, errorCode);
     }
   }
 
@@ -131,7 +154,9 @@ export class AuthService {
       }
 
       const signed = await this.issueTokenForUser(user as never, meta);
-      this.metrics?.recordAuthLogin('dxnet_qr', 'success');
+      const authFlow =
+        job.context?.authFlow === 'register' ? 'register' : 'login';
+      this.recordFriendAuthOutcome(authFlow, 'success');
       this.dau?.recordActiveUser('login', user.friendCode);
       this.dau?.recordActiveUser('site', user.friendCode);
       return {
