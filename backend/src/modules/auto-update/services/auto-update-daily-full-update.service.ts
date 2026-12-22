@@ -602,13 +602,13 @@ export class AutoUpdateDailyFullUpdateService
     previousJobId?: string,
   ): Promise<void> {
     const terminal = task.attempts >= this.timing.dailyFullUpdateMaxAttempts;
+    const retryDelayMs =
+      this.timing.dailyFullUpdateRetryMs * Math.max(1, task.attempts);
     await this.pg.db
       .update(autoUpdateTasks)
       .set({
         status: terminal ? 'failed' : 'queued',
-        runAt: terminal
-          ? null
-          : new Date(now.getTime() + this.timing.dailyFullUpdateRetryMs),
+        runAt: terminal ? null : new Date(now.getTime() + retryDelayMs),
         lastError: error,
         metrics: {
           ...(task.metrics ?? {}),

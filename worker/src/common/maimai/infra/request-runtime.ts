@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "async_hooks";
 
 import { Agent, setGlobalDispatcher } from "undici";
 
-import { REQUEST_PRIORITY_BACKGROUND } from "./request-priority.ts";
+import { REQUEST_PRIORITY_MAINTENANCE } from "./request-priority.ts";
 import { RequestThrottle } from "./request-throttle.ts";
 
 export const UNDICI_CONNECTION_LIMIT = 32;
@@ -63,7 +63,7 @@ export class RequestRuntime {
   }
 
   getPriority(context: RequestContext): number {
-    return context.requestPriority ?? REQUEST_PRIORITY_BACKGROUND;
+    return context.requestPriority ?? REQUEST_PRIORITY_MAINTENANCE;
   }
 
   runInBatch<T>(fn: () => Promise<T>, label?: string): Promise<T> {
@@ -79,7 +79,7 @@ export class RequestRuntime {
   }
 
   waitForSlot(
-    priority = REQUEST_PRIORITY_BACKGROUND,
+    priority: number = REQUEST_PRIORITY_MAINTENANCE,
     signal?: AbortSignal,
   ): Promise<void> {
     return this.throttle.waitForSlot(priority, signal);
