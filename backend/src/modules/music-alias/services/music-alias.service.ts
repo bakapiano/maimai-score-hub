@@ -169,7 +169,7 @@ export class MusicAliasService {
         musicId,
         aliases: [...values.values()]
           .map((value) => value.alias)
-          .sort((left, right) => left.localeCompare(right)),
+          .sort((left, right) => left.localeCompare(right, 'zh-CN')),
       }));
     const response: MusicAliasListResponse = {
       revision: revisionMs ? new Date(revisionMs).toISOString() : null,

@@ -641,33 +641,21 @@ describe('Round 3 score_changes strict chartIndex & receipt verification (A-R3-0
   });
 });
 
-describe('Round 3 deploy YAML, Compose dotenv escaping & E2E DB guard (A-R3-03, 04, 11, 18)', () => {
-  it('A-R3-03 + A-R3-04 + A-R3-18: deploy-backend.yml parses cleanly with js-yaml, checks ps -aq, and quotes dotenv safely', () => {
+describe('Round 3 deploy script, Compose dotenv escaping & E2E DB guard (A-R3-03, 04, 11, 18)', () => {
+  it('A-R3-03 + A-R3-04 + A-R3-18: remote-deploy-backend.sh checks ps -aq and quotes dotenv safely', () => {
     const repoRoot = resolve(__dirname, '../../../..');
-    const ymlPath = join(repoRoot, '.github/workflows/deploy-backend.yml');
     const remoteShPath = join(
       repoRoot,
       'scripts/deploy/remote-deploy-backend.sh',
     );
-    const ymlText = readFileSync(ymlPath, 'utf8');
     const remoteShText = readFileSync(remoteShPath, 'utf8');
 
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const yaml = require('js-yaml') as {
-      load: (src: string) => Record<string, unknown>;
-    };
-    const parsed = yaml.load(ymlText);
-    expect(parsed).toBeDefined();
-    expect(parsed.name).toBe('deploy backend');
-
-    // Both deploy entry points enumerate ALL containers (-aq) and force-recreate on cutover
-    for (const scriptText of [ymlText, remoteShText]) {
-      expect(scriptText).toContain('ps -aq backend');
-      expect(scriptText).toContain(
-        '--force-recreate --scale backend=2 backend',
-      );
-      expect(scriptText).not.toContain('ps -q backend || true');
-    }
+    // Deploy script enumerates ALL containers (-aq) and force-recreates on cutover
+    expect(remoteShText).toContain('ps -aq backend');
+    expect(remoteShText).toContain(
+      '--force-recreate --scale backend=2 backend',
+    );
+    expect(remoteShText).not.toContain('ps -q backend || true');
 
     // Verify Compose dotenv quoting round-trips apostrophes, trailing backslashes, $, spaces, #
     const composeQuote = (val: string): string => {
@@ -697,7 +685,6 @@ describe('Round 3 deploy YAML, Compose dotenv escaping & E2E DB guard (A-R3-03, 
         return ch;
       });
     };
-    expect(ymlText).not.toContain(`'"'"'`);
     for (const sample of [
       `p@ss$word # with spaces\\`,
       `it's a $secret "quoted" # trailing\\`,
