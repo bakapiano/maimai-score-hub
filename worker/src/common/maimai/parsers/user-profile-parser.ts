@@ -48,9 +48,11 @@ export function parseUserProfile(html: string): UserProfile | null {
     /<img[^>]+src="([^"]+class\/class_rank[^"]*)"[^>]*class="p_l_10 h_35 f_l"/i,
   );
 
-  const awakeningCountStr = firstMatch(/icon_star\.png[\s\S]*?>×(\d+)/i);
+  const awakeningCountStr = firstMatch(
+    /icon_star\.png[\s\S]*?>\s*×\s*([\d,]+)/i,
+  );
   const awakeningCount = awakeningCountStr
-    ? parseInt(awakeningCountStr, 10)
+    ? parseInt(awakeningCountStr.replace(/,/g, ""), 10)
     : null;
 
   return {

@@ -80,9 +80,9 @@ export function parseFriendList(html: string): FriendInfo[] {
     );
     const classRankUrl = classRankMatch ? classRankMatch[1] : null;
 
-    const awakeningMatch = block.match(/icon_star\.png[\s\S]*?>×(\d+)/i);
+    const awakeningMatch = block.match(/icon_star\.png[\s\S]*?>\s*×\s*([\d,]+)/i);
     const awakeningCount = awakeningMatch
-      ? parseInt(awakeningMatch[1], 10)
+      ? parseInt(awakeningMatch[1].replace(/,/g, ""), 10)
       : null;
 
     results.push({
