@@ -1,8 +1,14 @@
 import { DXNET_PRIORITY } from '@maimai-score-hub/shared';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { and, eq, gt, inArray, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
+import { isProcessDraining } from '../../../common/lifecycle/shutdown-state';
 import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService } from '../../../common/pg/pg.service';
 import { ACTIVE_QUEUE_STATUSES, sdgbJobs } from '../../../common/pg/schema';
@@ -57,6 +63,11 @@ export class SdgbJobService {
     priority?: number;
     idempotencyKey?: string | null;
   }): Promise<SdgbJobView> {
+    if (isProcessDraining() || this.natsMusicScore.isShuttingDown?.()) {
+      throw new ServiceUnavailableException(
+        'Backend instance is draining; retry on healthy replica',
+      );
+    }
     const id = randomUUID();
     const now = new Date();
     const priority = input.priority ?? DXNET_PRIORITY.immediate;

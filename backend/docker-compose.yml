@@ -119,10 +119,10 @@ services:
     restart: unless-stopped
     extra_hosts:
       - 'host.docker.internal:host-gateway'
-    # Wait up to 60s for in-flight requests to drain on SIGTERM
-    # (NestJS enableShutdownHooks closes the http server but lets
-    # active connections finish).
-    stop_grace_period: 60s
+    # Wait up to 120s for in-flight HTTP requests and SDGB get_music_score /
+    # QR-login jobs to drain atomically (get_music -> logout -> persist) on
+    # SIGTERM before SIGKILL.
+    stop_grace_period: 120s
     deploy:
       replicas: 2
       update_config:

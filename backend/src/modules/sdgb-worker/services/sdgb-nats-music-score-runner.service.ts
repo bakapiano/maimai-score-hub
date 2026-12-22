@@ -20,6 +20,7 @@ import {
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
+import { markProcessDraining } from '../../../common/lifecycle/shutdown-state';
 import {
   PgService,
   type PgExecutor,
@@ -82,7 +83,7 @@ export class SdgbMusicScorePersistError extends Error {
 
 type SdgbJobPatch = Partial<NewSdgbJobRow>;
 
-const SDGB_LEASE_RENEW_INTERVAL_MS = 30_000;
+const SDGB_LEASE_RENEW_INTERVAL_MS = 15_000;
 const SDGB_RECOVERY_INTERVAL_MS = 15_000;
 const SDGB_RECOVERY_BUDGET_MS = 90_000;
 const SDGB_MIN_CLEANUP_BUDGET_MS = 5_000;
@@ -90,6 +91,16 @@ const SDGB_CLEANUP_MAX_TIMEOUT_MS = 20_000;
 const SDGB_QR_RECOVERY_MAX_AGE_MS = 2 * 60_000;
 const SDGB_LEGACY_LEASE_FALLBACK_MS = 5 * 60_000;
 const SDGB_RECOVERY_CLEANUP_BLOCK_MS = 15 * 60_000;
+const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 90_000;
+const EMERGENCY_SHUTDOWN_CLEANUP_BUDGET_MS = 15_000;
+
+function getShutdownDrainTimeoutMs(): number {
+  const raw = Number(process.env.SDGB_SHUTDOWN_DRAIN_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  return DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS;
+}
 
 export interface RecoverExpiredSdgbJobsOptions {
   now?: Date;
@@ -120,6 +131,7 @@ export class SdgbNatsMusicScoreRunnerService
   >();
   private recoveryTimer: NodeJS.Timeout | null = null;
   private recoveryRunning = false;
+  private shuttingDown = false;
 
   constructor(
     private readonly pg: PgService,
@@ -131,16 +143,140 @@ export class SdgbNatsMusicScoreRunnerService
   ) {}
 
   onModuleInit(): void {
+    // Run recovery immediately on startup so any interrupted sessions that had
+    // already logged in before a crash/restart are safely logged out right away.
+    void this.runScheduledRecovery();
     this.recoveryTimer = setInterval(() => {
       void this.runScheduledRecovery();
     }, SDGB_RECOVERY_INTERVAL_MS);
     this.recoveryTimer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    markProcessDraining();
     if (this.recoveryTimer) {
       clearInterval(this.recoveryTimer);
       this.recoveryTimer = null;
+    }
+
+    if (this.inFlight.size === 0) {
+      return;
+    }
+
+    const drainTimeoutMs = getShutdownDrainTimeoutMs();
+    this.logger.log(
+      `Draining ${this.inFlight.size} in-flight SDGB get_music_score job(s) before shutdown (timeout=${drainTimeoutMs}ms)...`,
+    );
+    await this.waitForInFlightDrain(drainTimeoutMs);
+
+    if (this.inFlight.size === 0) {
+      this.logger.log(
+        'All in-flight SDGB get_music_score jobs drained cleanly before shutdown',
+      );
+      return;
+    }
+
+    const remainingJobIds = [...this.inFlight.keys()];
+    this.logger.warn(
+      `SDGB shutdown drain timed out after ${drainTimeoutMs}ms with ${remainingJobIds.length} job(s) still active (${remainingJobIds.join(', ')}); running emergency logout/handoff`,
+    );
+    await this.emergencyHandoffInFlightJobs(remainingJobIds);
+  }
+
+  isShuttingDown(): boolean {
+    return this.shuttingDown;
+  }
+
+  getInFlightCount(): number {
+    return this.inFlight.size;
+  }
+
+  private async waitForInFlightDrain(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.inFlight.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        return;
+      }
+      const pending = [...this.inFlight.values()];
+      let timer: NodeJS.Timeout | null = null;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, remainingMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
+      }
+    }
+  }
+
+  private async emergencyHandoffInFlightJobs(jobIds: string[]): Promise<void> {
+    if (jobIds.length === 0) {
+      return;
+    }
+    const deadlineMs = Date.now() + EMERGENCY_SHUTDOWN_CLEANUP_BUDGET_MS;
+    try {
+      const activeRows = await this.pg.db
+        .select()
+        .from(sdgbJobs)
+        .where(
+          and(inArray(sdgbJobs.id, jobIds), eq(sdgbJobs.status, 'processing')),
+        )
+        .limit(jobIds.length);
+      for (const job of activeRows) {
+        if (!this.hasCleanupBudget(deadlineMs)) {
+          break;
+        }
+        const needsLogout = this.needsExecutionErrorCleanup(job, true);
+        if (needsLogout) {
+          try {
+            const cleanup = await this.runRecoveryCleanup(job, { deadlineMs });
+            await this.pg.db
+              .update(sdgbJobs)
+              .set({
+                cleanupStatus: cleanup.cleanupStatus,
+                cleanupErrorCode: cleanup.cleanupErrorCode,
+                cleanupUpdatedAt: new Date(),
+                cleanupBlockedUntil: cleanup.cleanupBlockedUntil,
+                ...(cleanup.lastWorkerId
+                  ? { lastWorkerId: cleanup.lastWorkerId }
+                  : {}),
+                // Expire lease immediately so a healthy replica finalizes right away.
+                leaseExpiresAt: sql`clock_timestamp()` as unknown as Date,
+                updatedAt: sql`clock_timestamp()` as unknown as Date,
+              })
+              .where(
+                and(eq(sdgbJobs.id, job.id), eq(sdgbJobs.status, 'processing')),
+              );
+            continue;
+          } catch (err) {
+            this.logger.warn(
+              `Emergency shutdown cleanup failed for SDGB job=${job.id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        }
+        // Expire lease immediately so another replica recovers without waiting 45s.
+        await this.pg.db
+          .update(sdgbJobs)
+          .set({
+            leaseExpiresAt: sql`clock_timestamp()` as unknown as Date,
+            updatedAt: sql`clock_timestamp()` as unknown as Date,
+          })
+          .where(
+            and(eq(sdgbJobs.id, job.id), eq(sdgbJobs.status, 'processing')),
+          );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Emergency SDGB shutdown handoff failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -744,7 +880,7 @@ export class SdgbNatsMusicScoreRunnerService
         claimedAt: sql`clock_timestamp()` as unknown as Date,
         executionToken,
         leaseExpiresAt:
-          sql`clock_timestamp() + interval '90 seconds'` as unknown as Date,
+          sql`clock_timestamp() + interval '45 seconds'` as unknown as Date,
         attempt: sql`${sdgbJobs.attempt} + 1`,
         updatedAt: sql`clock_timestamp()` as unknown as Date,
       })
@@ -769,7 +905,7 @@ export class SdgbNatsMusicScoreRunnerService
         .update(sdgbJobs)
         .set({
           leaseExpiresAt:
-            sql`clock_timestamp() + interval '90 seconds'` as unknown as Date,
+            sql`clock_timestamp() + interval '45 seconds'` as unknown as Date,
           updatedAt: sql`clock_timestamp()` as unknown as Date,
         })
         .where(
@@ -1044,7 +1180,7 @@ export class SdgbNatsMusicScoreRunnerService
     const set: SdgbJobPatch = {
       updatedAt: sql`clock_timestamp()` as unknown as Date,
       leaseExpiresAt:
-        sql`clock_timestamp() + interval '90 seconds'` as unknown as Date,
+        sql`clock_timestamp() + interval '45 seconds'` as unknown as Date,
     };
     if (ev.stage) {
       set.stage = ev.stage as SdgbJobStage;

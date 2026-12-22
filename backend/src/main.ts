@@ -4,6 +4,7 @@ import { createJsonBodyParser } from './common/http/json-body-parser';
 
 import type { AddressInfo } from 'net';
 import { AppModule } from './app.module';
+import { markProcessDraining } from './common/lifecycle/shutdown-state';
 import { BackendLoggerService } from './modules/observability/services/backend-logger.service';
 import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 import { NestFactory } from '@nestjs/core';
@@ -102,6 +103,11 @@ async function bootstrap() {
   // Without this, in-flight requests get killed at the 10s SIGKILL
   // grace window, which shows up as RST/ECONNRESET on the client
   // during deploys.
+  // Mark process draining immediately on SIGTERM/SIGINT so /health and new
+  // SDGB job / QR-login entrypoints return 503 for transparent nginx failover
+  // while onModuleDestroy() drains in-flight SDGB jobs atomically.
+  process.prependListener('SIGTERM', markProcessDraining);
+  process.prependListener('SIGINT', markProcessDraining);
   app.enableShutdownHooks();
 
   const openApiCandidates = [

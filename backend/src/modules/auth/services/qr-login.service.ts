@@ -4,10 +4,15 @@ import {
   OnModuleDestroy,
   OnModuleInit,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { and, asc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 
+import {
+  isProcessDraining,
+  markProcessDraining,
+} from '../../../common/lifecycle/shutdown-state';
 import { PgService } from '../../../common/pg/pg.service';
 import { qrLoginAttempts } from '../../../common/pg/schema';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
@@ -101,6 +106,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(QrLoginService.name);
   private reconcileTimer: NodeJS.Timeout | null = null;
   private reconcileRunning = false;
+  private readonly inFlightOperations = new Set<Promise<unknown>>();
 
   constructor(
     private readonly sdgb: SdgbJobDispatcher,
@@ -123,11 +129,54 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     this.reconcileTimer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
+    markProcessDraining();
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
+    if (this.inFlightOperations.size === 0) {
+      return;
+    }
+    const raw = Number(process.env.SDGB_SHUTDOWN_DRAIN_TIMEOUT_MS);
+    const timeoutMs =
+      Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 90_000;
+    this.logger.log(
+      `Draining ${this.inFlightOperations.size} in-flight QR-login operation(s) before shutdown (timeout=${timeoutMs}ms)...`,
+    );
+    const deadline = Date.now() + timeoutMs;
+    while (this.inFlightOperations.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        this.logger.warn(
+          `QR-login shutdown drain timed out with ${this.inFlightOperations.size} operation(s) still active`,
+        );
+        return;
+      }
+      let timer: NodeJS.Timeout | null = null;
+      try {
+        await Promise.race([
+          Promise.allSettled([...this.inFlightOperations]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, remainingMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
+      }
+    }
+  }
+
+  private trackInFlight<T>(promise: Promise<T>): Promise<T> {
+    this.inFlightOperations.add(promise);
+    const cleanup = () => {
+      this.inFlightOperations.delete(promise);
+    };
+    promise.then(cleanup, cleanup);
+    return promise;
   }
 
   /**
@@ -138,15 +187,22 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     qrCode: string,
     meta?: SessionMeta,
   ): Promise<QrLoginInitResult> {
+    if (isProcessDraining()) {
+      throw new ServiceUnavailableException(
+        'Backend instance is draining; retry on healthy replica',
+      );
+    }
     if (!qrCode || !qrCode.trim()) {
       throw new Error('qrCode required');
     }
 
     let scan: Awaited<ReturnType<SdgbJobDispatcher['scanQr']>>;
     try {
-      scan = await this.sdgb.scanQr(
-        { qrCode: qrCode.trim(), skipMusic: true },
-        { tag: `qr-login`, timeoutMs: 120_000 },
+      scan = await this.trackInFlight(
+        this.sdgb.scanQr(
+          { qrCode: qrCode.trim(), skipMusic: true },
+          { tag: `qr-login`, timeoutMs: 120_000 },
+        ),
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -210,23 +266,29 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       `QR-login slow path enqueued attemptId=${attemptId} cabinetUid=${identity.cabinetUserId} name=${identity.rivalName} rating=${identity.rating} bot=${identity.bot.friendCode}`,
     );
 
-    // Fire and forget — FE polls.
-    this.runSlowPath(attemptId, identity).catch((err) => {
-      this.metrics?.recordAuthRegister('cabinet_qr', 'failed', 'slow_path_failed');
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      this.logger.warn(
-        `QR-login slow path failed attemptId=${attemptId} purpose=login cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} bot=${identity.bot.friendCode} error=${errorMessage}`,
-      );
-      // Best effort: persist the failure so polling FE sees it.
-      this.pg.db
-        .update(qrLoginAttempts)
-        .set({
-          status: 'failed',
-          error: errorMessage,
-        })
-        .where(eq(qrLoginAttempts.id, attemptId))
-        .catch(() => {});
-    });
+    // Fire and forget — FE polls; tracked so graceful shutdown waits for landing.
+    void this.trackInFlight(
+      this.runSlowPath(attemptId, identity).catch((err) => {
+        this.metrics?.recordAuthRegister(
+          'cabinet_qr',
+          'failed',
+          'slow_path_failed',
+        );
+        const errorMessage = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `QR-login slow path failed attemptId=${attemptId} purpose=login cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} bot=${identity.bot.friendCode} error=${errorMessage}`,
+        );
+        // Best effort: persist the failure so polling FE sees it.
+        return this.pg.db
+          .update(qrLoginAttempts)
+          .set({
+            status: 'failed',
+            error: errorMessage,
+          })
+          .where(eq(qrLoginAttempts.id, attemptId))
+          .catch(() => {});
+      }),
+    );
 
     return { kind: 'async', attemptId };
   }
