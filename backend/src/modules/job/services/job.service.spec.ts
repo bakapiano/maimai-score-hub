@@ -1587,3 +1587,76 @@ describe('JobService Round 3/4 auto_update eligibility lock (C-R3-07, C-R4-02)',
     expect(jobQueue.enqueueWorkerJob).not.toHaveBeenCalled();
   });
 });
+
+describe('JobService bot friendsUpdatedAt 10m freshness window', () => {
+  it('accepts a 6m-old snapshot across both capacity and worker eligibility checks, and rejects >10m', () => {
+    const service = new JobService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const subject = service as unknown as {
+      hasFreshRelationshipCapacity(
+        bot: { friendCount: number | null; friendsUpdatedAt: string | null },
+        now: Date,
+      ): boolean;
+      assertV2RelationshipEligibility(
+        existing: Record<string, unknown>,
+        bot: Record<string, unknown>,
+      ): void;
+    };
+
+    const now = new Date();
+    const sixMinutesAgo = new Date(now.getTime() - 6 * 60_000).toISOString();
+    const elevenMinutesAgo = new Date(
+      now.getTime() - 11 * 60_000,
+    ).toISOString();
+
+    expect(
+      subject.hasFreshRelationshipCapacity(
+        { friendCount: 24, friendsUpdatedAt: sixMinutesAgo },
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      subject.hasFreshRelationshipCapacity(
+        { friendCount: 24, friendsUpdatedAt: elevenMinutesAgo },
+        now,
+      ),
+    ).toBe(false);
+
+    const existing = {
+      cabinetFriendship: { status: 'not_required' },
+    };
+    expect(() =>
+      subject.assertV2RelationshipEligibility(existing, {
+        friendCode: 'bot-a',
+        cabinetUserId: 123,
+        friendCount: 24,
+        friendsUpdatedAt: sixMinutesAgo,
+      }),
+    ).not.toThrow();
+    let caught: unknown;
+    try {
+      subject.assertV2RelationshipEligibility(existing, {
+        friendCode: 'bot-a',
+        cabinetUserId: 123,
+        friendCount: 24,
+        friendsUpdatedAt: elevenMinutesAgo,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toMatchObject({
+      response: { code: 'bot_ineligible', reason: 'snapshot_stale' },
+    });
+  });
+});
