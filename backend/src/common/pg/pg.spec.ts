@@ -92,6 +92,14 @@ describe('common/pg', () => {
     expect(calendarIdx?.sql).toContain(
       `WHERE "changed_fields" <> ARRAY['rating']::text[]`,
     );
+
+    const dropLegacyIdx = files.find(
+      (f) => f.name === '0011_drop_score_changes_legacy_timeline_idx.sql',
+    );
+    expect(dropLegacyIdx).toBeDefined();
+    expect(dropLegacyIdx?.sql).toContain(
+      'DROP INDEX IF EXISTS "public"."score_changes_friend_legacy_timeline_idx"',
+    );
   });
 });
 

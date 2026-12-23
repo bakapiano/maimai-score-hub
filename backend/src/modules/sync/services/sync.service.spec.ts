@@ -936,7 +936,7 @@ describe('SyncService current-catalog rating', () => {
 });
 
 describe('SyncService initial score commit & changed-only UPSERT', () => {
-  it('creates sync_states, upserts user_scores with achievement int, inserts score_changes, updates rating, and refreshes Redis', async () => {
+  it('creates sync_states, upserts user_scores with achievement int, skips initial score_changes, updates rating, and refreshes Redis', async () => {
     const harness = createHarness({ state: null, withRedis: true });
     const result = await harness.service.createFromUserMusic({
       friendCode: '634142510810999',
@@ -967,31 +967,11 @@ describe('SyncService initial score commit & changed-only UPSERT', () => {
     });
     expect(result?.scores[0].observedAt).toBeInstanceOf(Date);
     expect(harness.userScoreUpsertBatches[0][0].achievement).toBe(1005000);
-    expect(harness.scoreChangeBatches).toHaveLength(1);
+    expect(harness.scoreChangeBatches).toHaveLength(0);
     expect(harness.ratingUpdates).toEqual([
       { rating: getRating(13.5, 100.5, 'app'), scoreVersion: 0 },
     ]);
     expect(harness.redis!.setJson).toHaveBeenCalledTimes(1);
-
-    const inserted = harness.scoreChangeBatches[0][0];
-    expect(inserted).toMatchObject({
-      sourceType: 'cabinet_qr_update',
-      sourceId: 'cabinet-job',
-      beforeScoreVersion: null,
-      afterScoreVersion: 0,
-      before: {},
-      after: {
-        score: '100.5000%',
-        dxScore: '1234',
-        fc: 'app',
-        fs: 'fdxp',
-      },
-      achievementDelta: 100.5,
-      dxScoreDelta: 1234,
-      fcRankDelta: 4,
-      fsRankDelta: 4,
-      changedFields: ['newChart', 'score', 'dxScore', 'fc', 'fs', 'rating'],
-    });
   });
 
   it('upserts ONLY changed/observed charts without rewriting untouched user_scores rows', async () => {
@@ -1112,10 +1092,7 @@ describe('SyncService manual score updates', () => {
         }),
       ]),
     );
-    expect(harness.scoreChangeBatches[0][0]).toMatchObject({
-      sourceType: 'manual_score_update',
-      sourceId: result.sourceId,
-    });
+    expect(harness.scoreChangeBatches).toHaveLength(0);
   });
 
   it('uses the last provided value for each field across duplicate charts', async () => {
@@ -1832,7 +1809,7 @@ describe('SyncService score change details', () => {
     );
   });
 
-  it('chunks large initial score diffs and user_scores upserts into batches of 500', async () => {
+  it('chunks large user_scores upserts and post-baseline score diffs into batches of 500', async () => {
     const now = new Date('2026-07-01T00:00:00Z');
     const musicRows: MusicRow[] = Array.from({ length: 501 }, (_, index) => {
       const id = 1000 + index;
@@ -1860,6 +1837,24 @@ describe('SyncService score change details', () => {
           musicId: Number(row.id),
           achievement: 990000,
           dxScore: 1000,
+        }),
+      ),
+    });
+
+    expect(harness.userScoreUpsertBatches.map((b) => b.length)).toEqual([
+      500, 1,
+    ]);
+    expect(harness.scoreChangeBatches).toHaveLength(0);
+
+    harness.userScoreUpsertBatches.length = 0;
+    await harness.service.createFromUserMusic({
+      friendCode: '634142510810999',
+      sourceId: 'large-update-sync',
+      musicDetails: musicRows.map((row) =>
+        cabinetDetail({
+          musicId: Number(row.id),
+          achievement: 995000,
+          dxScore: 1010,
         }),
       ),
     });
@@ -3000,7 +2995,7 @@ describe('SyncService per-chart playCount persistence', () => {
     expect(playCountOnly?.scoreVersion).toBe(1);
     expect(playCountOnly?.scores[0].playCount).toBe(15);
     expect(playCountOnly?.scores[0].observedAt).toEqual(initialObservedAt);
-    expect(harness.scoreChangeBatches).toHaveLength(1);
+    expect(harness.scoreChangeBatches).toHaveLength(0);
 
     const latestCached =
       await harness.service.getLatestWithScores('634142510810999');

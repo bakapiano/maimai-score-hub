@@ -191,9 +191,6 @@ export const scoreChanges = pgTable(
       t.observedAt.desc(),
       t.id.desc(),
     ),
-    index('score_changes_friend_legacy_timeline_idx')
-      .on(t.friendCode, t.observedAt.desc(), t.legacyObjectId.desc())
-      .where(sql`legacy_object_id IS NOT NULL`),
     index('score_changes_friend_chart_idx').on(
       t.friendCode,
       t.musicId,
