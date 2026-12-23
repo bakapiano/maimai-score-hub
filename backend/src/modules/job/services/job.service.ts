@@ -15,7 +15,9 @@ import {
 import {
   BadRequestException,
   ConflictException,
+  forwardRef,
   GoneException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -48,6 +50,7 @@ import {
   type JobRow,
   type NewJobRow,
 } from '../../../common/pg/schema';
+import { AutoUpdateActivityService } from '../../auto-update/services/auto-update-activity.service';
 import {
   BotStatusService,
   type BotStatus,
@@ -242,6 +245,9 @@ export class JobService implements OnModuleInit {
     private readonly music: MusicService,
     @Optional() private readonly metrics?: MetricsService,
     @Optional() private readonly dau?: DauService,
+    @Optional()
+    @Inject(forwardRef(() => AutoUpdateActivityService))
+    private readonly autoUpdateActivity?: AutoUpdateActivityService,
   ) {}
 
   onModuleInit(): void {
@@ -1874,9 +1880,18 @@ export class JobService implements OnModuleInit {
     if (
       updated.status === 'completed' &&
       updated.jobType === 'update_score' &&
-      !autoUpdate
+      updated.friendCode
     ) {
-      this.dau?.recordActiveUser('sync', updated.friendCode);
+      if (!autoUpdate) {
+        this.dau?.recordActiveUser('sync', updated.friendCode);
+      }
+      void this.autoUpdateActivity
+        ?.clearDxnetFriendCooldown(updated.friendCode)
+        .catch((err: unknown) => {
+          this.logger.warn(
+            `Failed to clear auto-update friend-limit cooldown fc=${updated.friendCode}: ${errorMessage(err)}`,
+          );
+        });
     }
     if (
       updated.status === 'failed' &&

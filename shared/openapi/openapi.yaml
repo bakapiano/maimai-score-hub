@@ -297,6 +297,7 @@ paths:
                         type: string
                         enum:
                           - cabinet_bot_unavailable
+                          - cabinet_friend_limit_reached
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
@@ -505,6 +506,7 @@ paths:
                         type: string
                         enum:
                           - cabinet_bot_unavailable
+                          - cabinet_friend_limit_reached
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
@@ -3614,6 +3616,7 @@ paths:
                         type: string
                         enum:
                           - cabinet_bot_unavailable
+                          - cabinet_friend_limit_reached
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
@@ -3829,6 +3832,7 @@ paths:
                     type: string
                     enum:
                       - cabinet_bot_unavailable
+                      - cabinet_friend_limit_reached
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
@@ -4006,6 +4010,7 @@ paths:
                         type: string
                         enum:
                           - cabinet_bot_unavailable
+                          - cabinet_friend_limit_reached
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
@@ -4240,6 +4245,7 @@ paths:
                         type: string
                         enum:
                           - cabinet_bot_unavailable
+                          - cabinet_friend_limit_reached
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
@@ -4416,6 +4422,7 @@ paths:
                     type: string
                     enum:
                       - cabinet_bot_unavailable
+                      - cabinet_friend_limit_reached
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
@@ -4639,6 +4646,7 @@ paths:
                   type: string
                   enum:
                     - cabinet_bot_unavailable
+                    - cabinet_friend_limit_reached
                     - cabinet_friendship_failed
                     - cabinet_friendship_unconfirmed
                     - job_deadline_exceeded
@@ -4757,6 +4765,7 @@ paths:
                     type: string
                     enum:
                       - cabinet_bot_unavailable
+                      - cabinet_friend_limit_reached
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
@@ -6609,6 +6618,13 @@ paths:
             enum:
               - jpeg
               - png
+        - name: delivery
+          in: query
+          schema:
+            type: string
+            enum:
+              - url
+              - redirect
       operationId: scoreExport.history
       responses:
         "200":

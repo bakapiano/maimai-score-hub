@@ -60,6 +60,7 @@ import { runTimeBudgetedBatch } from './time-budgeted-batch';
 const SCHEDULER_VERSION = 'rival-first-v1';
 const SETTLED_FULL_UPDATE_SOURCE = 'auto_update_settled_full_update';
 const SETTLED_FULL_UPDATE_TASK_TYPE = 'settled_full_update' as const;
+const DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS = 72 * 60 * 60_000;
 const SYNC_STATE_CHUNK_SIZE = 1000;
 
 type AutoUpdateProbeResult = {
@@ -360,6 +361,10 @@ export class AutoUpdateSchedulerService
             isNull(autoUpdateProbeStates.backoffUntil),
             lte(autoUpdateProbeStates.backoffUntil, now),
           ),
+          or(
+            isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
+            lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
+          ),
         ),
       )
       .orderBy(asc(autoUpdateProbeStates.nextRivalProbeAt))
@@ -379,6 +384,10 @@ export class AutoUpdateSchedulerService
           or(
             isNull(autoUpdateProbeStates.backoffUntil),
             lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+          or(
+            isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
+            lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
           ),
         ),
       )
@@ -401,6 +410,10 @@ export class AutoUpdateSchedulerService
           or(
             isNull(autoUpdateProbeStates.backoffUntil),
             lte(autoUpdateProbeStates.backoffUntil, now),
+          ),
+          or(
+            isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
+            lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
           ),
         ),
       )
@@ -472,6 +485,7 @@ export class AutoUpdateSchedulerService
         fastFcfsErrorCount: 0,
         pendingSettledDiffs: [],
         settledErrorCount: 0,
+        dxnetFriendBlockedUntil: null,
         backoffUntil: null,
       }));
       await this.pg.db
@@ -833,6 +847,7 @@ export class AutoUpdateSchedulerService
           .update(autoUpdateProbeStates)
           .set({
             settledErrorCount: 0,
+            dxnetFriendBlockedUntil: null,
             schedulerVersion: SCHEDULER_VERSION,
           })
           .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
@@ -840,6 +855,18 @@ export class AutoUpdateSchedulerService
       return true;
     }
     if (job.status === 'failed' || job.status === 'canceled') {
+      if (
+        job.status === 'failed' &&
+        job.errorCode === 'cabinet_friend_limit_reached'
+      ) {
+        await this.skipFriendLimitBlockedSettledTask(
+          task,
+          now,
+          job.error ?? 'cabinet_friend_limit_reached',
+          job.id,
+        );
+        return true;
+      }
       await this.failSettledFullUpdateTask(
         task,
         now,
@@ -873,6 +900,64 @@ export class AutoUpdateSchedulerService
           eq(autoUpdateTasks.status, 'processing'),
         ),
       );
+  }
+
+  private async skipFriendLimitBlockedSettledTask(
+    task: AutoUpdateTaskRow,
+    now: Date,
+    error: string,
+    previousJobId?: string,
+  ): Promise<void> {
+    const cooldownMs =
+      this.timing.dxnetFriendLimitCooldownMs ??
+      DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS;
+    const blockedUntil = new Date(now.getTime() + cooldownMs);
+    const transitioned = await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'canceled',
+          runAt: null,
+          lastError: error,
+          metrics: {
+            ...(task.metrics ?? {}),
+            jobId: null,
+            ...(previousJobId ? { previousJobId } : {}),
+            outcome: 'skipped_friend_limit',
+            blockedUntil: blockedUntil.toISOString(),
+          },
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return false;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          dxnetFriendBlockedUntil: blockedUntil,
+          pendingFullUpdateAt: null,
+          pendingSettledDiffs: [],
+          settledErrorCount: 0,
+          pendingFastFcfsDiffs: [],
+          pendingFastApDiffs: [],
+          nextFastFcfsAt: null,
+          fastFcfsErrorCount: 0,
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+      return true;
+    });
+    if (transitioned) {
+      this.logger.warn(
+        `settled full update skipped due to target friend limit fc=${task.friendCode} blockedUntil=${blockedUntil.toISOString()}`,
+      );
+    }
   }
 
   private async failSettledFullUpdateTask(

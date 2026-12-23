@@ -431,25 +431,89 @@ function SyncMethodAlerts({
   syncMethod,
   dxnetError,
   syncStatusError,
+  syncStatusErrorCode,
+  dxnetSyncing,
+  hasCabinetUserId,
+  onRetryDxnet,
+  onFallbackManualFriend,
+  onSwitchToCabinetQr,
   cabinetError,
   cabinetStatusError,
 }: {
   syncMethod: SyncMethod;
   dxnetError: string | null;
   syncStatusError?: string | null;
+  syncStatusErrorCode?: JobStatus["errorCode"];
+  dxnetSyncing: boolean;
+  hasCabinetUserId: boolean;
+  onRetryDxnet: () => void;
+  onFallbackManualFriend: () => void;
+  onSwitchToCabinetQr: () => void;
   cabinetError: string | null;
   cabinetStatusError?: CabinetScoreJob["error"] | null;
 }) {
+  const isFriendLimitReached =
+    syncStatusErrorCode === "cabinet_friend_limit_reached";
+
   return (
     <>
       {syncMethod === "dxnet_bot" && dxnetError && (
         <Alert color="red">{dxnetError}</Alert>
       )}
-      {syncMethod === "dxnet_bot" && syncStatusError && (
-        <Alert color="red" variant="light" title="错误" radius="md">
-          {syncStatusError}
-        </Alert>
-      )}
+      {syncMethod === "dxnet_bot" &&
+        syncStatusError &&
+        (isFriendLimitReached ? (
+          <Alert
+            color="orange"
+            variant="light"
+            icon={<IconAlertTriangle size={18} />}
+            title="自动加好友失败（好友数可能已满 100 人）"
+            radius="md"
+          >
+            <Stack gap="xs">
+              <Text size="sm">
+                无法通过机台接口自动加为好友，通常是因为你的舞萌 DX
+                好友列表已满（上限 100
+                人）。请先在微信「舞萌｜中二」公众号删除 1 位好友后点击重试。
+              </Text>
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  size="xs"
+                  variant="filled"
+                  color="orange"
+                  disabled={dxnetSyncing}
+                  onClick={onRetryDxnet}
+                >
+                  重试更新
+                </Button>
+                <Button
+                  size="xs"
+                  variant="light"
+                  color="blue"
+                  disabled={dxnetSyncing}
+                  onClick={onFallbackManualFriend}
+                >
+                  改用手动加好友
+                </Button>
+                {hasCabinetUserId && (
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    color="gray"
+                    disabled={dxnetSyncing}
+                    onClick={onSwitchToCabinetQr}
+                  >
+                    改用二维码直接更新
+                  </Button>
+                )}
+              </Group>
+            </Stack>
+          </Alert>
+        ) : (
+          <Alert color="red" variant="light" title="错误" radius="md">
+            {syncStatusError}
+          </Alert>
+        ))}
       {syncMethod === "cabinet_qr" && cabinetError && (
         <Alert color="red">{cabinetError}</Alert>
       )}
@@ -782,6 +846,21 @@ export default function SyncPage() {
     setSyncJobId(res.jobId);
     setSyncStatus(res.job);
   }, [clearPreviousDxnetJob, token]);
+
+  const startManualFriendshipFallback = useCallback(async () => {
+    if (!token || !profile?.friendCode) {
+      return;
+    }
+    clearPreviousDxnetJob();
+    setDxnetSyncing(true);
+    try {
+      await startFriendshipJob();
+    } catch (error) {
+      setDxnetSyncing(false);
+      const message = error instanceof Error ? error.message : "未知错误";
+      setDxnetError(`创建手动加好友任务失败: ${message}`);
+    }
+  }, [clearPreviousDxnetJob, profile?.friendCode, startFriendshipJob, token]);
 
   const startCabinetSync = useCallback(
     async (payload: string | FormData) => {
@@ -1251,6 +1330,19 @@ export default function SyncPage() {
                       syncMethod={syncMethod}
                       dxnetError={dxnetError}
                       syncStatusError={syncStatus?.error}
+                      syncStatusErrorCode={syncStatus?.errorCode}
+                      dxnetSyncing={dxnetSyncing}
+                      hasCabinetUserId={Boolean(profile?.hasCabinetUserId)}
+                      onRetryDxnet={() => {
+                        void startSync();
+                      }}
+                      onFallbackManualFriend={() => {
+                        void startManualFriendshipFallback();
+                      }}
+                      onSwitchToCabinetQr={() => {
+                        setSyncMethodSwitchCount((count) => count + 1);
+                        setSyncMethod("cabinet_qr");
+                      }}
                       cabinetError={cabinetError}
                       cabinetStatusError={cabinetStatus?.error}
                     />

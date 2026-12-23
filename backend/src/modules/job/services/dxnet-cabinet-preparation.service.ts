@@ -7,6 +7,7 @@ import {
   ConflictException,
   GoneException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
@@ -27,8 +28,12 @@ import type { SdgbJobView } from '../../sdgb-worker/services/sdgb-job.view';
 import { DxnetBotAssignmentBusyException } from '../dxnet-job.exceptions';
 import { JobFriendshipService } from './job-friendship.service';
 
+const BOT_FRIEND_LIMIT_THRESHOLD = 95;
+
 @Injectable()
 export class DxnetCabinetPreparationService {
+  private readonly logger = new Logger(DxnetCabinetPreparationService.name);
+
   constructor(
     private readonly pg: PgService,
     private readonly friendship: JobFriendshipService,
@@ -106,7 +111,12 @@ export class DxnetCabinetPreparationService {
         timeoutMs: 90_000,
         idempotencyKey,
       });
-      return this.applyTerminal(job, body.execution, terminal);
+      return this.applyTerminal(
+        job,
+        body.execution,
+        terminal,
+        bot.friendCount ?? null,
+      );
     } catch (error) {
       if (
         error instanceof ConflictException ||
@@ -235,19 +245,42 @@ export class DxnetCabinetPreparationService {
     job: JobRow,
     execution: PrepareCabinetFriendshipBody['execution'],
     terminal: SdgbJobView,
+    botFriendCount: number | null,
   ): Promise<{ status: CabinetFriendshipStatus }> {
     let status: CabinetFriendshipStatus;
     let errorCode: DxnetJobErrorCode | null = null;
+    let failureMessage: string | null = terminal.error ?? null;
+    let returnCode1: number | null = null;
+    let returnCode2: number | null = null;
+
     if (terminal.status === 'completed') {
       const code1 = terminal.result?.returnCode1;
       const code2 = terminal.result?.returnCode2;
-      status =
-        Number.isInteger(code1) &&
-        Number(code1) >= 0 &&
-        Number.isInteger(code2) &&
-        Number(code2) >= 0
-          ? 'ready'
-          : 'uncertain';
+      returnCode1 = Number.isInteger(code1) ? Number(code1) : null;
+      returnCode2 = Number.isInteger(code2) ? Number(code2) : null;
+
+      if (returnCode1 !== null && returnCode1 > 0) {
+        status = 'ready';
+      } else if (returnCode1 === 0 && returnCode2 === 0) {
+        const botNearLimit =
+          typeof botFriendCount === 'number' &&
+          botFriendCount >= BOT_FRIEND_LIMIT_THRESHOLD;
+        status = 'failed';
+        if (botNearLimit) {
+          errorCode = 'cabinet_friendship_failed';
+          failureMessage =
+            'Bot 好友数量接近上限，机台自动加好友失败，请稍后重试';
+        } else {
+          errorCode = 'cabinet_friend_limit_reached';
+          failureMessage =
+            '机台自动加好友失败：你的舞萌 DX 好友列表可能已满（上限 100 人），请清理至少 1 位好友后重试';
+        }
+        this.logger.warn(
+          `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=${returnCode1} rc2=${returnCode2} errorCode=${errorCode}`,
+        );
+      } else {
+        status = 'uncertain';
+      }
     } else if (
       terminal.outcomeUnknown ||
       terminal.failureClass === 'outcome_unknown' ||
@@ -257,11 +290,14 @@ export class DxnetCabinetPreparationService {
     } else {
       status = 'failed';
       errorCode = 'cabinet_friendship_failed';
+      failureMessage =
+        terminal.error ?? 'Cabinet friendship preparation failed';
     }
 
     const cfPatch = JSON.stringify({
       status,
-      lastError: terminal.error ?? null,
+      lastError: failureMessage,
+      ...(terminal.status === 'completed' ? { returnCode1, returnCode2 } : {}),
     });
     const set: Partial<NewJobRow> = {
       cabinetFriendship:
@@ -271,7 +307,7 @@ export class DxnetCabinetPreparationService {
     if (status === 'failed') {
       set.status = 'failed';
       set.errorCode = errorCode;
-      set.error = terminal.error ?? 'Cabinet friendship preparation failed';
+      set.error = failureMessage ?? 'Cabinet friendship preparation failed';
       set.runAt = null;
     }
 
