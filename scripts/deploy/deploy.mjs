@@ -458,6 +458,9 @@ function main() {
     } else if (target === "observability") {
       deployedState = checkGitState(["deploy/observability/vlg"], allowDirty, allowUnmerged);
       const { release } = deployedState;
+      if (!skipChecks) {
+        run(process.execPath, [path.join(REPO_ROOT, "scripts", "check-observability.mjs")]);
+      }
 
       const archiveName = `maimai-vlg-${release}.tgz`;
       const localArchive = path.join(tmpDir, archiveName);

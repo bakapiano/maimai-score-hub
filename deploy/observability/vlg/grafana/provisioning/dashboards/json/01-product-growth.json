@@ -9,7 +9,7 @@
   ],
   "timezone": "Asia/Shanghai",
   "schemaVersion": 39,
-  "version": 13,
+  "version": 14,
   "refresh": "1m",
   "editable": true,
   "graphTooltip": 1,
@@ -460,13 +460,14 @@
     },
     {
       "id": 5,
-      "type": "timeseries",
-      "title": "DAU 增长柱状图（全站 / 成绩 / 更新）",
-      "description": "按顶部聚合粒度（$bucket）取区间峰值，以分组柱状图展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
+      "type": "barchart",
+      "title": "DAU 每日增长柱状图（近 14 天 · 按天聚合）",
+      "description": "固定按天聚合、固定展示近 14 天（不受顶部 24h lookback 与聚合粒度影响），并排柱状图展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
+      "timeFrom": "14d",
       "gridPos": {
         "h": 6,
         "w": 12,
@@ -474,6 +475,16 @@
         "y": 6
       },
       "options": {
+        "orientation": "vertical",
+        "xField": "Time",
+        "xTickLabelRotation": -45,
+        "xTickLabelMaxLength": 10,
+        "showValue": "never",
+        "stacking": "none",
+        "groupWidth": 0.78,
+        "barWidth": 0.85,
+        "barRadius": 0.08,
+        "fullHighlight": false,
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
@@ -489,27 +500,39 @@
           ]
         }
       },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "Time",
+            "mode": "outer"
+          }
+        }
+      ],
       "fieldConfig": {
         "defaults": {
           "unit": "locale",
           "decimals": 0,
           "min": 0,
           "custom": {
-            "drawStyle": "bars",
             "lineWidth": 0,
-            "fillOpacity": 80,
-            "gradientMode": "none",
-            "barAlignment": 0,
-            "barWidthFactor": 0.7,
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "showPoints": "never",
-            "spanNulls": false
+            "fillOpacity": 85,
+            "gradientMode": "none"
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:MM/DD"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -560,33 +583,34 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(max_over_time(msh_dau_users{type=\"site\"}[$bucket]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"site\"}[1d]))",
           "legendFormat": "全站 (Site)",
-          "interval": "$bucket"
+          "interval": "1d"
         },
         {
           "refId": "B",
-          "expr": "max(max_over_time(msh_dau_users{type=\"score\"}[$bucket]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"score\"}[1d]))",
           "legendFormat": "成绩 (Score)",
-          "interval": "$bucket"
+          "interval": "1d"
         },
         {
           "refId": "C",
-          "expr": "max(max_over_time(msh_dau_users{type=\"sync\"}[$bucket]))",
+          "expr": "max(max_over_time(msh_dau_users{type=\"sync\"}[1d]))",
           "legendFormat": "更新 (Sync)",
-          "interval": "$bucket"
+          "interval": "1d"
         }
       ]
     },
     {
       "id": 6,
       "type": "timeseries",
-      "title": "总用户增长曲线（累计 + 每日新增）",
-      "description": "左轴为每日总注册用户累计曲线，右轴为每日净增用户柱状图（固定按天聚合）。",
+      "title": "总用户增长曲线（近 14 天 · 累计 + 每日新增）",
+      "description": "固定按天聚合、固定展示近 14 天（不受顶部 24h lookback 影响）：左轴为每日总注册用户累计曲线，右轴为每日净增用户柱状图。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
       },
+      "timeFrom": "14d",
       "gridPos": {
         "h": 6,
         "w": 12,
