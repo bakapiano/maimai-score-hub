@@ -53,6 +53,29 @@ jobs:
           test -s dist/.well-known/assetlinks.json
           node -e "JSON.parse(require('fs').readFileSync('dist/.well-known/assetlinks.json', 'utf8'))"
 
+      - name: Verify iOS PWA splash screens
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const html = fs.readFileSync("dist/index.html", "utf8");
+            const links = [...html.matchAll(/<link\s+rel="apple-touch-startup-image"[^>]*href="([^"]+)"[^>]*>/g)];
+            if (links.length < 60) {
+              throw new Error(`Expected >=60 apple-touch-startup-image links, got ${links.length}`);
+            }
+            for (const match of links) {
+              const href = match[1];
+              const idx = href.indexOf("/assets/");
+              if (idx < 0) throw new Error(`Splash href not under /assets/: ${href}`);
+              const relPath = href.slice(idx + 1);
+              const fullPath = path.join("dist", relPath);
+              if (!fs.existsSync(fullPath) || fs.statSync(fullPath).size === 0) {
+                throw new Error(`Missing splash asset: ${fullPath}`);
+              }
+            }
+            console.log(`Verified ${links.length} iOS splash links and matching dist/assets PNGs.`);
+          '
+
       - name: Upload hidden sourcemaps (private CI artifact)
         uses: actions/upload-artifact@v4
         with:
