@@ -1,0 +1,139 @@
+name: update iOS splash devices
+
+on:
+  schedule:
+    # 1st of every month at 02:00 UTC (10:00 CST)
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run update check, build, and verification without opening or merging a PR"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-ios-splash-devices
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH_NAME: chore/update-ios-splash-devices
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install shared dependencies & build shared
+        run: |
+          npm --prefix shared install
+          npm --prefix shared run build
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install --install-links=true
+
+      - name: Check & upgrade @vite-pwa/assets-generator
+        id: upgrade
+        working-directory: frontend
+        run: |
+          BEFORE_VER=$(node -p "require('./node_modules/@vite-pwa/assets-generator/package.json').version")
+          BEFORE_DEVICES=$(node --input-type=module -e "import { AllAppleDeviceNames } from '@vite-pwa/assets-generator/config'; console.log(AllAppleDeviceNames.length)")
+          npm install --save-dev @vite-pwa/assets-generator@latest --install-links=true
+          AFTER_VER=$(node -p "require('./node_modules/@vite-pwa/assets-generator/package.json').version")
+          AFTER_DEVICES=$(node --input-type=module -e "import { AllAppleDeviceNames } from '@vite-pwa/assets-generator/config'; console.log(AllAppleDeviceNames.length)")
+
+          echo "before_version=$BEFORE_VER" >> "$GITHUB_OUTPUT"
+          echo "after_version=$AFTER_VER" >> "$GITHUB_OUTPUT"
+          echo "before_devices=$BEFORE_DEVICES" >> "$GITHUB_OUTPUT"
+          echo "after_devices=$AFTER_DEVICES" >> "$GITHUB_OUTPUT"
+
+          if git diff --quiet -- package.json package-lock.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No update available (@vite-pwa/assets-generator@$AFTER_VER, $AFTER_DEVICES Apple devices)."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Updated @vite-pwa/assets-generator: $BEFORE_VER ($BEFORE_DEVICES devices) -> $AFTER_VER ($AFTER_DEVICES devices)."
+          fi
+
+      - name: Run frontend tests & production build
+        if: steps.upgrade.outputs.changed == 'true' || github.event.inputs.dry_run == 'true'
+        working-directory: frontend
+        run: |
+          npm test
+          npm run build
+
+      - name: Verify generated iOS splash links & PNG assets
+        if: steps.upgrade.outputs.changed == 'true' || github.event.inputs.dry_run == 'true'
+        working-directory: frontend
+        run: |
+          test -s dist/.well-known/assetlinks.json
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const html = fs.readFileSync("dist/index.html", "utf8");
+            const links = [...html.matchAll(/<link\s+rel="apple-touch-startup-image"[^>]*href="([^"]+)"[^>]*>/g)];
+            if (links.length < 60) {
+              throw new Error(`Expected >=60 apple-touch-startup-image links, got ${links.length}`);
+            }
+            for (const match of links) {
+              const href = match[1];
+              const idx = href.indexOf("/assets/");
+              if (idx < 0) throw new Error(`Splash href not under /assets/: ${href}`);
+              const fullPath = path.join("dist", href.slice(idx + 1));
+              if (!fs.existsSync(fullPath) || fs.statSync(fullPath).size === 0) {
+                throw new Error(`Missing splash asset: ${fullPath}`);
+              }
+            }
+            console.log(`Verified ${links.length} iOS splash links and matching dist/assets PNGs.`);
+          '
+
+      - name: Open PR and auto-merge on green build
+        if: steps.upgrade.outputs.changed == 'true' && github.event.inputs.dry_run != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH_NAME"
+          git add frontend/package.json frontend/package-lock.json
+          git commit -m "chore(pwa): bump @vite-pwa/assets-generator to ${{ steps.upgrade.outputs.after_version }}"
+          git push --force-with-lease origin "$BRANCH_NAME"
+
+          PR_TITLE="chore(pwa): update iOS splash devices (@vite-pwa/assets-generator@${{ steps.upgrade.outputs.after_version }})"
+          PR_BODY=$(printf '%s\n' \
+            'Automated monthly update of `@vite-pwa/assets-generator` to keep iOS PWA `apple-touch-startup-image` device dimensions synced with Apple HIG.' \
+            '' \
+            '- Package: `@vite-pwa/assets-generator` `${{ steps.upgrade.outputs.before_version }}` -> `${{ steps.upgrade.outputs.after_version }}`' \
+            '- Apple device profiles: `${{ steps.upgrade.outputs.before_devices }}` -> `${{ steps.upgrade.outputs.after_devices }}`' \
+            '- Verified in workflow: `frontend` unit tests, `tsc -b && vite build`, and `dist/index.html` + `dist/assets/apple-splash-*.png` integrity check.' \
+            '- Production rollout remains manual (`npm run deploy:frontend`); splash PNGs serve automatically via origin-pull CDN (`cdn.maiscorehub.bakapiano.com/assets/`).')
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+            PR_NUM="$EXISTING_PR"
+          else
+            PR_URL=$(gh pr create --base main --head "$BRANCH_NAME" --title "$PR_TITLE" --body "$PR_BODY")
+            PR_NUM="${PR_URL##*/}"
+          fi
+
+          # Merge immediately if repo allows direct merge after workflow verification,
+          # or fall back to GitHub auto-merge when branch protection checks are required.
+          if ! gh pr merge "$PR_NUM" --squash --delete-branch; then
+            gh pr merge "$PR_NUM" --auto --squash --delete-branch
+          fi

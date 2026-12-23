@@ -2,6 +2,7 @@ import { execSync } from "node:child_process";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
+import { iosSplashPlugin } from "./scripts/iosSplash.ts";
 
 function resolveAppVersion(): string {
   const fromEnv = (
@@ -40,7 +41,7 @@ const cdnBaseUrl = (
 
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
-  plugins: [react()],
+  plugins: [react(), iosSplashPlugin({ cdnBaseUrl })],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },
