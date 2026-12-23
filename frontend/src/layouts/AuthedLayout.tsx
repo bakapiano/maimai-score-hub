@@ -308,7 +308,7 @@ export default function AuthedLayout() {
           }
         : cachedProfile;
 
-  const canvasBg = colorScheme === "dark" ? "#121316" : "#f7f8fa";
+  const canvasBg = "var(--msh-surface-page)";
 
   const profileMenuItems = (
     <Menu.Item

@@ -9,7 +9,7 @@
   --profile-star-height: 30px;
   --profile-badge-height: 1.75rem;
   --profile-badge-font: 0.8125rem;
-  --profile-badge-radius: 10px;
+  --profile-badge-radius: var(--msh-radius-control);
   --profile-name-size: var(--mantine-font-size-lg);
 
   width: 100%;
@@ -23,7 +23,7 @@
   align-self: center;
   width: var(--profile-block-height);
   height: var(--profile-block-height);
-  border-radius: 8px;
+  border-radius: var(--msh-radius-control);
   overflow: hidden;
   background: var(--mantine-color-gray-light);
 }

@@ -27,7 +27,7 @@
 
 .modalHeader {
   flex: 0 0 auto;
-  border-bottom: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+  border-bottom: 1px solid var(--msh-border-subtle);
   min-height: 56px;
 }
 
@@ -37,7 +37,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-8));
+  background: var(--msh-surface-page);
 }
 
 .summary {
@@ -258,7 +258,7 @@
 .aliasBadge {
   max-width: 100%;
   height: auto;
-  padding: 4px 10px;
+  padding: var(--msh-space-1) var(--msh-space-2);
   font-size: var(--mantine-font-size-xs);
   font-weight: 500;
   line-height: 1.4;
@@ -272,7 +272,7 @@
 
 .historySection {
   padding: var(--modal-section-padding);
-  border-top: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+  border-top: 1px solid var(--msh-border-subtle);
   margin-inline: var(--modal-section-padding);
   padding-inline: 0;
 }
@@ -283,7 +283,7 @@
 }
 
 .historyRow {
-  background: light-dark(var(--mantine-color-white), var(--mantine-color-dark-7));
+  background: var(--msh-surface-card);
 }
 
 .historyTime {
@@ -292,9 +292,9 @@
 
 .historyChangeValue {
   min-width: 112px;
-  padding: 7px 9px;
-  border-radius: var(--mantine-radius-sm);
-  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  padding: var(--msh-space-2) var(--msh-space-3);
+  border-radius: var(--msh-radius-control);
+  background: var(--msh-surface-subtle);
 }
 
 .historyTransition,
@@ -314,14 +314,14 @@
 
 .verificationSection {
   padding: var(--modal-section-padding);
-  border-top: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+  border-top: 1px solid var(--msh-border-subtle);
   margin-inline: var(--modal-section-padding);
   padding-inline: 0;
 }
 
 .ratingThresholdSection {
   padding: var(--modal-section-padding);
-  border-top: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-5));
+  border-top: 1px solid var(--msh-border-subtle);
   margin-inline: var(--modal-section-padding);
   padding-inline: 0;
 }
@@ -356,7 +356,7 @@
 }
 
 .emptyChartData {
-  padding: 14px;
+  padding: var(--msh-space-4);
 }
 
 .calculatorControls {
@@ -366,13 +366,14 @@
 .budgetSummaryGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--msh-space-2);
 }
 
 .budgetMetric {
   min-width: 0;
-  padding: 10px 12px;
-  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  padding: var(--msh-space-2) var(--msh-space-3);
+  border-radius: var(--msh-radius-control);
+  background: var(--msh-surface-subtle);
 }
 
 .budgetMetricValue {
@@ -439,33 +440,34 @@
 .noteCountCell {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--msh-space-1);
   white-space: nowrap;
 }
 
 .breakEquivalentPanel {
-  padding: 10px 12px;
-  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  padding: var(--msh-space-3);
+  border-radius: var(--msh-radius-panel);
+  background: var(--msh-surface-subtle);
 }
 
 .breakEquivalentHeader {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--msh-space-2);
+  margin-bottom: var(--msh-space-2);
 }
 
 .breakEquivalentGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: var(--msh-space-2);
 }
 
 .breakEquivalentRow {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  gap: var(--msh-space-2);
 }
 
 .breakEquivalentJudgement {
@@ -476,11 +478,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: var(--msh-space-2);
   min-width: 0;
-  padding: 7px 8px;
-  border-radius: var(--mantine-radius-sm);
-  background: light-dark(var(--mantine-color-white), var(--mantine-color-dark-7));
+  padding: var(--msh-space-2);
+  border-radius: var(--msh-radius-control);
+  background: var(--msh-surface-card);
 }
 
 .equivalentScoreText {

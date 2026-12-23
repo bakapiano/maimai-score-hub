@@ -43,10 +43,11 @@ export function CompactMusicScoreCard({
   return (
     <Card
       withBorder
+      radius="md"
       padding="0"
       style={{
         backgroundColor: difficultyColor,
-        border: `3px solid ${difficultyColor}`,
+        border: `2px solid ${difficultyColor}`,
         width: "fit-content",
       }}
     >
@@ -54,13 +55,13 @@ export function CompactMusicScoreCard({
         style={{
           position: "relative",
           backgroundColor: difficultyColor,
-          padding: 6,
+          padding: 4,
         }}
       >
         <Box
           style={{
             position: "relative",
-            borderRadius: 6,
+            borderRadius: 8,
             background: "rgba(255, 255, 255, 0.2)",
           }}
         >
@@ -80,7 +81,7 @@ export function CompactMusicScoreCard({
             style={{
               position: "absolute",
               inset: 0,
-              borderRadius: 6,
+              borderRadius: 8,
               background:
                 "linear-gradient(145deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03))",
               backdropFilter: "blur(0.5px)",
@@ -96,11 +97,11 @@ export function CompactMusicScoreCard({
               size="sm"
               variant="filled"
               color="orange"
-              radius="sm"
+              radius="xs"
               style={{
                 position: "absolute",
-                top: 6,
-                right: 6,
+                top: 4,
+                right: 4,
                 zIndex: 1,
                 pointerEvents: "none",
               }}
@@ -112,12 +113,12 @@ export function CompactMusicScoreCard({
           <Badge
             size="sm"
             variant="filled"
-            radius="sm"
+            radius="xs"
             tt="none"
             style={{
               position: "absolute",
-              top: 6,
-              left: 6,
+              top: 4,
+              left: 4,
               zIndex: 1,
               backgroundColor: difficultyColor,
               color: "white",
