@@ -9,7 +9,7 @@
   ],
   "timezone": "Asia/Shanghai",
   "schemaVersion": 39,
-  "version": 14,
+  "version": 15,
   "refresh": "1m",
   "editable": true,
   "graphTooltip": 1,
@@ -460,9 +460,9 @@
     },
     {
       "id": 5,
-      "type": "barchart",
+      "type": "timeseries",
       "title": "DAU 每日增长柱状图（近 14 天 · 按天聚合）",
-      "description": "固定按天聚合、固定展示近 14 天（不受顶部 24h lookback 与聚合粒度影响），并排柱状图展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
+      "description": "固定按天聚合、固定展示近 14 天（不受顶部 24h lookback 与聚合粒度影响）。单列三色叠加展示（底橙=更新、中绿=成绩、顶蓝=全站），柱高与浮窗均为真实 DAU 数值。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
@@ -475,16 +475,6 @@
         "y": 6
       },
       "options": {
-        "orientation": "vertical",
-        "xField": "Time",
-        "xTickLabelRotation": -45,
-        "xTickLabelMaxLength": 10,
-        "showValue": "never",
-        "stacking": "none",
-        "groupWidth": 0.78,
-        "barWidth": 0.85,
-        "barRadius": 0.08,
-        "fullHighlight": false,
         "tooltip": {
           "mode": "multi",
           "sort": "desc"
@@ -500,39 +490,27 @@
           ]
         }
       },
-      "transformations": [
-        {
-          "id": "joinByField",
-          "options": {
-            "byField": "Time",
-            "mode": "outer"
-          }
-        }
-      ],
       "fieldConfig": {
         "defaults": {
           "unit": "locale",
           "decimals": 0,
           "min": 0,
           "custom": {
+            "drawStyle": "bars",
             "lineWidth": 0,
-            "fillOpacity": 85,
-            "gradientMode": "none"
+            "fillOpacity": 100,
+            "gradientMode": "none",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "showPoints": "never",
+            "spanNulls": false
           }
         },
         "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Time"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "time:MM/DD"
-              }
-            ]
-          },
           {
             "matcher": {
               "id": "byName",
