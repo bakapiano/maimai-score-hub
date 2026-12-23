@@ -28,6 +28,8 @@ export interface PollOptions {
   signal?: AbortSignal;
 }
 
+import { formatUserFacingError } from "./errorMessages";
+
 const DEFAULT_BACKOFF = [1_000, 2_000, 4_000, 8_000, 16_000];
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -39,16 +41,14 @@ export class PollAborted extends Error {
 }
 export class PollTimeout extends Error {
   constructor() {
-    super("polling timed out");
+    super("等待结果超时，请重试");
     this.name = "PollTimeout";
   }
 }
 export class PollDead extends Error {
   readonly lastError: unknown;
   constructor(lastError: unknown) {
-    super(
-      `polling failed (${lastError instanceof Error ? lastError.message : String(lastError)})`,
-    );
+    super("网络连接异常，请检查网络后重试");
     this.name = "PollDead";
     this.lastError = lastError;
   }
@@ -174,7 +174,21 @@ export async function fetchForPoll(
     throw new HttpServerError(res.status, `HTTP ${res.status}`);
   }
   if (res.status >= 400) {
-    throw new HttpClientError(res.status, body, `HTTP ${res.status}`);
+    const obj =
+      body && typeof body === "object"
+        ? (body as { message?: unknown; error?: unknown })
+        : null;
+    const rawMsg =
+      typeof obj?.message === "string"
+        ? obj.message
+        : typeof obj?.error === "string"
+          ? obj.error
+          : undefined;
+    throw new HttpClientError(
+      res.status,
+      body,
+      formatUserFacingError(rawMsg, { status: res.status }),
+    );
   }
   return { status: res.status, body };
 }

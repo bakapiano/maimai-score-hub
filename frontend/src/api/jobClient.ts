@@ -8,6 +8,7 @@ import {
   type JobVerifyResponse,
 } from "@maimai-score-hub/shared";
 import { API_BASE_URL } from "./baseUrl";
+import { formatUserFacingError } from "../utils/errorMessages";
 
 const { jobContract } = sharedContract;
 
@@ -42,9 +43,12 @@ function toJobApiError(response: { status: number; body?: unknown }) {
         recommendedBotFriendCode?: string | null;
       }
     | undefined;
-  const message = Array.isArray(body?.message)
+  const rawMessage = Array.isArray(body?.message)
     ? body.message.join(", ")
-    : (body?.message ?? `Unexpected status: ${response.status}`);
+    : body?.message;
+  const message = formatUserFacingError(rawMessage, {
+    status: response.status,
+  });
   return new JobApiError(
     message,
     response.status,

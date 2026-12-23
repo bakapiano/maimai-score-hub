@@ -198,7 +198,7 @@ export class MeOcrController {
     files: Express.Multer.File[] | undefined,
   ): Promise<Express.Multer.File[]> {
     if (!files?.length) {
-      throw new BadRequestException('At least one image is required');
+      throw new BadRequestException('请至少选择一张成绩截图');
     }
     await Promise.all(
       files.map(async (file) => {

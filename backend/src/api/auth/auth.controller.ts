@@ -34,6 +34,7 @@ import {
   QrLoginService,
 } from '../../modules/auth/services/qr-login.service';
 import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
+import { formatSdgbUserError } from '../../common/errors/user-error-messages';
 import { decodeQrImage } from '../../common/qr-decode';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 
@@ -153,9 +154,7 @@ export class AuthController {
       }
     }
     if (!qrCode) {
-      throw new BadRequestException(
-        '请提供 qrCode 字段或上传 image 字段的二维码图片',
-      );
+      throw new BadRequestException('请粘贴二维码内容或上传二维码图片');
     }
 
     try {
@@ -171,7 +170,9 @@ export class AuthController {
           message,
         });
       }
-      throw new BadRequestException(message);
+      throw new BadRequestException(
+        formatSdgbUserError(null, message, '扫码登录失败，请重新获取二维码后重试'),
+      );
     }
   }
 
@@ -199,9 +200,11 @@ export class AuthController {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message === 'attempt not found') {
-        throw new NotFoundException({ error: message });
+        throw new NotFoundException({ error: '本次扫码已过期，请重新扫码' });
       }
-      throw new BadRequestException(message);
+      throw new BadRequestException(
+        formatSdgbUserError(null, message, '扫码登录失败，请重新获取二维码后重试'),
+      );
     }
   }
 
@@ -239,12 +242,12 @@ export class AuthController {
       typeof header !== 'string' ||
       !header.toLowerCase().startsWith('bearer ')
     ) {
-      throw new UnauthorizedException('Missing bearer token');
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
     const rawToken = header.slice(7).trim();
     const payload = this.auth.verifyToken(rawToken);
     if (!payload) {
-      throw new UnauthorizedException('Invalid or expired token');
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
     return this.sessions.upgradeLegacyToken(payload, rawToken, {
       userAgent: req.headers['user-agent'] ?? null,

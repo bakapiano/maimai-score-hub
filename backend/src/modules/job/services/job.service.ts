@@ -629,7 +629,7 @@ export class JobService implements OnModuleInit {
     if (!picked || !this.hasFreshRelationshipCapacity(picked, now)) {
       throw new BadRequestException({
         code: 'cabinet_bot_unavailable',
-        message: '当前没有具备好友容量的 v2 Bot',
+        message: '同步服务当前繁忙，请稍后重试或改用二维码更新',
       });
     }
     return {
@@ -895,7 +895,7 @@ export class JobService implements OnModuleInit {
       }
       throw new BadRequestException({
         code: 'cabinet_bot_unavailable',
-        message: 'Bot friend snapshot is unavailable',
+        message: '同步服务当前繁忙，请稍后重试或改用二维码更新',
       });
     }
     const [countRow] = await this.pg.db
@@ -924,7 +924,7 @@ export class JobService implements OnModuleInit {
       }
       throw new BadRequestException({
         code: 'cabinet_bot_unavailable',
-        message: 'Bot friend capacity is exhausted',
+        message: '同步服务当前繁忙，请稍后重试或改用二维码更新',
       });
     }
   }

@@ -1,6 +1,7 @@
 import type { CabinetScoreJob } from "@maimai-score-hub/shared";
 
 import { apiUrl } from "./baseUrl";
+import { formatUserFacingError } from "../utils/errorMessages";
 
 export class CabinetScoreJobApiError extends Error {
   readonly status: number;
@@ -36,9 +37,13 @@ async function request<T>(
       response.status,
       typeof body.code === "string" ? body.code : undefined,
       typeof body.retryAfter === "string" ? body.retryAfter : undefined,
-      typeof body.message === "string"
-        ? body.message
-        : `Unexpected status: ${response.status}`,
+      formatUserFacingError(
+        typeof body.message === "string" ? body.message : undefined,
+        {
+          status: response.status,
+          fallback: "二维码成绩任务请求失败，请稍后重试",
+        },
+      ),
     );
   }
   return body as T;

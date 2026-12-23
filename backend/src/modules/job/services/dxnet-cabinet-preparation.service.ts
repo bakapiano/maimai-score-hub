@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
+import { DXNET_JOB_USER_ERROR_MESSAGES } from '../../../common/errors/user-error-messages';
 import { PgService } from '../../../common/pg/pg.service';
 import {
   ACTIVE_QUEUE_STATUSES,
@@ -269,11 +270,11 @@ export class DxnetCabinetPreparationService {
         if (botNearLimit) {
           errorCode = 'cabinet_friendship_failed';
           failureMessage =
-            'Bot 好友数量接近上限，机台自动加好友失败，请稍后重试';
+            DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed;
         } else {
           errorCode = 'cabinet_friend_limit_reached';
           failureMessage =
-            '机台自动加好友失败：你的舞萌 DX 好友列表可能已满（上限 100 人），请清理至少 1 位好友后重试';
+            DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friend_limit_reached;
         }
         this.logger.warn(
           `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=${returnCode1} rc2=${returnCode2} errorCode=${errorCode}`,
@@ -290,8 +291,7 @@ export class DxnetCabinetPreparationService {
     } else {
       status = 'failed';
       errorCode = 'cabinet_friendship_failed';
-      failureMessage =
-        terminal.error ?? 'Cabinet friendship preparation failed';
+      failureMessage = DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed;
     }
 
     const cfPatch = JSON.stringify({

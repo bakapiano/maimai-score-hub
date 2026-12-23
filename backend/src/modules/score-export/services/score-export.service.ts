@@ -248,7 +248,7 @@ export class ScoreExportService
       ]);
     const summary = buildRatingSummary(scores, musicMap);
     if (!summary) {
-      throw new NotFoundException('No rating data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
     const newCards = summary.newTop.map((score) =>
       this.buildCompactCard(score, musicMap, chartMap),
@@ -329,7 +329,7 @@ export class ScoreExportService
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildLevelBuckets(filteredMusics, filteredScores);
     if (!buckets.length) {
-      throw new NotFoundException('No level data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
     const current = buckets.find((b) => b.levelKey === levelKey) ?? buckets[0];
     const resolvedLevelKey = levelKey ?? current.levelKey;
@@ -399,7 +399,7 @@ export class ScoreExportService
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildVersionBuckets(filteredMusics, filteredScores);
     if (!buckets.length) {
-      throw new NotFoundException('No version data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
     let current = resolveVersionBucket(buckets, versionKey);
     current = filterByMinLevel(current, minLevel);
@@ -471,7 +471,7 @@ export class ScoreExportService
       new Date(query.end),
     );
     if (!rows.length) {
-      throw new NotFoundException('No score history for selected day');
+      throw new NotFoundException('当日暂无成绩记录，请切换其他日期');
     }
     const musics = await this.loadAllMusics();
     const { musicMap } = this.getMusicCatalog(musics);
@@ -487,9 +487,7 @@ export class ScoreExportService
         )
       : mergedCards;
     if (!cards.length) {
-      throw new NotFoundException(
-        'No score history matches the selected filters',
-      );
+      throw new NotFoundException('当日暂无符合筛选条件的成绩记录');
     }
     const [profile, { scores, scoreVersion }] = await Promise.all([
       this.loadOptionalProfile(friendCode),
@@ -614,7 +612,7 @@ export class ScoreExportService
     ]);
     const summary = buildRatingSummary(scores, musicMap);
     if (!summary) {
-      throw new NotFoundException('No rating data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
 
     const newCards = summary.newTop.map((score) =>
@@ -661,7 +659,7 @@ export class ScoreExportService
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildLevelBuckets(filteredMusics, filteredScores);
     if (!buckets.length) {
-      throw new NotFoundException('No level data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
 
     const current = buckets.find((b) => b.levelKey === levelKey) ?? buckets[0];
@@ -694,7 +692,7 @@ export class ScoreExportService
     const filteredScores = scores.filter((s) => s.type !== 'utage');
     const buckets = buildVersionBuckets(filteredMusics, filteredScores);
     if (!buckets.length) {
-      throw new NotFoundException('No version data');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
 
     let current = resolveVersionBucket(buckets, versionKey);
@@ -728,7 +726,7 @@ export class ScoreExportService
       new Date(query.end),
     );
     if (!rows.length) {
-      throw new NotFoundException('No score history for selected day');
+      throw new NotFoundException('当日暂无成绩记录，请切换其他日期');
     }
 
     const musics = await this.loadAllMusics();
@@ -745,9 +743,7 @@ export class ScoreExportService
         )
       : mergedCards;
     if (!cards.length) {
-      throw new NotFoundException(
-        'No score history matches the selected filters',
-      );
+      throw new NotFoundException('当日暂无符合筛选条件的成绩记录');
     }
     const [profile, { scores }] = await Promise.all([
       this.loadOptionalProfile(friendCode),
@@ -828,7 +824,7 @@ export class ScoreExportService
     try {
       new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date(0));
     } catch {
-      throw new BadRequestException('Invalid time zone');
+      throw new BadRequestException('时区参数无效，请刷新页面后重试');
     }
   }
 
@@ -888,7 +884,7 @@ export class ScoreExportService
 
     const scores: SyncScore[] = Array.isArray(sync.scores) ? sync.scores : [];
     if (!scores.length) {
-      throw new NotFoundException('No scores found');
+      throw new NotFoundException('暂无可导出的成绩数据，请先同步成绩');
     }
 
     const { musicMap, chartMap } = includeMusics

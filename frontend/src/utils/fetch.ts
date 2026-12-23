@@ -1,3 +1,5 @@
+import { formatUserFacingError } from "./errorMessages";
+
 export type FetchResult<T> = {
   ok: boolean;
   status: number;
@@ -51,7 +53,7 @@ export function formatRequestErrorMessage(
   }
 
   if (rawMessage) {
-    return rawMessage;
+    return formatUserFacingError(rawMessage, { fallback });
   }
 
   return isOffline ? "当前处于离线状态，请检查网络连接后重试" : fallback;

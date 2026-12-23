@@ -61,6 +61,10 @@ import { SyncMetric } from "../components/SyncMetric";
 import { SyncStatusSummary } from "../components/SyncStatusSummary";
 import { FriendRequestAcceptanceAlert } from "../components/FriendRequestVerification";
 import { recordAnalyticsEvent } from "../utils/observability";
+import {
+  formatDxnetErrorMessage,
+  formatUserFacingError,
+} from "../utils/errorMessages";
 import { type AuthProfile, useAuth } from "../providers/AuthContext";
 import { useMusic } from "../providers/MusicContext";
 import { useNavigate } from "react-router-dom";
@@ -472,9 +476,7 @@ function SyncMethodAlerts({
           >
             <Stack gap="xs">
               <Text size="sm">
-                无法通过机台接口自动加为好友，通常是因为你的舞萌 DX
-                好友列表已满（上限 100
-                人）。请先在微信「舞萌｜中二」公众号删除 1 位好友后点击重试。
+                你的舞萌好友可能已满 100 人，请删除 1 位好友后重试，或改用下方其他方式更新。
               </Text>
               <Group gap="xs" wrap="wrap">
                 <Button
@@ -511,7 +513,7 @@ function SyncMethodAlerts({
           </Alert>
         ) : (
           <Alert color="red" variant="light" title="错误" radius="md">
-            {syncStatusError}
+            {formatDxnetErrorMessage(syncStatusErrorCode, syncStatusError)}
           </Alert>
         ))}
       {syncMethod === "cabinet_qr" && cabinetError && (
@@ -519,7 +521,9 @@ function SyncMethodAlerts({
       )}
       {syncMethod === "cabinet_qr" && cabinetStatusError && (
         <Alert color="red" variant="light" title="错误" radius="md">
-          {cabinetStatusError.message}
+          {formatUserFacingError(cabinetStatusError.message, {
+            fallback: "二维码同步失败，请稍后重试",
+          })}
           {cabinetStatusError.retryAfter
             ? `（${new Date(cabinetStatusError.retryAfter).toLocaleString("zh-CN")} 后可重试）`
             : ""}

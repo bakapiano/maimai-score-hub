@@ -32,16 +32,16 @@ export class AuthGuard implements CanActivate {
       typeof header !== 'string' ||
       !header.toLowerCase().startsWith('bearer ')
     ) {
-      throw new UnauthorizedException('Missing bearer token');
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
 
     const token = header.slice(7).trim();
     const payload = this.auth.verifyToken(token);
     if (!payload) {
-      throw new UnauthorizedException('Invalid or expired token');
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
     if (payload.sid && (await this.sessions.isSessionRevoked(payload.sid))) {
-      throw new UnauthorizedException('Invalid or expired token');
+      throw new UnauthorizedException('登录状态已失效，请重新登录');
     }
 
     req.user = payload;
