@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { apiUrl } from "../api/baseUrl";
 import { formatRequestErrorMessage } from "../utils/fetch";
+import { formatUserFacingError } from "../utils/errorMessages";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { QrCredentialInput } from "./QrCredentialInput";
 import {
@@ -61,12 +62,15 @@ async function postQrLogin(payload: FormData | string) {
 }
 
 function getQrLoginMessage(json: QrLoginJson | null, status: number) {
-  return (
+  const raw =
     (typeof json?.message === "object" && json.message?.message) ||
     (typeof json?.message === "string" && json.message) ||
     json?.error ||
-    `HTTP ${status}`
-  );
+    undefined;
+  return formatUserFacingError(raw, {
+    status,
+    fallback: "二维码登录失败，请重新获取二维码后重试",
+  });
 }
 
 function isExpiredQr(json: QrLoginJson | null) {
@@ -222,11 +226,10 @@ export function QrLoginForm({
             );
           }
           if (status === "failed") {
-            throw new HttpClientError(
-              400,
-              { message: json?.error },
-              json?.error || "二维码登录失败",
-            );
+            const errorText = formatUserFacingError(json?.error, {
+              fallback: "二维码登录失败，请重新获取二维码后重试",
+            });
+            throw new HttpClientError(400, { message: errorText }, errorText);
           }
           if (
             status === "pending" ||
@@ -270,7 +273,10 @@ export function QrLoginForm({
         notifications.show({
           color: "red",
           title: "二维码登录失败",
-          message: pollErr instanceof Error ? pollErr.message : String(pollErr),
+          message: formatRequestErrorMessage(
+            pollErr,
+            "二维码登录失败，请重新获取二维码后重试",
+          ),
         });
       } finally {
         abortRef.current = null;
@@ -375,7 +381,7 @@ export function QrLoginForm({
         notifications.show({
           color: "orange",
           title: "二维码已过期",
-          message: "二维码已过期，请刷新后重新上传。",
+          message: "二维码已过期，请重新获取二维码后重试",
           autoClose: 8000,
         });
         return;

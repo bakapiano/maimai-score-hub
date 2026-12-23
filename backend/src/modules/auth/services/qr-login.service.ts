@@ -13,6 +13,7 @@ import {
   isProcessDraining,
   markProcessDraining,
 } from '../../../common/lifecycle/shutdown-state';
+import { formatDxnetJobUserError } from '../../../common/errors/user-error-messages';
 import { PgService } from '../../../common/pg/pg.service';
 import { qrLoginAttempts } from '../../../common/pg/schema';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
@@ -67,7 +68,7 @@ export interface QrLoginPollResult {
  */
 export class QrExpiredError extends Error {
   constructor() {
-    super('二维码已过期，请刷新机台二维码后再试');
+    super('二维码已过期，请重新获取二维码后重试');
     this.name = 'QrExpiredError';
   }
 }
@@ -188,9 +189,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     meta?: SessionMeta,
   ): Promise<QrLoginInitResult> {
     if (isProcessDraining()) {
-      throw new ServiceUnavailableException(
-        'Backend instance is draining; retry on healthy replica',
-      );
+      throw new ServiceUnavailableException('服务正在更新，请稍后重试');
     }
     if (!qrCode || !qrCode.trim()) {
       throw new Error('qrCode required');
@@ -485,7 +484,13 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       status: doc.status,
       token: doc.token ?? null,
       refreshToken: doc.refreshToken ?? null,
-      error: doc.error ?? null,
+      error: doc.error
+        ? formatDxnetJobUserError(
+            null,
+            doc.error,
+            '扫码登录失败，请重新获取二维码后重试',
+          )
+        : null,
     };
     if (doc.status === 'matched' && doc.resolvedFriendCode) {
       const u = await this.users.findByFriendCode(doc.resolvedFriendCode);
@@ -526,7 +531,13 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       attemptId,
       status: doc.status,
       ...(doc.status === 'matched' ? { ok: true } : {}),
-      error: doc.error ?? null,
+      error: doc.error
+        ? formatDxnetJobUserError(
+            null,
+            doc.error,
+            '二维码绑定失败，请重新获取二维码后重试',
+          )
+        : null,
     };
   }
 

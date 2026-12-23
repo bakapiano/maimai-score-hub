@@ -15,6 +15,8 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import { notifications } from "@mantine/notifications";
 import { apiUrl } from "../api/baseUrl";
+import { formatRequestErrorMessage } from "../utils/fetch";
+import { formatUserFacingError } from "../utils/errorMessages";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { AppCard } from "./AppCard";
 import { QrCredentialInput } from "./QrCredentialInput";
@@ -83,11 +85,10 @@ function resolveCabinetBindingAttempt(
     );
   }
   if (status === "failed") {
-    throw new HttpClientError(
-      409,
-      { message: attempt?.error },
-      attempt?.error || "二维码身份确认失败",
-    );
+    const errorText = formatUserFacingError(attempt?.error, {
+      fallback: "二维码身份确认失败，请重新获取二维码后重试",
+    });
+    throw new HttpClientError(409, { message: errorText }, errorText);
   }
   if (
     status === "pending" ||
@@ -201,7 +202,10 @@ export function CabinetBindingCard({
         notifications.show({
           color: "red",
           title: "绑定失败",
-          message: json?.message ?? json?.error ?? `HTTP ${res.status}`,
+          message: formatUserFacingError(json?.message ?? json?.error, {
+            status: res.status,
+            fallback: "二维码绑定失败，请重新获取二维码后重试",
+          }),
         });
         recordAnalyticsEvent("cabinet_bind_failed", {
           statusCode: res.status,
@@ -213,7 +217,10 @@ export function CabinetBindingCard({
         notifications.show({
           color: "red",
           title: "绑定失败",
-          message: err instanceof Error ? err.message : String(err),
+          message: formatRequestErrorMessage(
+            err,
+            "二维码绑定失败，请重新获取二维码后重试",
+          ),
         });
       } finally {
         setBindingProgress(null);
@@ -271,7 +278,10 @@ export function CabinetBindingCard({
         notifications.show({
           color: "red",
           title: "切换失败",
-          message: json?.message ?? json?.error ?? `HTTP ${res.status}`,
+          message: formatUserFacingError(json?.message ?? json?.error, {
+            status: res.status,
+            fallback: "切换自动更新失败，请稍后重试",
+          }),
         });
       }
     } finally {
@@ -305,7 +315,10 @@ export function CabinetBindingCard({
         notifications.show({
           color: "red",
           title: "解绑失败",
-          message: json?.message ?? json?.error ?? `HTTP ${res.status}`,
+          message: formatUserFacingError(json?.message ?? json?.error, {
+            status: res.status,
+            fallback: "解绑失败，请稍后重试",
+          }),
         });
       }
     } finally {

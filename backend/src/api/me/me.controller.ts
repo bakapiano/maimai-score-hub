@@ -37,6 +37,7 @@ import { AuthSessionService } from '../../modules/auth/services/auth-session.ser
 import { CabinetService } from '../../modules/users/services/cabinet.service';
 import { UsersService } from '../../modules/users/services/users.service';
 import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
+import { formatSdgbUserError } from '../../common/errors/user-error-messages';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { getImportToken } from '../../common/prober/diving-fish/api';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
@@ -270,7 +271,13 @@ export class MeController {
         'failed',
         message.includes('QR_EXPIRED') ? 'qr_expired' : 'bind_error',
       );
-      throw new BadRequestException(message);
+      throw new BadRequestException(
+        formatSdgbUserError(
+          null,
+          message,
+          '二维码绑定失败，请重新获取二维码后重试',
+        ),
+      );
     }
 
     if (!result.ok && 'pending' in result) {
@@ -324,9 +331,7 @@ export class MeController {
     }
     if (!qrCode) {
       this.metrics?.recordCabinetBind('failed', 'missing_qr');
-      throw new BadRequestException(
-        '请提供 qrCode 字段或上传 image 字段的二维码图片',
-      );
+      throw new BadRequestException('请粘贴二维码内容或上传二维码图片');
     }
     return qrCode;
   }
@@ -345,9 +350,15 @@ export class MeController {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message === 'attempt not found') {
-        throw new NotFoundException({ error: message });
+        throw new NotFoundException({ error: '本次扫码已过期，请重新扫码' });
       }
-      throw new BadRequestException(message);
+      throw new BadRequestException(
+        formatSdgbUserError(
+          null,
+          message,
+          '二维码绑定失败，请重新获取二维码后重试',
+        ),
+      );
     }
   }
 

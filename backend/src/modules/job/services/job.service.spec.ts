@@ -651,7 +651,7 @@ describe('JobService relationship capacity reservation', () => {
     ).resolves.toBeUndefined();
     await expect(
       capacitySubject(29).assertEffectiveFriendCapacity('bot-a', 'job-a'),
-    ).rejects.toThrow('Bot friend capacity is exhausted');
+    ).rejects.toThrow('同步服务当前繁忙，请稍后重试或改用二维码更新');
   });
 
   it('reserves pinned cabinet fallback work before worker-side addRival', async () => {

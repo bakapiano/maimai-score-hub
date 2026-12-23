@@ -1,5 +1,6 @@
 import { getJobTypePriority } from '@maimai-score-hub/shared';
 
+import { formatDxnetJobUserError } from '../../../common/errors/user-error-messages';
 import type { JobRow } from '../../../common/pg/schema';
 import type { JobResponse, WorkerJobResponse } from '../job.types';
 
@@ -35,7 +36,7 @@ export function toJobResponse(job: JobRow): JobResponse {
     deadlineAt: job.deadlineAt?.toISOString() ?? null,
     cabinetFriendshipStatus: job.cabinetFriendship?.status ?? 'not_required',
     errorCode: job.errorCode ?? null,
-    error: job.error ?? null,
+    error: formatDxnetJobUserError(job.errorCode, job.error),
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
   };

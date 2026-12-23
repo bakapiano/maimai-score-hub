@@ -214,16 +214,16 @@ export class OcrService implements OnModuleInit {
 
   async getJob(userId: string, jobId: string): Promise<OcrJobDetailResponse> {
     if (!this.redis) {
-      throw new ServiceUnavailableException('OCR job storage is unavailable');
+      throw new ServiceUnavailableException('图片识别服务暂时不可用，请稍后再试');
     }
     const key = this.jobKey(jobId);
     const hash = await this.redis.hGetAll(key);
     if (!hash.meta) {
-      throw new NotFoundException('OCR job not found');
+      throw new NotFoundException('识别任务不存在或已过期，请重新上传');
     }
     const meta = JSON.parse(hash.meta) as StoredJobMeta;
     if (meta.userId !== userId) {
-      throw new NotFoundException('OCR job not found');
+      throw new NotFoundException('识别任务不存在或已过期，请重新上传');
     }
 
     const results = extractSortedItems(hash);
@@ -243,7 +243,7 @@ export class OcrService implements OnModuleInit {
       (status === 'queued' || status === 'processing') &&
       Date.now() - Date.parse(meta.createdAt) > this.timeoutMs
     ) {
-      const timeoutMsg = 'OCR recognition timed out';
+      const timeoutMsg = '图片识别超时，请减少图片数量后重试';
       await this.markJobFailed(jobId, timeoutMsg, 'GatewayTimeoutException');
       errorText = timeoutMsg;
       status = 'failed';
@@ -385,7 +385,7 @@ export class OcrService implements OnModuleInit {
     input: OcrUploadGrantRequest,
   ): Promise<OcrUploadGrantResponse> {
     if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
-      throw new NotImplementedException('OCR direct OSS upload is not enabled');
+      throw new NotImplementedException('图片直传功能暂未开启，请刷新页面后重试');
     }
     if (!this.natsClient?.isConnected() || !this.redis) {
       throw new ServiceUnavailableException('OCR 服务当前离线，请稍后再试');
@@ -445,10 +445,10 @@ export class OcrService implements OnModuleInit {
     input: OcrCreateOssJobRequest,
   ): Promise<OcrJobCreatedResponse> {
     if (!this.ossMedia?.isOcrDirectUploadEnabled()) {
-      throw new NotImplementedException('OCR direct OSS upload is not enabled');
+      throw new NotImplementedException('图片直传功能暂未开启，请刷新页面后重试');
     }
     if (!this.natsClient?.isConnected() || !this.redis) {
-      throw new ServiceUnavailableException('OCR NATS transport is unavailable');
+      throw new ServiceUnavailableException('图片识别服务当前离线，请稍后再试');
     }
     const grantKey = this.uploadGrantKey(input.jobId);
     const manifest =
@@ -528,7 +528,7 @@ export class OcrService implements OnModuleInit {
   ): Promise<OcrJobCreatedResponse> {
     if (!this.natsClient || !this.redis) {
       throw new ServiceUnavailableException(
-        'OCR NATS transport is unavailable',
+        '图片识别服务当前离线，请稍后再试',
       );
     }
     const os = await this.ensureNatsResources();
@@ -588,7 +588,7 @@ export class OcrService implements OnModuleInit {
         'ServiceUnavailableException',
       ).catch(() => undefined);
       throw new ServiceUnavailableException(
-        `OCR queue unavailable: ${errorMessage(error)}`,
+        '图片识别服务暂时繁忙，请稍后再试',
       );
     }
 
@@ -607,7 +607,7 @@ export class OcrService implements OnModuleInit {
     recordMetrics: boolean,
   ): Promise<OcrJobCreatedResponse> {
     if (!this.redis) {
-      throw new ServiceUnavailableException('OCR job storage is unavailable');
+      throw new ServiceUnavailableException('图片识别服务暂时不可用，请稍后再试');
     }
     const jobId = randomUUID();
     const createdAt = new Date().toISOString();
@@ -668,16 +668,19 @@ export class OcrService implements OnModuleInit {
         return { results: detail.results };
       }
       if (detail.status === 'failed') {
-        if (detail.error?.toLowerCase().includes('timed out')) {
+        if (
+          detail.error?.toLowerCase().includes('timed out') ||
+          detail.error?.includes('超时')
+        ) {
           throw new GatewayTimeoutException(detail.error);
         }
         throw new BadGatewayException(
-          detail.error ?? 'OCR recognition job failed',
+          detail.error ?? '图片识别失败，请更换清晰截图后重试',
         );
       }
       await delay(SYNC_POLL_INTERVAL_MS);
     }
-    throw new GatewayTimeoutException('OCR recognition timed out');
+    throw new GatewayTimeoutException('图片识别超时，请减少图片数量后重试');
   }
 
   private async recognizeViaHttp(
@@ -708,10 +711,10 @@ export class OcrService implements OnModuleInit {
       });
     } catch (error) {
       if (controller.signal.aborted) {
-        throw new GatewayTimeoutException('OCR recognition timed out');
+        throw new GatewayTimeoutException('图片识别超时，请减少图片数量后重试');
       }
       throw new ServiceUnavailableException(
-        `OCR service unavailable: ${errorMessage(error)}`,
+        '图片识别服务暂时不可用，请稍后再试',
       );
     } finally {
       clearTimeout(timer);
@@ -722,14 +725,14 @@ export class OcrService implements OnModuleInit {
     try {
       payload = text ? JSON.parse(text) : null;
     } catch {
-      throw new BadGatewayException('OCR service returned invalid JSON');
+      throw new BadGatewayException('图片识别服务响应异常，请稍后重试');
     }
     if (!response.ok) {
       if ([400, 401, 413, 415, 429].includes(response.status)) {
         throw new HttpException(payload ?? { message: text }, response.status);
       }
       throw new BadGatewayException({
-        message: 'OCR service request failed',
+        message: '图片识别服务异常，请稍后重试',
         upstreamStatus: response.status,
         upstream: payload,
       });
@@ -738,7 +741,7 @@ export class OcrService implements OnModuleInit {
     const parsed = OcrBatchRecognitionResponseSchema.safeParse(payload);
     if (!parsed.success) {
       throw new BadGatewayException({
-        message: 'OCR service returned an invalid response',
+        message: '图片识别结果异常，请稍后重试',
         issues: parsed.error.issues,
       });
     }

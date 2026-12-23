@@ -11,6 +11,7 @@ import {
   type GetMusicScoreResult,
 } from '@maimai-score-hub/shared';
 
+import { formatSdgbUserError } from '../../common/errors/user-error-messages';
 import { RedisService } from '../../common/redis/redis.service';
 import { ProberExportService } from '../prober-export/services/prober-export.service';
 import type { SdgbJobEntity } from '../sdgb-worker/sdgb-job.types';
@@ -142,7 +143,7 @@ export class CabinetScoreSyncService implements OnModuleInit {
         const retryAfter = cabinetActive?.cleanupBlockedUntil ?? undefined;
         throw new ConflictException({
           code: 'SESSION_CLEANUP_PENDING',
-          message: '正在处理上一次二维码登录状态，请稍后再试',
+          message: '正在安全退出上一次登录，请稍后再试',
           ...(retryAfter ? { retryAfter } : {}),
         });
       }
@@ -224,19 +225,6 @@ export class CabinetScoreSyncService implements OnModuleInit {
   }
 
   private publicErrorMessage(code: string | null, fallback: string | null) {
-    const known: Record<string, string> = {
-      QR_EXPIRED: '二维码已过期，请刷新后重新提交',
-      QR_UPSTREAM_BUSY: '华立二维码服务暂时繁忙，请稍后重试',
-      QR_AUTH_FAILED: '二维码验证失败，请刷新二维码后重试',
-      CABINET_USER_MISMATCH: '二维码与当前绑定账号不一致',
-      ACCOUNT_ALREADY_LOGGED_IN: '账号正在机台登录中，请结束游玩后再试',
-      SESSION_CLEANUP_PENDING: '正在清理上一次登录状态，请稍后再试',
-      SESSION_CLEANUP_UNCONFIRMED: '暂时无法确认已安全退出',
-      WORKER_INTERRUPTED_SESSION_CLEANED:
-        'Worker 中断，登录状态已清理；请使用新二维码重试',
-      NO_SCORE_DATA: '未读取到可用成绩',
-      SYNC_PERSIST_FAILED: '成绩保存失败',
-    };
-    return (code && known[code]) || fallback || '二维码成绩任务失败';
+    return formatSdgbUserError(code, fallback, '二维码同步失败，请稍后重试');
   }
 }

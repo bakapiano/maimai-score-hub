@@ -226,9 +226,7 @@ export class CabinetIdentityMatcherService {
       allowlist: control.botAllowlist,
     });
     if (!pickedBot || pickedBot.cabinetUserId === null) {
-      throw new Error(
-        '当前没有可用的、配置了 cabinetUserId 的 bot，请稍后重试或使用 friendCode 登录',
-      );
+      throw new Error('同步服务暂时繁忙，请稍后重试或改用好友码登录');
     }
 
     return {
@@ -283,7 +281,7 @@ export class CabinetIdentityMatcherService {
         (preSnap?.friends.length ?? 0) < 95
       ) {
         throw new Error(
-          '机台自动加好友失败：你的舞萌 DX 好友列表可能已满（上限 100 人），请先在公众号删除 1 位好友后重新扫码',
+          '你的舞萌好友可能已满 100 人，请删除 1 位好友后重新扫码',
         );
       }
       const triggeredAt = new Date();
