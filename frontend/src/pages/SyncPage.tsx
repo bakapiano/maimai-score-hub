@@ -427,7 +427,7 @@ function DxnetDifficultySwitch({
       onChange={(event) => onChange(event.currentTarget.checked)}
       disabled={disabled}
       label="更新全部难度"
-      description="默认仅更新红谱及以上，开启后包含绿谱与黄谱"
+      description="默认更新全部难度（含绿谱与黄谱），关闭后仅更新红谱及以上"
     />
   );
 }
@@ -610,7 +610,25 @@ export default function SyncPage() {
     () => getCachedDxnetStats()?.value ?? null,
   );
   const [syncMethodSwitchCount, setSyncMethodSwitchCount] = useState(0);
-  const [updateAllDifficulties, setUpdateAllDifficulties] = useState(false);
+  const [updateAllDifficulties, setUpdateAllDifficulties] = useState(() => {
+    if (typeof window === "undefined") {
+      return true;
+    }
+    try {
+      const stored = window.localStorage.getItem(
+        "dxnet_update_all_difficulties_v2",
+      );
+      if (stored === "0") {
+        return false;
+      }
+      if (stored === "1") {
+        return true;
+      }
+    } catch {
+      // Ignore unavailable localStorage.
+    }
+    return true;
+  });
   const latestRequestSeqRef = useRef(0);
   const initialHydrated = Boolean(profile || initialLastSync);
   const hasHydratedRef = useRef(initialHydrated);
@@ -771,6 +789,17 @@ export default function SyncPage() {
   useEffect(() => {
     window.localStorage.setItem("sync_update_method", syncMethod);
   }, [syncMethod]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "dxnet_update_all_difficulties_v2",
+        updateAllDifficulties ? "1" : "0",
+      );
+    } catch {
+      // Ignore unavailable localStorage.
+    }
+  }, [updateAllDifficulties]);
 
   useEffect(() => {
     if (syncMethod !== "dxnet_bot") {
