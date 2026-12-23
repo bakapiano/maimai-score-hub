@@ -33,6 +33,7 @@ import type {
 
 import { getStatistics } from "../api/appClient";
 import { fetchLatestSync } from "../api/syncLatest";
+import { PAGE_CARD_GAP } from "../theme";
 import {
   createCabinetScoreJob,
   getActiveCabinetScoreJob,
@@ -1081,7 +1082,7 @@ export default function SyncPage() {
           </Button>
         </Box>
       )}
-      <Stack gap="xl" mx="auto" w="100%">
+      <Stack gap={PAGE_CARD_GAP} mx="auto" w="100%">
         {/* Profile Section */}
 
         {effectiveProfileError && (

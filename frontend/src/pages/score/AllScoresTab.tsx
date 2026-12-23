@@ -41,6 +41,7 @@ import {
 import type { SyncScore } from "../../types/syncScore";
 import type { MusicChartPayload, MusicRow } from "../../types/music";
 import { DeferredImage } from "../../components/DeferredImage";
+import { COVER_TILE_RADIUS } from "../../theme";
 import { TableRowsSkeleton } from "../../components/LoadingPlaceholders";
 import {
   getCoverUrl,
@@ -1106,7 +1107,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
                           h={40}
                           w={40}
                           fit="cover"
-                          radius="sm"
+                          radius={COVER_TILE_RADIUS}
                           fallbackSrc={FALLBACK_COVER}
                         />
                       </Table.Td>

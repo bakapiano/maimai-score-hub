@@ -13,6 +13,7 @@ import { IconSearch, IconX } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { getCoverUrl } from "./MusicScoreCard";
+import { COVER_TILE_RADIUS } from "../theme";
 import {
   type ScoreSearchEngine,
 } from "../utils/scoreSearch";
@@ -128,7 +129,7 @@ export function ScoreSearchInput({
                     fallbackSrc={FALLBACK_COVER}
                     w={42}
                     h={42}
-                    radius="sm"
+                    radius={COVER_TILE_RADIUS}
                     fit="cover"
                     flex="0 0 auto"
                   />

@@ -3,6 +3,7 @@ import { memo } from "react";
 import type { MusicChartPayload, MusicRow } from "../types/music";
 import { getCoverUrl } from "./MusicScoreCard/utils";
 import {
+  COVER_TILE_RADIUS,
   LEVEL_COLORS,
   MINIMAL_COVER_SIZE,
 } from "./MusicScoreCard/constants";
@@ -60,7 +61,7 @@ const PlateCard = memo(function PlateCard({
         height: CARD_SIZE,
         cursor: onClick ? "pointer" : undefined,
         position: "relative",
-        borderRadius: 6,
+        borderRadius: COVER_TILE_RADIUS,
         overflow: "hidden",
         border: `${CARD_BORDER}px solid ${diffColor}`,
         background: "light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08))",

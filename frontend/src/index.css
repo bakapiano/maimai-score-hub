@@ -9,10 +9,11 @@
   --msh-space-6: 24px;
   --msh-space-8: 32px;
 
-  /* Concentric radius scale (R_inner = max(4px, R_outer - padding)) */
-  --msh-radius-card: 16px;
-  --msh-radius-panel: 12px;
+  /* Concentric radius scale (12px card -> 8px panel/control -> 4px micro) */
+  --msh-radius-card: 12px;
+  --msh-radius-panel: 8px;
   --msh-radius-control: 8px;
+  --msh-radius-cover-tile: 6px;
   --msh-radius-micro: 4px;
   --msh-radius-pill: 999px;
 

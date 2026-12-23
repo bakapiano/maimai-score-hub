@@ -1,6 +1,7 @@
 import { Badge, Box, Card, Text } from "@mantine/core";
 import {
   COMPACT_COVER_SIZE,
+  COVER_TILE_RADIUS,
   DIFFICULTY_NAMES,
   GLASS_TEXT_SHADOW,
   GOLD_SCORE_STROKE_STYLE,
@@ -43,7 +44,7 @@ export function CompactMusicScoreCard({
   return (
     <Card
       withBorder
-      radius="md"
+      radius={COVER_TILE_RADIUS + 4}
       padding="0"
       style={{
         backgroundColor: difficultyColor,
@@ -61,7 +62,7 @@ export function CompactMusicScoreCard({
         <Box
           style={{
             position: "relative",
-            borderRadius: 8,
+            borderRadius: COVER_TILE_RADIUS,
             background: "rgba(255, 255, 255, 0.2)",
           }}
         >
@@ -70,7 +71,7 @@ export function CompactMusicScoreCard({
             eager={eagerCover}
             w={COMPACT_COVER_SIZE}
             h={COMPACT_COVER_SIZE}
-            radius="sm"
+            radius={COVER_TILE_RADIUS}
             style={{
               border: "2px solid white",
               display: "block",
@@ -81,7 +82,7 @@ export function CompactMusicScoreCard({
             style={{
               position: "absolute",
               inset: 0,
-              borderRadius: 8,
+              borderRadius: COVER_TILE_RADIUS,
               background:
                 "linear-gradient(145deg, rgba(255,255,255,0.08), rgba(255,255,255,0.03))",
               backdropFilter: "blur(0.5px)",

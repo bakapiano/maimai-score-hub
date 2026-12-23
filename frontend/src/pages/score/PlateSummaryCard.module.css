@@ -11,7 +11,7 @@
   --msh-c-bar: var(--msh-c-fill);
   --msh-c-pad: 20px;
 
-  border-radius: 16px;
+  border-radius: var(--msh-radius-card);
   background: var(--msh-c-paper);
   box-shadow: 0 0 0 1px var(--msh-c-line);
   padding: 0 var(--msh-c-pad);
@@ -64,7 +64,7 @@
   padding: 6px 10px 6px 2px;
   margin-left: -2px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--msh-radius-control);
   background: transparent;
   color: var(--msh-c-ink);
   font-size: 15px;
