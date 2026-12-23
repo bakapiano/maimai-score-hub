@@ -1021,17 +1021,9 @@ export class SyncService {
       input.observedAt,
     );
     const { changes } = input;
-    await this.insertScoreChangesInTx(tx, {
-      friendCode: input.friendCode,
-      syncId: createdState.id,
-      ownerUserId: input.ownerUserId,
-      sourceType: input.sourceType,
-      sourceId: input.sourceId,
-      beforeScoreVersion: null,
-      afterScoreVersion: scoreVersion,
-      observedAt: input.observedAt,
-      changes,
-    });
+    // Initial baseline sync populates user_scores only; skip inserting
+    // thousands of pre-existing charts into score_changes so score history
+    // and calendar heatmaps only record real post-baseline play deltas.
     await this.refreshProfileRatingIfChangedInTx(
       tx,
       input.owner,
