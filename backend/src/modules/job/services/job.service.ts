@@ -53,6 +53,7 @@ import {
 import { AutoUpdateActivityService } from '../../auto-update/services/auto-update-activity.service';
 import {
   BotStatusService,
+  DXNET_BOT_FRIENDS_FRESHNESS_MS,
   type BotStatus,
 } from '../../bots/services/bot-status.service';
 import { MusicService } from '../../music/services/music.service';
@@ -877,7 +878,8 @@ export class JobService implements OnModuleInit {
       bot.friendCount !== null &&
       bot.friendCount < 50 &&
       !!bot.friendsUpdatedAt &&
-      new Date(bot.friendsUpdatedAt).getTime() >= now.getTime() - 5 * 60_000
+      new Date(bot.friendsUpdatedAt).getTime() >=
+        now.getTime() - DXNET_BOT_FRIENDS_FRESHNESS_MS
     );
   }
 
@@ -1279,7 +1281,8 @@ export class JobService implements OnModuleInit {
     }
     if (
       !bot.friendsUpdatedAt ||
-      Date.now() - new Date(bot.friendsUpdatedAt).getTime() > 5 * 60_000
+      Date.now() - new Date(bot.friendsUpdatedAt).getTime() >
+        DXNET_BOT_FRIENDS_FRESHNESS_MS
     ) {
       throw botIneligible('snapshot_stale');
     }

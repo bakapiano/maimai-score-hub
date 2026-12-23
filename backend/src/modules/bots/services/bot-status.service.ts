@@ -30,6 +30,13 @@ const DXNET_BOT_FRIEND_LIMIT = (() => {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 80;
 })();
 const DXNET_BOT_SOFT_FRIEND_LIMIT = 50;
+/**
+ * Maximum acceptable age of a bot's reported `friendsUpdatedAt` timestamp.
+ * Worker refreshes full friend lists every 5 minutes and skips immediate POSTs
+ * when the friend set is unchanged (deferring to the 60s status heartbeat), so
+ * the backend window must exceed 5m + 60s to avoid periodic false staleness.
+ */
+export const DXNET_BOT_FRIENDS_FRESHNESS_MS = 10 * 60_000;
 
 /**
  * Bot 状态管理服务
@@ -315,7 +322,8 @@ export class BotStatusService implements OnModuleDestroy {
       bot.friendCount !== null &&
       bot.friendCount < DXNET_BOT_SOFT_FRIEND_LIMIT &&
       !!bot.friendsUpdatedAt &&
-      Date.now() - new Date(bot.friendsUpdatedAt).getTime() <= 5 * 60_000
+      Date.now() - new Date(bot.friendsUpdatedAt).getTime() <=
+        DXNET_BOT_FRIENDS_FRESHNESS_MS
     );
   }
 

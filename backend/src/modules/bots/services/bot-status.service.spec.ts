@@ -184,4 +184,32 @@ describe('BotStatusService count/timestamp pairing & consumers', () => {
       service.onModuleDestroy();
     }
   });
+
+  it('treats friendsUpdatedAt within 10m as fresh (covering 5m refresh + 60s heartbeat) and rejects >10m', () => {
+    const service = new BotStatusService({} as never, {} as never);
+    const subject = service as unknown as {
+      hasFreshFriendCapacity(bot: {
+        friendCount: number | null;
+        friendsUpdatedAt: string | null;
+      }): boolean;
+    };
+    try {
+      const sixMinutesAgo = new Date(Date.now() - 6 * 60_000).toISOString();
+      const elevenMinutesAgo = new Date(Date.now() - 11 * 60_000).toISOString();
+      expect(
+        subject.hasFreshFriendCapacity({
+          friendCount: 24,
+          friendsUpdatedAt: sixMinutesAgo,
+        }),
+      ).toBe(true);
+      expect(
+        subject.hasFreshFriendCapacity({
+          friendCount: 24,
+          friendsUpdatedAt: elevenMinutesAgo,
+        }),
+      ).toBe(false);
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
 });
