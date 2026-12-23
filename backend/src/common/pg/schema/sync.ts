@@ -204,6 +204,9 @@ export const scoreChanges = pgTable(
       t.observedAt,
       t.friendCode,
     ),
+    index('score_changes_friend_calendar_idx')
+      .on(t.friendCode, t.observedAt.desc())
+      .where(sql`changed_fields <> ARRAY['rating']::text[]`),
   ],
 );
 

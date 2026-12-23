@@ -81,6 +81,17 @@ describe('common/pg', () => {
     expect(r3).toContain('CREATE TABLE IF NOT EXISTS "public"."catalog_meta"');
     expect(r3).toContain('auto_update_fcfs_staged_friend_code_fkey');
     expect(r3).toContain('ADD COLUMN IF NOT EXISTS "last_observed_rival_hash"');
+
+    const calendarIdx = files.find(
+      (f) => f.name === '0010_score_changes_calendar_idx.sql',
+    );
+    expect(calendarIdx).toBeDefined();
+    expect(calendarIdx?.sql).toContain(
+      'CREATE INDEX IF NOT EXISTS "score_changes_friend_calendar_idx"',
+    );
+    expect(calendarIdx?.sql).toContain(
+      `WHERE "changed_fields" <> ARRAY['rating']::text[]`,
+    );
   });
 });
 
