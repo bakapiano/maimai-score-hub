@@ -1,4 +1,5 @@
 import { Group, Paper, Skeleton, Stack, Table } from "@mantine/core";
+import { COVER_TILE_RADIUS } from "../theme";
 
 export function ScoreGridSkeleton({
   sections = 2,
@@ -36,7 +37,7 @@ export function ScoreGridSkeleton({
                 key={tileIdx}
                 width={tileSize}
                 height={tileSize}
-                radius="sm"
+                radius={COVER_TILE_RADIUS}
               />
             ))}
           </Group>

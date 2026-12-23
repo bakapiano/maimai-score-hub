@@ -1,6 +1,7 @@
 import { Box, Card, Group, Text } from "@mantine/core";
 import { memo } from "react";
 import {
+  COVER_TILE_RADIUS,
   GOLD_SCORE_STROKE_STYLE,
   LEVEL_COLORS,
   MINIMAL_COVER_SIZE,
@@ -165,10 +166,13 @@ export const MinimalMusicScoreCard = memo(function MinimalMusicScoreCard({
   return (
     <Card
       withBorder
+      radius={COVER_TILE_RADIUS}
       padding="0"
       style={{
         backgroundColor: difficultyColor,
         border: `3px solid ${difficultyColor}`,
+        borderRadius: COVER_TILE_RADIUS,
+        overflow: "hidden",
         width: "fit-content",
       }}
     >
@@ -181,7 +185,6 @@ export const MinimalMusicScoreCard = memo(function MinimalMusicScoreCard({
         <Box
           style={{
             position: "relative",
-            borderRadius: 4,
             background: "rgba(255, 255, 255, 0.2)",
           }}
         >
@@ -189,7 +192,7 @@ export const MinimalMusicScoreCard = memo(function MinimalMusicScoreCard({
             src={coverUrl}
             w={MINIMAL_COVER_SIZE}
             h={MINIMAL_COVER_SIZE}
-            radius="sm"
+            radius={0}
             style={{
               display: "block",
             }}

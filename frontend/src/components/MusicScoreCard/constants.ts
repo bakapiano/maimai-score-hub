@@ -34,11 +34,12 @@ export const GOLD_SCORE_STROKE_STYLE = {
   textShadow: "0 1px 1.5px rgba(0,0,0,0.3)",
 } as const;
 
-// Cover sizes
+// Cover sizes & shared square cover radius
 export const COVER_SIZE = 200;
 export const COMPACT_COVER_SIZE = 140;
 export const MINIMAL_COVER_SIZE = 75;
 export const DETAILED_COVER_SIZE = 280;
+export const COVER_TILE_RADIUS = 6;
 
 // FC/FS display name mapping
 export const FC_NAMES: Record<string, string> = {

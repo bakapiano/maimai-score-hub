@@ -130,7 +130,7 @@ function VersionModalCard({
       onClick={onSelect}
       style={{
         height: 92,
-        borderRadius: 12,
+        borderRadius: "var(--msh-radius-panel)",
         padding: "10px 14px",
         border: isSelected
           ? "2px solid var(--mantine-color-blue-6)"

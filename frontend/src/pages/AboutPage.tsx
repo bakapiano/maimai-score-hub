@@ -31,6 +31,7 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AppCard } from "../components/AppCard";
+import { PAGE_CARD_GAP } from "../theme";
 import { AppHeader } from "../components/AppHeader";
 import { IcpFooter } from "../components/IcpFooter";
 import { SettingsSectionHeader } from "../components/SettingsSectionHeader";
@@ -277,7 +278,7 @@ function CommunityGroupTile({
 
 function AboutContent() {
   return (
-    <Stack gap="lg">
+    <Stack gap={PAGE_CARD_GAP}>
       <BrandOverviewCard />
 
       <AppCard>

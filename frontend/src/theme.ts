@@ -23,6 +23,8 @@ import { MshBarsLoader } from "./components/BrandLoader";
 export const CARD_RADIUS = "lg" as const;
 export const PANEL_RADIUS = "md" as const;
 export const CONTROL_RADIUS = "sm" as const;
+export const COVER_TILE_RADIUS = 6 as const;
+export const PAGE_CARD_GAP = "md" as const;
 export const MSH_ENTER_DURATION_MS = 180;
 export const MSH_MOTION_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
@@ -39,13 +41,13 @@ export const appTheme = createTheme({
     lg: "1.5rem", // 24px
     xl: "2rem", // 32px
   },
-  // Concentric radius ladder: 16px card -> 12px panel -> 8px control -> 4px chip
+  // 12 / 8 / 4 radius ladder: 12px card -> 8px panel/control -> 4px micro
   radius: {
     xs: "0.25rem", // 4px
     sm: "0.5rem", // 8px
-    md: "0.75rem", // 12px
-    lg: "1rem", // 16px
-    xl: "1.5rem", // 24px
+    md: "0.5rem", // 8px
+    lg: "0.75rem", // 12px
+    xl: "1rem", // 16px
   },
   defaultRadius: CONTROL_RADIUS,
   components: {

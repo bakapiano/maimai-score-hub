@@ -18,6 +18,7 @@ import { Link } from "react-router-dom";
 
 import { AccountSettingsSection } from "./SettingsPanelAccountSection";
 import { AppCard } from "./AppCard";
+import { PAGE_CARD_GAP } from "../theme";
 import { StatsCardSettingsSection } from "./StatsCardSettingsSection";
 import { InstallAppButton } from "./InstallAppButton";
 import { SettingRow, SettingsSectionHeader } from "./SettingsSectionHeader";
@@ -151,7 +152,7 @@ export function SettingsContent({
 
   return (
     <Box style={{ height: "100%" }}>
-      <Stack gap="lg" mx="auto" w="100%">
+      <Stack gap={PAGE_CARD_GAP} mx="auto" w="100%">
         <AppCard compact>
           <Stack gap="md">
             <SettingsSectionHeader

@@ -28,6 +28,7 @@ import {
   IconUserPlus,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useState } from "react";
+import { PAGE_CARD_GAP } from "../theme";
 import {
   browserSupportsWebAuthn,
   startAuthentication,
@@ -678,7 +679,7 @@ export default function LoginPage() {
       >
         <Box p="0" mt="lg">
           <Container size="sm" style={{ maxWidth: 600, width: "100%" }}>
-            <Stack gap="lg">
+            <Stack gap={PAGE_CARD_GAP}>
               {profile && <ProfileCard profile={profile} />}
 
               {jobStage === "wait_acceptance" ? (
