@@ -179,6 +179,7 @@ export class AutoUpdateSchedulerTimingService {
   readonly dailyFullUpdateRetryMs: number;
   readonly dailyFullUpdateMaxAttempts: number;
   readonly dailyFullUpdateClaimTimeoutMs: number;
+  readonly dxnetFriendLimitCooldownMs: number;
   readonly mapHotIntervalMs: number;
   readonly mapWarmIntervalMs: number;
   readonly mapColdIntervalMs: number;
@@ -300,6 +301,11 @@ export class AutoUpdateSchedulerTimingService {
     this.dailyFullUpdateRetryMs = dailyFullUpdate.retryMs;
     this.dailyFullUpdateMaxAttempts = dailyFullUpdate.maxAttempts;
     this.dailyFullUpdateClaimTimeoutMs = dailyFullUpdate.claimTimeoutMs;
+    this.dxnetFriendLimitCooldownMs = getPositiveInt(
+      config,
+      'AUTO_UPDATE_DXNET_FRIEND_LIMIT_COOLDOWN_MS',
+      3 * DAY,
+    );
     this.mapHotIntervalMs = getPositiveInt(
       config,
       'AUTO_UPDATE_MAP_HOT_INTERVAL_MS',

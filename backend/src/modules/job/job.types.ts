@@ -44,6 +44,7 @@ export interface JobPatchBody {
   error?: string | null;
   errorCode?:
     | 'cabinet_bot_unavailable'
+    | 'cabinet_friend_limit_reached'
     | 'cabinet_friendship_failed'
     | 'cabinet_friendship_unconfirmed'
     | 'job_deadline_exceeded'
@@ -94,6 +95,7 @@ export interface JobResponse {
     | 'failed';
   errorCode?:
     | 'cabinet_bot_unavailable'
+    | 'cabinet_friend_limit_reached'
     | 'cabinet_friendship_failed'
     | 'cabinet_friendship_unconfirmed'
     | 'job_deadline_exceeded'

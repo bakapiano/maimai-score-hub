@@ -533,4 +533,51 @@ describe('AutoUpdateFcfsWindowService (fast per-diff FC/FS drain)', () => {
       metrics: expect.objectContaining({ outcome: 'demoted_to_settled' }),
     });
   });
+
+  it('skips fast FC/FS and sets DXNet friend-limit cooldown without retrying on cabinet_friend_limit_reached', async () => {
+    const { service, queueSelect, jobs, updatedStates, updatedTasks } =
+      createHarness();
+    const now = new Date('2026-08-18T03:00:00.000Z');
+    const task = {
+      id: 'fast-task-full',
+      type: 'fcfs_enrichment',
+      friendCode: 'friend-full',
+      status: 'processing',
+      createdAt: new Date('2026-08-18T02:58:00.000Z'),
+      updatedAt: new Date('2026-08-18T02:58:00.000Z'),
+      metrics: {
+        source: 'fast_fcfs',
+        diffs: [3, 4],
+        apDiffs: [3],
+        dxnetJobId: 'fast-job-full',
+        failureCount: 0,
+      },
+    };
+    queueSelect(autoUpdateTasks, [task]);
+    jobs.findById.mockResolvedValueOnce({
+      id: 'fast-job-full',
+      status: 'failed',
+      errorCode: 'cabinet_friend_limit_reached',
+      error: 'target friend list full',
+    });
+
+    await expect((service as any).reconcileProcessingTasks(now)).resolves.toBe(
+      1,
+    );
+
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'canceled',
+      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
+    });
+    expect(updatedStates[0]).toMatchObject({
+      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
+      pendingFastFcfsDiffs: [],
+      pendingFastApDiffs: [],
+      nextFastFcfsAt: null,
+      pendingSettledDiffs: [],
+      pendingFullUpdateAt: null,
+      fastFcfsErrorCount: 0,
+      settledErrorCount: 0,
+    });
+  });
 });

@@ -29,6 +29,7 @@ const FAST_DRAIN_BUCKET_KEY = 'dxnet:auto-fast-fcfs:leaky-bucket';
 const FCFS_TASK_TYPE = 'fcfs_enrichment' as const;
 const FAST_FCFS_JOB_SOURCE = 'auto_update_fast_fcfs';
 const FAST_FCFS_MAX_RETRIES = 1;
+const DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS = 72 * 60 * 60_000;
 
 export type FastFcfsBackpressureLevel = 'L0' | 'L1' | 'L2';
 export type FcfsDrainSummary = {
@@ -256,6 +257,7 @@ export class AutoUpdateFcfsWindowService
         AND cardinality(pending_fast_fcfs_diffs) > 0
         AND (next_fast_fcfs_at IS NULL OR next_fast_fcfs_at <= ${now})
         AND (backoff_until IS NULL OR backoff_until <= ${now})
+        AND (dxnet_friend_blocked_until IS NULL OR dxnet_friend_blocked_until <= ${now})
         AND EXISTS (SELECT 1 FROM unnest(pending_fast_fcfs_diffs) AS y WHERE NOT (y = ANY(pending_fast_ap_diffs)))
     `);
   }
@@ -270,6 +272,10 @@ export class AutoUpdateFcfsWindowService
       or(
         isNull(autoUpdateProbeStates.backoffUntil),
         lte(autoUpdateProbeStates.backoffUntil, now),
+      ),
+      or(
+        isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
+        lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
       ),
     ];
   }
@@ -573,6 +579,13 @@ export class AutoUpdateFcfsWindowService
     }
     if (job.status === 'failed' || job.status === 'canceled') {
       const error = job.error ?? `tracked job ${job.status}`;
+      if (
+        job.status === 'failed' &&
+        job.errorCode === 'cabinet_friend_limit_reached'
+      ) {
+        await this.skipFriendLimitBlockedTask(task, now, error, job.id);
+        return true;
+      }
       await this.failFastTask(task, now, error, job.id);
       return true;
     }
@@ -630,7 +643,11 @@ export class AutoUpdateFcfsWindowService
           outcome: 'completed',
         },
       },
-      { lastFcfsUpdateAt: now, fastFcfsErrorCount: 0 },
+      {
+        lastFcfsUpdateAt: now,
+        fastFcfsErrorCount: 0,
+        dxnetFriendBlockedUntil: null,
+      },
     );
     if (!transitioned) {
       return;
@@ -651,6 +668,47 @@ export class AutoUpdateFcfsWindowService
         diffCount: this.metricNumberArray(task, 'diffs').length,
       },
     });
+  }
+
+  private async skipFriendLimitBlockedTask(
+    task: AutoUpdateTaskRow,
+    now: Date,
+    error: string,
+    previousJobId?: string,
+  ): Promise<void> {
+    const cooldownMs =
+      this.timing.dxnetFriendLimitCooldownMs ??
+      DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS;
+    const blockedUntil = new Date(now.getTime() + cooldownMs);
+    const transitioned = await this.transitionTaskAndState(
+      task,
+      {
+        status: 'canceled',
+        lastError: error,
+        metrics: {
+          ...(task.metrics ?? {}),
+          dxnetJobId: null,
+          ...(previousJobId ? { previousJobId } : {}),
+          outcome: 'skipped_friend_limit',
+          blockedUntil: blockedUntil.toISOString(),
+        },
+      },
+      {
+        dxnetFriendBlockedUntil: blockedUntil,
+        pendingFastFcfsDiffs: [],
+        pendingFastApDiffs: [],
+        nextFastFcfsAt: null,
+        fastFcfsErrorCount: 0,
+        pendingSettledDiffs: [],
+        pendingFullUpdateAt: null,
+        settledErrorCount: 0,
+      },
+    );
+    if (transitioned) {
+      this.logger.warn(
+        `fast FC/FS skipped due to target friend limit fc=${task.friendCode} blockedUntil=${blockedUntil.toISOString()}`,
+      );
+    }
   }
 
   private async failFastTask(

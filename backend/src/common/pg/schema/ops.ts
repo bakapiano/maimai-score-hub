@@ -47,6 +47,8 @@ export type JobCabinetFriendship = {
   attemptsStarted: number | null;
   sdgbJobId: string | null;
   lastError: string | null;
+  returnCode1?: number | null;
+  returnCode2?: number | null;
 };
 
 export const jobs = pgTable(
@@ -482,6 +484,7 @@ export const autoUpdateProbeStates = pgTable(
       .notNull()
       .default(sql`'{}'::smallint[]`),
     settledErrorCount: integer('settled_error_count').notNull().default(0),
+    dxnetFriendBlockedUntil: tsz('dxnet_friend_blocked_until'),
     backoffUntil: tsz('backoff_until'),
     habitMultiplier: doublePrecision('habit_multiplier').notNull().default(1),
     loadMultiplier: doublePrecision('load_multiplier').notNull().default(1),

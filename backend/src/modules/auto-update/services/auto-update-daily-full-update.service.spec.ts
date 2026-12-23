@@ -489,4 +489,44 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
       metrics: expect.objectContaining({ outcome: 'canceled_opted_out' }),
     });
   });
+
+  it('skips daily full update without requeuing and sets friend-limit cooldown on cabinet_friend_limit_reached', async () => {
+    const now = new Date('2026-08-17T17:00:00.000Z');
+    const task = {
+      id: 'daily-full-update:2026-08-16:friend-full',
+      type: 'daily_full_update',
+      friendCode: 'friend-full',
+      cabinetUserId: 888,
+      status: 'processing',
+      attempts: 1,
+      updatedAt: new Date('2026-08-17T16:59:00.000Z'),
+      metrics: { businessDate: '2026-08-16', jobId: 'job-limit' },
+    };
+    const { service, jobs, updatedTasks, updatedStates } = createHarness({
+      processingTasks: [task],
+      activeCount: 8,
+    });
+    jobs.findById.mockResolvedValue({
+      id: 'job-limit',
+      status: 'failed',
+      errorCode: 'cabinet_friend_limit_reached',
+      error: 'target friend list full',
+    });
+
+    await service.run(now);
+
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'canceled',
+      runAt: null,
+      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
+    });
+    expect(updatedStates[0]).toMatchObject({
+      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
+      pendingFullUpdateAt: null,
+      pendingSettledDiffs: [],
+      pendingFastFcfsDiffs: [],
+      pendingFastApDiffs: [],
+      nextFastFcfsAt: null,
+    });
+  });
 });

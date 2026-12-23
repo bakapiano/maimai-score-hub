@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNotNull } from 'drizzle-orm';
 
 import { PgService } from '../../../common/pg/pg.service';
 import { autoUpdateProbeStates } from '../../../common/pg/schema';
@@ -29,6 +29,20 @@ export class AutoUpdateActivityService {
         and(
           eq(autoUpdateProbeStates.friendCode, input.friendCode),
           eq(autoUpdateProbeStates.enabled, true),
+        ),
+      );
+  }
+
+  async clearDxnetFriendCooldown(friendCode: string): Promise<void> {
+    await this.pg.db
+      .update(autoUpdateProbeStates)
+      .set({
+        dxnetFriendBlockedUntil: null,
+      })
+      .where(
+        and(
+          eq(autoUpdateProbeStates.friendCode, friendCode),
+          isNotNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
         ),
       );
   }

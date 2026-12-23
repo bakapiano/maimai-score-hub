@@ -90,6 +90,7 @@ export const CabinetFriendshipStatusSchema = z.enum([
 
 export const DxnetJobErrorCodeSchema = z.enum([
   "cabinet_bot_unavailable",
+  "cabinet_friend_limit_reached",
   "cabinet_friendship_failed",
   "cabinet_friendship_unconfirmed",
   "job_deadline_exceeded",

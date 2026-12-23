@@ -277,6 +277,15 @@ export class CabinetIdentityMatcherService {
       this.logger.log(
         `${options.context} addRival rc1=${rival.returnCode1} rc2=${rival.returnCode2}`,
       );
+      if (
+        rival.returnCode1 === 0 &&
+        rival.returnCode2 === 0 &&
+        (preSnap?.friends.length ?? 0) < 95
+      ) {
+        throw new Error(
+          '机台自动加好友失败：你的舞萌 DX 好友列表可能已满（上限 100 人），请先在公众号删除 1 位好友后重新扫码',
+        );
+      }
       const triggeredAt = new Date();
 
       await options.onStage?.('waiting_snapshot');

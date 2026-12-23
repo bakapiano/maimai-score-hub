@@ -1226,4 +1226,45 @@ describe('AutoUpdateSchedulerService Scheme C & settled retry cap', () => {
     expect(updatedTasks[0]).toMatchObject({ status: 'completed' });
     expect(updatedStates[0]).toMatchObject({ settledErrorCount: 0 });
   });
+
+  it('skips settled full update and arms cooldown without retrying on cabinet_friend_limit_reached', async () => {
+    const now = new Date('2026-07-05T08:00:00.000Z');
+    const task = {
+      id: 'settled-full-limit',
+      type: 'settled_full_update',
+      friendCode: 'fc-full',
+      status: 'processing',
+      metrics: { jobId: 'job-full', errorCount: 0, diffs: [3] },
+    };
+    const { service, updatedStates, updatedTasks } = createService({
+      taskSelects: [[task]],
+      jobs: {
+        findById: jest.fn().mockResolvedValue({
+          id: 'job-full',
+          status: 'failed',
+          errorCode: 'cabinet_friend_limit_reached',
+          error: 'target friend list full',
+        }),
+      },
+    });
+
+    await expect(
+      (service as any).reconcileSettledFullUpdateTasks(now),
+    ).resolves.toBe(1);
+    expect(updatedTasks[0]).toMatchObject({
+      status: 'canceled',
+      runAt: null,
+      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
+    });
+    expect(updatedStates[0]).toMatchObject({
+      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
+      pendingFullUpdateAt: null,
+      pendingSettledDiffs: [],
+      settledErrorCount: 0,
+      pendingFastFcfsDiffs: [],
+      pendingFastApDiffs: [],
+      nextFastFcfsAt: null,
+      fastFcfsErrorCount: 0,
+    });
+  });
 });
