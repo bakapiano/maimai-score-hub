@@ -1,0 +1,30 @@
+name: check observability
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/observability/**"
+      - "scripts/check-observability.mjs"
+      - ".github/workflows/check-observability.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/observability/**"
+      - "scripts/check-observability.mjs"
+      - ".github/workflows/check-observability.yml"
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+
+      - name: Validate Grafana dashboard JSONs and VLG YAML configs
+        run: node scripts/check-observability.mjs
