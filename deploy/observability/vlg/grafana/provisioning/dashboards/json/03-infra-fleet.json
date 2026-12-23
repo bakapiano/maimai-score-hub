@@ -10,11 +10,11 @@
   ],
   "timezone": "Asia/Shanghai",
   "schemaVersion": 40,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
   "editable": true,
   "time": {
-    "from": "now-6h",
+    "from": "now-24h",
     "to": "now"
   },
   "graphTooltip": 1,

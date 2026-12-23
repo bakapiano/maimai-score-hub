@@ -9,12 +9,12 @@
   ],
   "timezone": "Asia/Shanghai",
   "schemaVersion": 39,
-  "version": 12,
+  "version": 13,
   "refresh": "1m",
   "editable": true,
   "graphTooltip": 1,
   "time": {
-    "from": "now-30d/d",
+    "from": "now-24h",
     "to": "now"
   },
   "timepicker": {
@@ -26,12 +26,14 @@
       "1h"
     ],
     "time_options": [
+      "6h",
+      "12h",
+      "24h",
+      "2d",
       "7d",
       "14d",
       "30d",
-      "90d",
-      "180d",
-      "1y"
+      "90d"
     ]
   },
   "links": [
@@ -459,8 +461,8 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "DAU 每日增长曲线（全站 / 成绩 / 更新）",
-      "description": "固定按天聚合（每天取当日峰值），展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
+      "title": "DAU 增长柱状图（全站 / 成绩 / 更新）",
+      "description": "按顶部聚合粒度（$bucket）取区间峰值，以分组柱状图展示全站（Site）、成绩（Score）、更新（Sync）三类活跃用户变化。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
@@ -493,14 +495,18 @@
           "decimals": 0,
           "min": 0,
           "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "smooth",
-            "lineWidth": 2,
-            "fillOpacity": 8,
-            "gradientMode": "opacity",
-            "showPoints": "always",
-            "pointSize": 4,
-            "spanNulls": true
+            "drawStyle": "bars",
+            "lineWidth": 0,
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "barAlignment": 0,
+            "barWidthFactor": 0.7,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "showPoints": "never",
+            "spanNulls": false
           }
         },
         "overrides": [
@@ -516,10 +522,6 @@
                   "mode": "fixed",
                   "fixedColor": "blue"
                 }
-              },
-              {
-                "id": "custom.lineWidth",
-                "value": 2.5
               }
             ]
           },
