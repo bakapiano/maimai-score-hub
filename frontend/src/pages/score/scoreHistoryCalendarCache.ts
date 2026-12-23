@@ -5,7 +5,8 @@ import {
 } from "./scoreHistoryTime";
 
 const SETTINGS_KEY = "score_history_settings_v2";
-const CALENDAR_CACHE_KEY = "score_history_calendar_cache_v1";
+const LEGACY_CALENDAR_CACHE_KEY = "score_history_calendar_cache_v1";
+const CALENDAR_CACHE_KEY = "score_history_calendar_cache_v2";
 const TIME_ZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
 
 export type CachedScoreHistoryCalendar = {
@@ -85,6 +86,7 @@ export function readCachedScoreHistoryCalendar(
     return memoryCalendarCache;
   }
   try {
+    localStorage.removeItem(LEGACY_CALENDAR_CACHE_KEY);
     const parsed = JSON.parse(
       localStorage.getItem(CALENDAR_CACHE_KEY) ?? "null",
     ) as CachedScoreHistoryCalendar | null;
@@ -108,6 +110,7 @@ export function writeCachedScoreHistoryCalendar(
 ) {
   memoryCalendarCache = entry;
   try {
+    localStorage.removeItem(LEGACY_CALENDAR_CACHE_KEY);
     localStorage.setItem(CALENDAR_CACHE_KEY, JSON.stringify(entry));
   } catch {
     // Ignore storage quota errors.
