@@ -1,8 +1,45 @@
 import { execSync } from "node:child_process";
-import { defineConfig } from "vite";
+import fs from "node:fs";
+import path from "node:path";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
 import { iosSplashPlugin } from "./scripts/iosSplash.ts";
+
+function localGameAssetsPlugin(): Plugin {
+  const localAssetsRoot = fileURLToPath(
+    new URL("./.cache/game-assets", import.meta.url),
+  );
+  const mimeByExt: Record<string, string> = {
+    ".webp": "image/webp",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+  };
+  return {
+    name: "msh-local-game-assets",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use("/game-assets", (req, res, next) => {
+        const rawPath = (req.url ?? "/").split("?", 1)[0];
+        const decoded = decodeURIComponent(rawPath).replace(/^\/+/, "");
+        const resolved = path.resolve(localAssetsRoot, decoded);
+        if (
+          !resolved.startsWith(localAssetsRoot) ||
+          !fs.existsSync(resolved) ||
+          !fs.statSync(resolved).isFile()
+        ) {
+          next();
+          return;
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        res.setHeader("Content-Type", mimeByExt[ext] ?? "application/octet-stream");
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        fs.createReadStream(resolved).pipe(res);
+      });
+    },
+  };
+}
 
 function resolveAppVersion(): string {
   const fromEnv = (
@@ -41,7 +78,7 @@ const cdnBaseUrl = (
 
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
-  plugins: [react(), iosSplashPlugin({ cdnBaseUrl })],
+  plugins: [react(), iosSplashPlugin({ cdnBaseUrl }), localGameAssetsPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
   },
