@@ -1,13 +1,7 @@
 import { Box, Group, Stack, Text } from "@mantine/core";
-import { memo, useMemo } from "react";
+import { memo } from "react";
 import type { MusicChartPayload, MusicRow } from "../types/music";
-import {
-  getCoverUrl,
-  getRankFromScore,
-  renderRank,
-  renderScoreStatusIcon,
-} from "./MusicScoreCard/utils";
-
+import { getCoverUrl } from "./MusicScoreCard/utils";
 import {
   LEVEL_COLORS,
   MINIMAL_COVER_SIZE,
@@ -15,16 +9,11 @@ import {
 import type { PlatePlan } from "../constants/platePlan";
 import type { SyncScore } from "../types/syncScore";
 import {
+  getCompletedPlateTileBadge,
+  getUncompletedScoreLabel,
+  getUncompletedStatusBadge,
   isPlateEntryCompleted,
-  type PlateCompletionDisplayMode,
 } from "./PlateGridView.model";
-import { ScoreSectionSummary } from "./ScoreSummaryBadges";
-import {
-  matchesBadgeFilter,
-  summarizeRanks,
-  summarizeStatuses,
-  type BadgeFilter,
-} from "./ScoreSummaryBadges.model";
 import { DeferredImage } from "./DeferredImage";
 
 type ChartEntry = {
@@ -43,113 +32,24 @@ type LevelGroup = {
 const CARD_BORDER = 3;
 const CARD_SIZE = MINIMAL_COVER_SIZE + CARD_BORDER * 2;
 
-function CompletedCheckOverlay() {
-  return (
-    <Box
-      style={{
-        position: "absolute",
-        inset: 0,
-        background:
-          "linear-gradient(180deg, rgba(31, 41, 55, 0.42) 0%, rgba(15, 23, 42, 0.58) 100%)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        pointerEvents: "none",
-        zIndex: 4,
-      }}
-    >
-      <Box
-        style={{
-          width: 42,
-          height: 42,
-          borderRadius: 999,
-          border: "3px solid rgb(0, 220, 165)",
-          color: "rgb(0, 220, 165)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          boxShadow:
-            "0 1px 6px rgba(0,0,0,0.55), inset 0 0 0 1px rgba(255,255,255,0.35)",
-          textShadow: "0 1px 4px rgba(0,0,0,0.65)",
-          transform: "rotate(-8deg)",
-        }}
-      >
-        <Text fw={900} style={{ fontSize: 29, lineHeight: 1 }}>
-          ✓
-        </Text>
-      </Box>
-    </Box>
-  );
-}
-
-function CompletedClassicOverlay({ children }: { children: React.ReactNode }) {
-  return (
-    <Box
-      style={{
-        position: "absolute",
-        inset: 0,
-        background:
-          "linear-gradient(180deg, rgba(31, 41, 55, 0.42) 0%, rgba(15, 23, 42, 0.58) 100%)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 2,
-      }}
-    >
-      {children}
-    </Box>
-  );
-}
-
-function PlateRankBadge({ rank }: { rank: string }) {
-  return (
-    <Box
-      h={26}
-      px={4}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      {renderRank(rank, { compact: true, stroke: true, width: 48 })}
-    </Box>
-  );
-}
-
 const PlateCard = memo(function PlateCard({
   entry,
   plan,
-  completionMode,
   onClick,
 }: {
   entry: ChartEntry;
   plan: PlatePlan;
-  completionMode: PlateCompletionDisplayMode;
   onClick?: () => void;
 }) {
   const completed = isPlateEntryCompleted(entry, plan);
+  const badge = completed ? getCompletedPlateTileBadge(entry, plan) : null;
+  const todoScoreLabel = !completed
+    ? getUncompletedScoreLabel(entry, plan)
+    : null;
+  const todoStatusBadge = !completed
+    ? getUncompletedStatusBadge(entry, plan)
+    : null;
   const coverUrl = getCoverUrl(entry.music.id);
-
-  // Determine which icon to show based on plan (matching reference project)
-  const planIcon = (() => {
-    if (!completed) {return null;}
-    switch (plan) {
-      case "jiang":
-        return null; // 将牌: show rank text instead
-      case "ji":
-      case "shen":
-        return entry.score?.fc ?? null;
-      case "wuwu":
-        return entry.score?.fs ?? null;
-    }
-  })();
-
-  // For 将牌 mode, show rank for both completed and uncompleted (if has score)
-  const rank =
-    plan === "jiang" ? getRankFromScore(entry.score?.score ?? null) : null;
-  const displayRank = rank && rank !== "N/A" ? rank : null;
-
   const diffColor = LEVEL_COLORS[entry.chartIndex] ?? "#888";
 
   return (
@@ -160,34 +60,24 @@ const PlateCard = memo(function PlateCard({
         height: CARD_SIZE,
         cursor: onClick ? "pointer" : undefined,
         position: "relative",
-        borderRadius: 4,
+        borderRadius: 6,
         overflow: "hidden",
         border: `${CARD_BORDER}px solid ${diffColor}`,
         background: "light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.08))",
         boxSizing: "border-box",
       }}
     >
-      <DeferredImage
-        src={coverUrl}
-        w="100%"
-        h="100%"
-        fit="cover"
-      />
+      <Box
+        style={{
+          width: "100%",
+          height: "100%",
+          filter: completed ? "brightness(0.54) saturate(0.75)" : undefined,
+        }}
+      >
+        <DeferredImage src={coverUrl} w="100%" h="100%" fit="cover" />
+      </Box>
 
-      {completed && completionMode === "check" && <CompletedCheckOverlay />}
-
-      {completed && completionMode === "classic" && (
-        <CompletedClassicOverlay>
-          {planIcon ? (
-            renderScoreStatusIcon(planIcon, { size: 36, stroke: true })
-          ) : displayRank ? (
-            <PlateRankBadge rank={displayRank} />
-          ) : null}
-        </CompletedClassicOverlay>
-      )}
-
-      {/* Uncompleted but has score: show rank without overlay */}
-      {!completed && displayRank && (
+      {completed && badge && (
         <Box
           style={{
             position: "absolute",
@@ -195,10 +85,89 @@ const PlateCard = memo(function PlateCard({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
+            padding: 4,
+            pointerEvents: "none",
             zIndex: 3,
           }}
         >
-          <PlateRankBadge rank={displayRank} />
+          <img
+            src={badge.iconUrl}
+            alt={badge.alt}
+            style={{
+              maxWidth: badge.isRank ? 52 : 38,
+              maxHeight: 38,
+              width: "auto",
+              height: "auto",
+              objectFit: "contain",
+              display: "block",
+              filter: badge.exceeded
+                ? "drop-shadow(0 0 6px rgba(251, 191, 36, 0.55)) drop-shadow(0 2px 5px rgba(0, 0, 0, 0.75))"
+                : "drop-shadow(0 2px 5px rgba(0, 0, 0, 0.75))",
+            }}
+          />
+        </Box>
+      )}
+
+      {!completed && todoStatusBadge && (
+        <Box
+          style={{
+            position: "absolute",
+            right: 2,
+            bottom: 2,
+            width: 22,
+            height: 22,
+            borderRadius: 999,
+            background: "rgba(15, 23, 42, 0.78)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            boxShadow: "0 1px 4px rgba(0, 0, 0, 0.75)",
+            pointerEvents: "none",
+            zIndex: 3,
+          }}
+        >
+          <img
+            src={todoStatusBadge.iconUrl}
+            alt={todoStatusBadge.alt}
+            style={{
+              width: 19,
+              height: 19,
+              objectFit: "contain",
+              display: "block",
+            }}
+          />
+        </Box>
+      )}
+
+      {!completed && todoScoreLabel && (
+        <Box
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            padding: "2px 2px 2px",
+            background:
+              "linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.82) 100%)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            pointerEvents: "none",
+            zIndex: 3,
+          }}
+        >
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 800,
+              lineHeight: 1.15,
+              color: "#fde047",
+              fontVariantNumeric: "tabular-nums",
+              textShadow: "0 1px 3px rgba(0, 0, 0, 0.92)",
+            }}
+          >
+            {todoScoreLabel}
+          </span>
         </Box>
       )}
     </Box>
@@ -208,67 +177,42 @@ const PlateCard = memo(function PlateCard({
 type PlateGridViewProps = {
   levels: LevelGroup[];
   plan: PlatePlan;
-  completionMode?: PlateCompletionDisplayMode;
   onCardClick?: (entry: ChartEntry) => void;
-  pageFilter?: BadgeFilter;
-  sectionFilters?: Record<string, BadgeFilter>;
-  onSectionFilterChange?: (key: string, next: BadgeFilter) => void;
 };
 
 export function PlateGridView({
   levels,
   plan,
-  completionMode = "check",
   onCardClick,
-  pageFilter = null,
-  sectionFilters,
-  onSectionFilterChange,
 }: PlateGridViewProps) {
-  const levelSummaries = useMemo(
-    () =>
-      levels.map((level) => ({
-        level,
-        rankSummary: summarizeRanks(level.items),
-        statusSummary: summarizeStatuses(level.items),
-      })),
-    [levels],
-  );
-
   return (
     <Stack gap="lg">
-      {levelSummaries.map(({ level, rankSummary, statusSummary }) => {
-        const sectionFilter = sectionFilters?.[level.levelKey] ?? null;
-        const effectiveFilter = pageFilter ?? sectionFilter;
-        const visibleItems = level.items.filter((entry) =>
-          matchesBadgeFilter(entry, effectiveFilter),
-        );
-        return (
-          <Stack key={level.levelKey} gap="xs">
-            <ScoreSectionSummary
-              title={level.levelKey}
-              rankSummary={rankSummary}
-              statusSummary={statusSummary}
-              filter={sectionFilter}
-              onFilterChange={
-                onSectionFilterChange
-                  ? (next) => onSectionFilterChange(level.levelKey, next)
-                  : undefined
-              }
-            />
-            <Group gap={6} wrap="wrap">
-              {visibleItems.map((entry) => (
-                <PlateCard
-                  key={`${entry.music.id}-${entry.chartIndex}`}
-                  entry={entry}
-                  plan={plan}
-                  completionMode={completionMode}
-                  onClick={onCardClick ? () => onCardClick(entry) : undefined}
-                />
-              ))}
-            </Group>
-          </Stack>
-        );
-      })}
+      {levels.map((level) => (
+        <Stack key={level.levelKey} gap="xs">
+          <Group gap={6} align="baseline">
+            <Text fw={700} size="md">
+              {level.levelKey}
+            </Text>
+            <Text
+              size="sm"
+              c="dimmed"
+              style={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              ({level.items.length})
+            </Text>
+          </Group>
+          <Group gap={6} wrap="wrap">
+            {level.items.map((entry) => (
+              <PlateCard
+                key={`${entry.music.id}-${entry.chartIndex}`}
+                entry={entry}
+                plan={plan}
+                onClick={onCardClick ? () => onCardClick(entry) : undefined}
+              />
+            ))}
+          </Group>
+        </Stack>
+      ))}
     </Stack>
   );
 }

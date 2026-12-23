@@ -1,11 +1,15 @@
 const DEFAULT_PROD_CDN_BASE_URL = "https://cdn.maiscorehub.bakapiano.com";
 
-const configuredCdnBaseUrl = import.meta.env.VITE_CDN_BASE_URL?.trim();
+const env = (import.meta as { env?: Record<string, unknown> }).env;
+const configuredCdnBaseUrl =
+  typeof env?.VITE_CDN_BASE_URL === "string"
+    ? env.VITE_CDN_BASE_URL.trim()
+    : undefined;
 
 export const CDN_BASE_URL = (
   configuredCdnBaseUrl !== undefined
     ? configuredCdnBaseUrl
-    : import.meta.env.PROD
+    : env?.PROD
       ? DEFAULT_PROD_CDN_BASE_URL
       : ""
 ).replace(/\/+$/, "");
