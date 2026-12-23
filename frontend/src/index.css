@@ -1,4 +1,40 @@
 :root {
+  /* === Semantic Design Tokens (Single Source of Truth) === */
+  /* 4px spacing scale */
+  --msh-space-1: 4px;
+  --msh-space-2: 8px;
+  --msh-space-3: 12px;
+  --msh-space-4: 16px;
+  --msh-space-5: 20px;
+  --msh-space-6: 24px;
+  --msh-space-8: 32px;
+
+  /* Concentric radius scale (R_inner = max(4px, R_outer - padding)) */
+  --msh-radius-card: 16px;
+  --msh-radius-panel: 12px;
+  --msh-radius-control: 8px;
+  --msh-radius-micro: 4px;
+  --msh-radius-pill: 999px;
+
+  /* Semantic surfaces & hairline borders */
+  --msh-surface-page: light-dark(#f6f7f9, #111214);
+  --msh-surface-card: light-dark(#ffffff, #1a1b1e);
+  --msh-surface-subtle: light-dark(#f2f4f7, #22242a);
+  --msh-surface-hover: light-dark(#e9ecef, #2a2d35);
+  --msh-surface-active: light-dark(#dfe4ea, #323640);
+  --msh-border-subtle: light-dark(
+    rgba(15, 23, 42, 0.08),
+    rgba(255, 255, 255, 0.08)
+  );
+  --msh-border-strong: light-dark(
+    rgba(15, 23, 42, 0.14),
+    rgba(255, 255, 255, 0.15)
+  );
+  --msh-shadow-card: light-dark(
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 1px 2px rgba(0, 0, 0, 0.36)
+  );
+
   --msh-mobile-safe-area-top: 0px;
   --msh-mobile-safe-area-right: 0px;
   --msh-mobile-safe-area-bottom: 0px;
@@ -69,10 +105,7 @@ body {
 
   .msh-login-main {
     padding-bottom: var(--msh-mobile-safe-area-bottom);
-    background-color: light-dark(
-      var(--mantine-color-gray-0),
-      var(--mantine-color-dark-6)
-    );
+    background-color: var(--msh-surface-page);
   }
 
   .msh-safe-modal-inner {

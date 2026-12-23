@@ -5,7 +5,7 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: var(--msh-radius-control);
 }
 
 .brandIcon {
@@ -19,12 +19,12 @@
 }
 
 .helpButton {
-  height: 30px;
-  padding: 0 11px 0 8px;
-  border-radius: 999px;
+  height: 32px;
+  padding: 0 var(--msh-space-3) 0 var(--msh-space-2);
+  border-radius: var(--msh-radius-pill);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--msh-space-1);
   flex-shrink: 0;
   white-space: nowrap;
   font-size: 12px;
@@ -53,7 +53,7 @@
   .brandIcon {
     width: 24px;
     height: 24px;
-    border-radius: 6px;
+    border-radius: var(--msh-radius-control);
     overflow: hidden;
   }
 
@@ -62,7 +62,7 @@
   }
 
   .helpButton {
-    height: 26px;
-    padding: 0 10px 0 7px;
+    height: 28px;
+    padding: 0 var(--msh-space-3) 0 var(--msh-space-2);
   }
 }

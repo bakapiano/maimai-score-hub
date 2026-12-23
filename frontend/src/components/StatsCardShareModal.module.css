@@ -43,10 +43,8 @@
   min-width: 0;
 }
 .shareManagement {
-  background: light-dark(
-    var(--mantine-color-gray-0),
-    var(--mantine-color-dark-7)
-  );
+  background: var(--msh-surface-subtle);
+  border-radius: var(--msh-radius-panel);
 }
 .managementIcon {
   color: var(--mantine-color-dimmed);
