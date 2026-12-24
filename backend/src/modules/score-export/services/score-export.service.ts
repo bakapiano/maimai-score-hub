@@ -1,5 +1,7 @@
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -12,7 +14,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import {
+  CUSTOM_VIEW_EXPORT_MAX_ITEMS,
   hasScoreHistoryKeyChange,
+  type CustomViewExportRequest,
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
 import { StringCodec } from 'nats';
@@ -56,6 +60,7 @@ import {
 } from '../score-export.types';
 import {
   renderBest50Image,
+  renderCustomViewImage,
   renderScoreHistoryImage,
   renderLevelScoresImage,
   renderVersionScoresImage,
@@ -234,6 +239,165 @@ export class ScoreExportService
       }
       return null;
     }
+  }
+
+  private static readonly CUSTOM_VIEW_EXPORT_BUCKET_BURST = 3;
+  private static readonly CUSTOM_VIEW_EXPORT_BUCKET_INTERVAL_MS = 20_000;
+
+  async deliverCustomViewImage(
+    friendCode: string,
+    userId: string,
+    request: CustomViewExportRequest,
+    format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+    filename = `custom-view.${format === 'png' ? 'png' : 'jpg'}`,
+  ): Promise<ScoreExportDelivery> {
+    const items = request.items.slice(0, CUSTOM_VIEW_EXPORT_MAX_ITEMS);
+    if (!items.length) {
+      throw new BadRequestException('没有可导出的谱面');
+    }
+
+    const [{ scores, musicMap, chartMap, scoreVersion }, profile] =
+      await Promise.all([
+        this.loadData(friendCode, true),
+        this.loadOptionalProfile(friendCode),
+      ]);
+
+    const scoreByKey = new Map<string, SyncScore>();
+    for (const s of scores) {
+      scoreByKey.set(`${s.musicId}_${s.chartIndex}`, s);
+    }
+
+    const cards: CompactCard[] = [];
+    for (const item of items) {
+      const music = musicMap.get(item.musicId);
+      const score = scoreByKey.get(`${item.musicId}_${item.chartIndex}`);
+      if (score) {
+        cards.push(this.buildCompactCard(score, musicMap, chartMap));
+        continue;
+      }
+      if (!music) {
+        continue;
+      }
+      const chart = music.charts?.[item.chartIndex];
+      const dxScoreMax = getDxScoreMax(chart);
+      cards.push({
+        musicId: music.id,
+        chartIndex: item.chartIndex,
+        type: music.type ?? 'standard',
+        score: null,
+        dxScore: null,
+        dxScoreMax,
+        dxStar: null,
+        rating: null,
+        fc: null,
+        fs: null,
+        title: music.title ?? `#${music.id}`,
+        detailLevelText:
+          typeof chart?.detailLevel === 'number'
+            ? chart.detailLevel.toFixed(1)
+            : (chart?.level ?? '?'),
+      });
+    }
+
+    if (!cards.length) {
+      throw new NotFoundException('未找到可导出的有效谱面');
+    }
+
+    const rating = this.calculateCurrentRating(scores, musicMap);
+    const totalMatched = Math.max(
+      cards.length,
+      request.totalMatched ?? cards.length,
+    );
+    const payload = {
+      viewTitle: request.viewTitle.trim().slice(0, 40),
+      filterSummary: request.filterSummary?.trim().slice(0, 120) || undefined,
+      totalMatched,
+      cards,
+      profile,
+      rating,
+    };
+
+    const cacheSeed = JSON.stringify({
+      kind: 'customView',
+      friendCode,
+      scoreVersion,
+      format,
+      profile,
+      rating,
+      viewTitle: payload.viewTitle,
+      filterSummary: payload.filterSummary ?? '',
+      totalMatched,
+      items,
+    });
+
+    // Check Redis OSS cache FIRST so cached hits do not consume export tokens
+    if (this.ossMedia?.isExportCdnEnabled() && this.redis) {
+      try {
+        const cacheHash = this.ossMedia.computeExportCacheKey(cacheSeed);
+        const cachedObjectKey = await this.redis.getJson<string>(
+          this.exportCacheRedisKey(cacheHash),
+        );
+        if (
+          typeof cachedObjectKey === 'string' &&
+          cachedObjectKey.startsWith('exports/')
+        ) {
+          return {
+            mode: 'url',
+            url: this.ossMedia.signExportCdnUrl(cachedObjectKey),
+            filename,
+          };
+        }
+      } catch {
+        // Non-fatal; continue to rate-limit + render
+      }
+    }
+
+    // Token bucket (burst=3, 1 token per 20s, no daily hard cap) for real renders
+    if (this.redis) {
+      const safeUid = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const bucket = await this.redis.tryAcquireLeakyBucket(
+        this.redis.key(`score-export:custom:tb:${safeUid}`),
+        ScoreExportService.CUSTOM_VIEW_EXPORT_BUCKET_INTERVAL_MS,
+        ScoreExportService.CUSTOM_VIEW_EXPORT_BUCKET_BURST,
+      );
+      if (!bucket.allowed) {
+        const sec = Math.max(1, Math.ceil(bucket.retryAfterMs / 1000));
+        throw new HttpException(
+          `自定义视图导出过于频繁，请 ${sec} 秒后再试`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
+    const offloaded = await this.tryOffloadExport({
+      cacheSeed,
+      filename,
+      format,
+      buildRequest: (objectKey) => ({
+        kind: 'customView',
+        objectKey,
+        filename,
+        format,
+        payload,
+      }),
+    });
+    if (offloaded) {
+      return offloaded;
+    }
+
+    ensureFontsLoaded();
+    const buffer = await renderCustomViewImage(
+      payload,
+      (musicId) => this.loadCoverImage(musicId),
+      (url) => this.loadRemoteImage(url),
+      format,
+    );
+    return {
+      mode: 'buffer',
+      buffer,
+      filename,
+      contentType: this.formatContentType(format),
+    };
   }
 
   async deliverBest50Image(

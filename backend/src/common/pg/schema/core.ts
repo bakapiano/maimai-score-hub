@@ -1,5 +1,6 @@
 import type {
   DxnetClaimFlow,
+  ScoreViewFilter,
   StatsCardDisplay,
   StatsCardTheme,
 } from '@maimai-score-hub/shared';
@@ -467,6 +468,35 @@ export const statsCardArtifacts = pgTable(
   (t) => [
     uniqueIndex('stats_card_artifacts_share_theme_key').on(t.shareId, t.theme),
     index('stats_card_artifacts_user_id_idx').on(t.userId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// user_score_views  (saved custom score views)
+// ---------------------------------------------------------------------------
+
+export const userScoreViews = pgTable(
+  'user_score_views',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    queryText: text('query_text'),
+    filterJson: jsonb('filter_json').$type<ScoreViewFilter>().notNull(),
+    pinned: boolean('pinned').notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('user_score_views_user_order_idx').on(
+      t.userId,
+      t.pinned.desc(),
+      t.sortOrder.asc(),
+      t.updatedAt.desc(),
+    ),
   ],
 );
 

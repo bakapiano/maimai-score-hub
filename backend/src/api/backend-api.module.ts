@@ -34,6 +34,7 @@ import { MeSessionsController } from './me/me-sessions.controller';
 import { MeCabinetScoreJobsController } from './me/me-cabinet-score-jobs.controller';
 import { MeDxnetJobsController } from './me/me-dxnet-jobs.controller';
 import { MeScoreExportController } from './me/me-score-export.controller';
+import { MeScoreViewsController } from './me/me-score-views.controller';
 import { MeScoreChangesController } from './me/me-score-changes.controller';
 import { MeScoreHistoryController } from './me/me-score-history.controller';
 import { MeSyncController } from './me/me-sync.controller';
@@ -50,6 +51,7 @@ import { OcrModule } from '../modules/ocr/ocr.module';
 import { PublicStatisticsController } from './public/public-statistics.controller';
 import { ProberExportModule } from '../modules/prober-export/prober-export.module';
 import { ScoreExportModule } from '../modules/score-export/score-export.module';
+import { ScoreViewsModule } from '../modules/score-views/score-views.module';
 import { SdgbWorkerModule } from '../modules/sdgb-worker/sdgb-worker.module';
 import { SyncModule } from '../modules/sync/sync.module';
 import { UsersModule } from '../modules/users/users.module';
@@ -81,6 +83,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     OcrModule,
     ProberExportModule,
     ScoreExportModule,
+    ScoreViewsModule,
     SdgbWorkerModule,
     SyncModule,
     UsersModule,
@@ -98,6 +101,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     MeCabinetScoreJobsController,
     MeDxnetJobsController,
     MeScoreExportController,
+    MeScoreViewsController,
     MeScoreChangesController,
     MeScoreHistoryController,
     MeSyncController,

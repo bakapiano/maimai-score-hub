@@ -1,6 +1,28 @@
+import {
+  SONG_COLLECTIONS,
+  type ScoreViewDifficulty,
+} from "@maimai-score-hub/shared";
+
 export function normalizeScoreSearch(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase();
 }
+
+const DIFF_PREFIX_MAP: Readonly<Record<string, ScoreViewDifficulty>> = {
+  绿: "Basic",
+  黄: "Advanced",
+  红: "Expert",
+  紫: "Master",
+  白: "Re:Master",
+  宴: "Utage",
+};
+
+export type ResolvedSongQuery = {
+  query: string;
+  musicIds: ReadonlySet<string>;
+  titles: string[];
+  difficulty: ScoreViewDifficulty | null;
+  tier: string;
+};
 
 export type ScoreSearchSource = {
   musicId: string;
@@ -36,15 +58,29 @@ type RankedFuzzyCandidate = {
 
 export class ScoreSearchEngine {
   private readonly index: readonly ScoreSearchIndexEntry[];
+  private readonly exactSets: readonly ReadonlySet<string>[];
   private readonly fuzzyTerms: FuzzyTerm[][];
   private readonly bigramIndex = new Map<string, Set<number>>();
   private readonly characterIndex = new Map<string, Set<number>>();
 
   constructor(index: readonly ScoreSearchIndexEntry[]) {
     this.index = index;
+    this.exactSets = index.map(
+      (entry) =>
+        new Set([
+          entry.normalizedMusicId,
+          entry.normalizedTitle,
+          ...entry.normalizedAliases,
+        ]),
+    );
     this.fuzzyTerms = index.map((entry, entryIndex) => {
+      const titleWords = entry.normalizedTitle
+        .split(/[\s\-_/:()[\]~～・]+/)
+        .filter((w) => w.length >= 3)
+        .map((normalized) => ({ normalized }));
       const terms = [
         { normalized: entry.normalizedTitle },
+        ...titleWords,
         ...entry.normalizedAliases.map((normalized, aliasIndex) => ({
           normalized,
           alias: entry.aliases[aliasIndex],
@@ -70,6 +106,118 @@ export class ScoreSearchEngine {
       }
       return terms;
     });
+  }
+
+  similarityBetween(left: string, right: string): number {
+    return this.similarity(
+      normalizeScoreSearch(left),
+      normalizeScoreSearch(right),
+    );
+  }
+
+  private exactMatches(normalizedQuery: string): ScoreSearchIndexEntry[] {
+    const out: ScoreSearchIndexEntry[] = [];
+    for (let i = 0; i < this.index.length; i += 1) {
+      if (this.exactSets[i].has(normalizedQuery)) {
+        out.push(this.index[i]);
+      }
+    }
+    return out;
+  }
+
+  private exactTitleMatches(normalizedQuery: string): ScoreSearchIndexEntry[] {
+    return this.index.filter(
+      (entry) =>
+        entry.normalizedTitle === normalizedQuery ||
+        entry.normalizedMusicId === normalizedQuery,
+    );
+  }
+
+  private matchRaw(query: string): {
+    entries: ScoreSearchIndexEntry[];
+    tier: string;
+  } {
+    const nq = normalizeScoreSearch(query);
+    if (!nq) {return { entries: [], tier: "empty" };}
+    const exact = this.exactMatches(nq);
+    if (exact.length > 0) {return { entries: exact, tier: "exact" };}
+    const sub = this.index.filter((entry) => entry.searchText.includes(nq));
+    if (sub.length > 0) {return { entries: sub, tier: "substring" };}
+    if (nq.length >= 2) {
+      const fuzzyIds = new Set(
+        this.fuzzyCandidates(nq, 6).map((c) => c.musicId),
+      );
+      if (fuzzyIds.size > 0) {
+        return {
+          entries: this.index.filter((e) => fuzzyIds.has(e.musicId)),
+          tier: "fuzzy",
+        };
+      }
+    }
+    return { entries: [], tier: "none" };
+  }
+
+  /**
+   * Resolves a song query with optional single-char difficulty prefix
+   * (e.g. 白系 -> 系ぎて [Re:Master], 白潘 -> PANDORA PARADOXXX [Re:Master],
+   * 紫系 -> 系ぎて [Master], 白padora -> PANDORA PARADOXXX [Re:Master]),
+   * while protecting native titles like 白ゆき from accidental stripping.
+   */
+  resolveSongQueryWithDiffPrefix(rawQuery: string): ResolvedSongQuery {
+    const q = String(rawQuery ?? "").trim();
+    const nq = normalizeScoreSearch(q);
+    if (!nq) {
+      return {
+        query: q,
+        musicIds: new Set(),
+        titles: [],
+        difficulty: null,
+        tier: "empty",
+      };
+    }
+
+    const prefixDiff = q.length >= 2 ? DIFF_PREFIX_MAP[q[0]] : undefined;
+    if (prefixDiff) {
+      const rest = q.slice(1).trim();
+      const nRest = normalizeScoreSearch(rest);
+      const fullTitleExact = this.exactTitleMatches(nq);
+      if (fullTitleExact.length === 0 && nRest) {
+        const restExact = this.exactMatches(nRest);
+        if (restExact.length > 0) {
+          return {
+            query: q,
+            musicIds: new Set(restExact.map((e) => e.musicId)),
+            titles: restExact.map((e) => e.title),
+            difficulty: prefixDiff,
+            tier: "prefix+exact",
+          };
+        }
+        const fullDirectCount =
+          this.exactMatches(nq).length +
+          this.index.filter((e) => e.searchText.includes(nq)).length;
+        if (fullDirectCount === 0) {
+          const restMatch = this.matchRaw(rest);
+          if (restMatch.entries.length > 0) {
+            return {
+              query: q,
+              musicIds: new Set(restMatch.entries.map((e) => e.musicId)),
+              titles: restMatch.entries.map((e) => e.title),
+              difficulty: prefixDiff,
+              tier: `prefix+${restMatch.tier}`,
+            };
+          }
+        }
+      }
+    }
+
+    const res = this.matchRaw(q);
+    return {
+      query: q,
+      musicIds: new Set(res.entries.map((e) => e.musicId)),
+      titles: res.entries.map((e) => e.title),
+      difficulty: null,
+      tier: res.tier,
+    };
   }
 
   candidates(query: string, limit = 8): ScoreSearchCandidate[] {
@@ -205,12 +353,26 @@ export class ScoreSearchEngine {
 export function buildScoreSearchIndex(
   sources: readonly ScoreSearchSource[],
 ): ScoreSearchIndexEntry[] {
+  const extraAliasesByMusicId = new Map<string, string[]>();
+  for (const col of SONG_COLLECTIONS) {
+    if (col.musicIds.length === 1) {
+      const mid = col.musicIds[0];
+      const list = extraAliasesByMusicId.get(mid) ?? [];
+      list.push(...col.aliases);
+      extraAliasesByMusicId.set(mid, list);
+    }
+  }
+
   return sources.map((source) => {
+    const mergedAliases = extraAliasesByMusicId.has(source.musicId)
+      ? [...new Set([...source.aliases, ...(extraAliasesByMusicId.get(source.musicId) ?? [])])]
+      : [...source.aliases];
     const normalizedMusicId = normalizeScoreSearch(source.musicId);
     const normalizedTitle = normalizeScoreSearch(source.title);
-    const normalizedAliases = source.aliases.map(normalizeScoreSearch);
+    const normalizedAliases = mergedAliases.map(normalizeScoreSearch);
     return {
       ...source,
+      aliases: mergedAliases,
       normalizedMusicId,
       normalizedTitle,
       normalizedAliases,

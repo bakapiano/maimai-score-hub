@@ -52,6 +52,7 @@
     "jsqr": "^1.4.0",
     "nats": "^2.29.2",
     "pg": "^8.23.1",
+    "pinyin-pro": "^3.29.5",
     "prom-client": "^15.1.2",
     "redis": "^6.0.0",
     "reflect-metadata": "^0.2.2",
@@ -81,6 +82,7 @@
     "eslint-plugin-prettier": "^5.2.2",
     "globals": "^16.0.0",
     "jest": "^30.0.0",
+    "mongodb": "^7.0.0",
     "playwright-core": "^1.61.1",
     "prettier": "^3.4.2",
     "source-map-support": "^0.5.21",
@@ -90,8 +92,7 @@
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.7.3",
-    "typescript-eslint": "^8.20.0",
-    "mongodb": "^7.0.0"
+    "typescript-eslint": "^8.20.0"
   },
   "jest": {
     "moduleFileExtensions": [

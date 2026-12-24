@@ -252,27 +252,27 @@ export function CombinedBadges({
           })}
         />
       ))}
-      {fsList.map((key) => (
-        <StatItem
-          key={`fs-${key}`}
-          count={statusSummary.fs[key]}
-          total={statusSummary.total}
-          compact
-          dense={dense}
-          active={activeOf("fs", key)}
-          onClick={clickOf("fs", key)}
-          labelNode={renderMusicIcon(key, {
-            compact: true,
-            alt: statusLabel(key),
-          })}
-        />
-      ))}
-      </Box>
-      <Box className={classes.expandWrap}>
-        <ExpandButton
-          expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
-        />
+        {fsList.map((key) => (
+          <StatItem
+            key={`fs-${key}`}
+            count={statusSummary.fs[key]}
+            total={statusSummary.total}
+            compact
+            dense={dense}
+            active={activeOf("fs", key)}
+            onClick={clickOf("fs", key)}
+            labelNode={renderMusicIcon(key, {
+              compact: true,
+              alt: statusLabel(key),
+            })}
+          />
+        ))}
+        <Box className={classes.expandWrap}>
+          <ExpandButton
+            expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          />
+        </Box>
       </Box>
     </Box>
   );
@@ -395,12 +395,12 @@ export function ScoreSummaryCard({
                 compact
               />
             ))}
-          </Box>
-          <Box className={classes.expandWrap}>
-            <ExpandButton
-              expanded={rankExpanded}
-              onClick={() => setRankExpanded((prev) => !prev)}
-            />
+            <Box className={classes.expandWrap}>
+              <ExpandButton
+                expanded={rankExpanded}
+                onClick={() => setRankExpanded((prev) => !prev)}
+              />
+            </Box>
           </Box>
         </Box>
 
@@ -435,12 +435,12 @@ export function ScoreSummaryCard({
                 compact
               />
             ))}
-          </Box>
-          <Box className={classes.expandWrap}>
-            <ExpandButton
-              expanded={statusExpanded}
-              onClick={() => setStatusExpanded((prev) => !prev)}
-            />
+            <Box className={classes.expandWrap}>
+              <ExpandButton
+                expanded={statusExpanded}
+                onClick={() => setStatusExpanded((prev) => !prev)}
+              />
+            </Box>
           </Box>
         </Box>
 

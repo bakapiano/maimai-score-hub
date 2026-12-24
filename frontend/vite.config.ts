@@ -68,6 +68,8 @@ const appVersion = resolveAppVersion();
 
 const apiProxyTarget =
   process.env.FRONTEND_API_PROXY_TARGET ?? "http://127.0.0.1:9050";
+const localScoreViewsTarget =
+  process.env.FRONTEND_LOCAL_SCORE_VIEWS_TARGET?.trim() || "";
 const apiProxyOrigin =
   /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/.test(apiProxyTarget)
     ? "http://localhost:3001"
@@ -159,6 +161,18 @@ export default defineConfig(({ command }) => ({
         target: "http://127.0.0.1:3002",
         changeOrigin: true,
       },
+      ...(localScoreViewsTarget
+        ? {
+            "/api/v1/me/score-views": {
+              target: localScoreViewsTarget,
+              changeOrigin: true,
+            },
+            "/api/v1/me/score-exports/custom-view": {
+              target: localScoreViewsTarget,
+              changeOrigin: true,
+            },
+          }
+        : {}),
       "/api": {
         target: apiProxyTarget,
         changeOrigin: true,

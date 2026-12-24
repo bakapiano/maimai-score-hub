@@ -9,7 +9,7 @@
   --msh-c-track: #e9edf2;
   --msh-c-ok: #087f64;
   --msh-c-bar: var(--msh-c-fill);
-  --msh-c-pad: 20px;
+  --msh-c-pad: 16px;
 
   border-radius: var(--msh-radius-card);
   background: var(--msh-c-paper);

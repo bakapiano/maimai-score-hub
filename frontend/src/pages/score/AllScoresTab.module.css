@@ -1,0 +1,59 @@
+.embeddedFilterAction {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding-inline: var(--button-padding-x-xs, 14px);
+  color: var(--mantine-color-blue-light-color);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border-left: 1px solid var(--mantine-color-default-border);
+  background-color: var(--mantine-color-blue-light);
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.embeddedFilterActionCompact {
+  padding-inline: 10px;
+}
+
+.embeddedFilterAction:hover:not(:disabled) {
+  color: var(--mantine-color-blue-light-color);
+  background-color: var(--mantine-color-blue-light-hover);
+}
+
+.embeddedFilterAction:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+
+.embeddedFilterAction:disabled {
+  cursor: not-allowed;
+  color: var(--mantine-color-dimmed);
+}
+
+.chipsScrollRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.chipsScrollRow::-webkit-scrollbar {
+  height: 4px;
+}
+
+.chipsScrollRow::-webkit-scrollbar-thumb {
+  background-color: var(--mantine-color-default-border);
+  border-radius: 999px;
+}
+

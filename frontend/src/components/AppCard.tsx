@@ -19,12 +19,13 @@ export type AppCardProps = Omit<CardProps, ManagedCardProp> & {
   compact?: boolean;
 };
 
-/** Standard page-level card. Outer spacing belongs here, not to its content. */
+/** Standard page-level card. Fixed 16px (md) padding across all pages and viewports. */
 export function AppCard({
   compact = false,
   className,
   ...props
 }: AppCardProps) {
+  void compact;
   return (
     <Card
       {...props}
@@ -35,7 +36,7 @@ export function AppCard({
       }
       withBorder
       shadow="none"
-      p={compact ? "md" : { base: "md", sm: "lg" }}
+      p="md"
     />
   );
 }

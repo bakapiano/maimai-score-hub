@@ -1,7 +1,11 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
+  Post,
   Query,
   Req,
   Res,
@@ -9,7 +13,9 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  CustomViewExportRequestSchema,
   ScoreHistoryExportQuerySchema,
+  type CustomViewExportRequest,
   type ScoreHistoryExportQuery,
 } from '@maimai-score-hub/shared';
 
@@ -159,6 +165,29 @@ export class MeScoreExportController {
       `score-history-${query.date}.${ext}`,
     );
     sendExportDelivery(res, delivery, query.delivery ?? deliveryMode);
+  }
+
+  @Post('custom-view')
+  @HttpCode(HttpStatus.OK)
+  async customView(
+    @Req() req: AuthedRequest,
+    @Res() res: Response,
+    @Body(new ZodValidationPipe(CustomViewExportRequestSchema))
+    body: CustomViewExportRequest,
+    @Query('delivery') deliveryMode?: string,
+  ) {
+    const friendCode = requireFriendCode(req);
+    const userId = req.user?.sub || friendCode;
+    const resolvedFormat = parseExportFormat(body.format);
+    const ext = resolvedFormat === 'png' ? 'png' : 'jpg';
+    const delivery = await this.exporter.deliverCustomViewImage(
+      friendCode,
+      userId,
+      body,
+      resolvedFormat,
+      `custom-view-${sanitizeFilename(body.viewTitle)}.${ext}`,
+    );
+    sendExportDelivery(res, delivery, body.delivery ?? deliveryMode);
   }
 }
 

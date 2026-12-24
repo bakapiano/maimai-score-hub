@@ -332,3 +332,88 @@ export async function renderVersionScoresImage(
 
   return encodeExportCanvas(canvas, format);
 }
+
+// ─── Custom view image (level-style 5-column card grid keeping filter order) ───
+
+export async function renderCustomViewImage(
+  payload: {
+    viewTitle: string;
+    filterSummary?: string;
+    totalMatched: number;
+    cards: CompactCard[];
+    profile: UserNetProfile | null;
+    rating: number;
+  },
+  loadCoverImage: LoadCoverImage,
+  loadRemoteImage: LoadRemoteImage,
+  format: ExportImageFormat = DEFAULT_EXPORT_IMAGE_FORMAT,
+): Promise<Buffer> {
+  const diffCards = await loadDiffCards();
+  const bgImage = await loadAsset('b50_bg.png');
+
+  const padding = 16;
+  const width = 1400;
+  const hasSummary = Boolean(payload.filterSummary?.trim());
+  const firstStartY = hasSummary ? 268 : 240;
+  const rows = Math.max(1, Math.ceil(payload.cards.length / COLUMNS));
+  const gridH = rows * CARD_STEP_Y;
+  const footerH = 110;
+  const height = Math.max(820, firstStartY + gridH + 36 + footerH);
+
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+
+  if (bgImage) {
+    ctx.drawImage(bgImage, 0, 0, width, height);
+  } else {
+    drawGradientBg(ctx, width, height);
+  }
+
+  await drawProfileHeader(
+    ctx,
+    payload.profile,
+    payload.rating,
+    loadRemoteImage,
+  );
+
+  // ── View title & match/crop note ──
+  const shown = payload.cards.length;
+  const total = Math.max(shown, payload.totalMatched);
+  const countText =
+    total > shown ? `展示前 ${shown} / 共 ${total} 张` : `共 ${shown} 张`;
+  const heading = `${payload.viewTitle} (${countText})`;
+
+  ctx.font = `bold 22px ${FONT_FAMILY}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(255,255,255,1)';
+  const headingY = hasSummary ? firstStartY - 62 : firstStartY - 34;
+  ctx.strokeText(heading, padding + 8, headingY);
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillText(heading, padding + 8, headingY);
+
+  if (hasSummary && payload.filterSummary) {
+    ctx.font = `600 15px ${FONT_FAMILY}`;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    const summaryText = payload.filterSummary.slice(0, 96);
+    ctx.strokeText(summaryText, padding + 8, firstStartY - 30);
+    ctx.fillStyle = 'rgba(30,41,59,0.88)';
+    ctx.fillText(summaryText, padding + 8, firstStartY - 30);
+  }
+
+  await drawCardGrid(
+    ctx,
+    payload.cards,
+    padding,
+    firstStartY,
+    diffCards,
+    loadCoverImage,
+  );
+
+  const footerY = height - footerH;
+  await drawFooter(ctx, width, footerY);
+
+  return encodeExportCanvas(canvas, format);
+}
