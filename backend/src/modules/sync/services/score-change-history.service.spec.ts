@@ -264,6 +264,189 @@ describe('ScoreChangeHistoryService', () => {
     });
   });
 
+  it('caches immutable historical calendar segment + hasEarlier in one per-user Redis key and queries only live today tail on hit', async () => {
+    jest.useFakeTimers();
+    try {
+      // 2026-12-24 16:30:00 Asia/Shanghai => logical day 2026-12-24 started at 2026-12-23T22:00:00.000Z
+      jest.setSystemTime(new Date('2026-12-24T08:30:00.000Z'));
+
+      const store = new Map<string, unknown>();
+      const redis = {
+        key: jest.fn((k: string) => `maimai:${k}`),
+        getJson: jest.fn((k: string) => Promise.resolve(store.get(k) ?? null)),
+        setJson: jest.fn((k: string, v: unknown) => {
+          store.set(k, v);
+          return Promise.resolve();
+        }),
+        del: jest.fn((k: string) => {
+          store.delete(k);
+          return Promise.resolve(1);
+        }),
+      };
+
+      let todayCount = 2;
+      const query = jest.fn(
+        (_sql: string, params: [string, Date, Date, string, number]) => {
+          const [, start, end] = params;
+          if (
+            start.toISOString() === '2026-12-23T22:00:00.000Z' &&
+            end.toISOString() === '2026-12-25T22:00:00.000Z'
+          ) {
+            return Promise.resolve([{ day: '2026-12-24', count: todayCount }]);
+          }
+          return Promise.resolve([
+            { day: '2026-12-23', count: 10 },
+            { day: '2026-12-20', count: 4 },
+          ]);
+        },
+      );
+      const select = jest
+        .fn()
+        .mockReturnValue(makeSelectChain([{ id: 'older-1' }]));
+
+      const service = new ScoreChangeHistoryService(
+        { query, db: { select } } as never,
+        redis as never,
+      );
+
+      const calQuery = {
+        from: Date.parse('2025-12-24T22:00:00.000Z'),
+        to: Date.parse('2026-12-25T22:00:00.000Z'),
+        timeZone: 'Asia/Shanghai',
+        dayStartHour: 6,
+      };
+
+      // 1. Cold miss: queries historical + live + hasEarlier, writes single user key with 24h TTL
+      const cold = await service.getCalendarForUser(
+        '634142510810999',
+        calQuery,
+      );
+      expect(cold).toEqual({
+        days: [
+          { day: '2026-12-24', count: 2 },
+          { day: '2026-12-23', count: 10 },
+          { day: '2026-12-20', count: 4 },
+        ],
+        hasEarlier: true,
+      });
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(redis.setJson).toHaveBeenCalledWith(
+        'maimai:score-history:cal:634142510810999',
+        expect.objectContaining({
+          hasEarlier: true,
+          days: [
+            { day: '2026-12-23', count: 10 },
+            { day: '2026-12-20', count: 4 },
+          ],
+        }),
+        { ttlSeconds: 86_400 },
+      );
+
+      // 2. Warm hit after a new score today: skips historical + hasEarlier, sees fresh todayCount=3
+      query.mockClear();
+      select.mockClear();
+      todayCount = 3;
+
+      const warm = await service.getCalendarForUser(
+        '634142510810999',
+        calQuery,
+      );
+      expect(warm).toEqual({
+        days: [
+          { day: '2026-12-24', count: 3 },
+          { day: '2026-12-23', count: 10 },
+          { day: '2026-12-20', count: 4 },
+        ],
+        hasEarlier: true,
+      });
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('AT TIME ZONE'),
+        [
+          '634142510810999',
+          new Date('2026-12-23T22:00:00.000Z'),
+          new Date('2026-12-25T22:00:00.000Z'),
+          'Asia/Shanghai',
+          6,
+        ],
+      );
+      expect(select).not.toHaveBeenCalled();
+
+      // 3. Invalidate removes the single user key
+      await service.invalidateCalendarCache('634142510810999');
+      expect(redis.del).toHaveBeenCalledWith(
+        'maimai:score-history:cal:634142510810999',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('serves purely historical calendar ranges with zero PG queries on cache hit and degrades gracefully on Redis failure', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-12-24T08:30:00.000Z'));
+
+      const store = new Map<string, unknown>();
+      const redis = {
+        key: jest.fn((k: string) => `maimai:${k}`),
+        getJson: jest.fn((k: string) => Promise.resolve(store.get(k) ?? null)),
+        setJson: jest.fn((k: string, v: unknown) => {
+          store.set(k, v);
+          return Promise.resolve();
+        }),
+        del: jest.fn().mockResolvedValue(1),
+      };
+      const query = jest
+        .fn()
+        .mockResolvedValue([{ day: '2025-11-11', count: 7 }]);
+      const select = jest.fn().mockReturnValue(makeSelectChain([]));
+      const service = new ScoreChangeHistoryService(
+        { query, db: { select } } as never,
+        redis as never,
+      );
+
+      const pastQuery = {
+        from: Date.parse('2025-01-01T00:00:00.000Z'),
+        to: Date.parse('2026-01-01T00:00:00.000Z'),
+        timeZone: 'Asia/Shanghai',
+        dayStartHour: 6,
+      };
+      await service.getCalendarForUser('123456789012345', pastQuery);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(select).toHaveBeenCalledTimes(1);
+
+      query.mockClear();
+      select.mockClear();
+      const cached = await service.getCalendarForUser(
+        '123456789012345',
+        pastQuery,
+      );
+      expect(cached).toEqual({
+        days: [{ day: '2025-11-11', count: 7 }],
+        hasEarlier: false,
+      });
+      expect(query).not.toHaveBeenCalled();
+      expect(select).not.toHaveBeenCalled();
+
+      // Redis failure falls back cleanly to PG without throwing
+      redis.getJson.mockRejectedValueOnce(new Error('OOM'));
+      redis.setJson.mockRejectedValueOnce(new Error('OOM'));
+      const degraded = await service.getCalendarForUser(
+        '123456789012345',
+        pastQuery,
+      );
+      expect(degraded).toEqual({
+        days: [{ day: '2025-11-11', count: 7 }],
+        hasEarlier: false,
+      });
+      expect(query).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('scopes legacy_object_id ordering strictly to cursor.observedAt and transitions to PG cursor on older tied timestamps (B-R2-04)', async () => {
     const legacyCursor = Buffer.from(
       JSON.stringify({

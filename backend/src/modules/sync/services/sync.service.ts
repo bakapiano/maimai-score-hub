@@ -193,7 +193,7 @@ const FC_RANK = ['fc', 'fcp', 'ap', 'app'] as const;
 const FS_RANK = ['fs', 'fsp', 'fdx', 'fdxp'] as const;
 const UPSERT_BATCH_SIZE = 500;
 const SCORE_CHANGE_BATCH_SIZE = 500;
-const SYNC_LATEST_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const SYNC_LATEST_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const SYNC_LATEST_CACHE_MAX_INFLATED_BYTES = 16 * 1024 * 1024;
 
 function isGzippedLatestSyncEnvelope(
@@ -432,9 +432,7 @@ function mergeScoreObservation(
   const score = fresh.score === undefined ? (old?.score ?? null) : fresh.score;
   const fc = fresh.fc === undefined ? (old?.fc ?? null) : fresh.fc;
   const playCount =
-    fresh.playCount === undefined
-      ? (old?.playCount ?? null)
-      : fresh.playCount;
+    fresh.playCount === undefined ? (old?.playCount ?? null) : fresh.playCount;
   const achievement = normalizeAchievement(score);
   const base: Omit<ScoreSnapshot, 'observedAt'> = {
     musicId: fresh.musicId,

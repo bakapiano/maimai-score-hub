@@ -460,7 +460,20 @@ describe('MusicAliasService', () => {
     expect(redis.setJson).toHaveBeenCalledWith(
       'test:catalog:music-aliases:v1',
       expect.any(Object),
-      { ttlSeconds: 300 },
+      { ttlSeconds: 21_600 },
     );
+
+    // Repeat findAll() serves from in-process memory cache without touching Redis or PG
+    publicAliasRows.mockClear();
+    redis.getJson.mockClear();
+    await expect(service.findAll()).resolves.toEqual({
+      revision: '2026-08-30T02:00:00.000Z',
+      aliases: [
+        { musicId: '30', aliases: ['圣诞歌', 'DX圣诞歌'] },
+        { musicId: '10030', aliases: ['dx圣诞歌'] },
+      ],
+    });
+    expect(redis.getJson).not.toHaveBeenCalled();
+    expect(publicAliasRows).not.toHaveBeenCalled();
   });
 });
