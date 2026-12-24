@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { and, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type {
   ScoreChange,
@@ -12,17 +17,178 @@ import type {
 
 import { descNullsLast, isEntityId, PgService } from '../../../common/pg';
 import { scoreChanges, type ScoreChangeRow } from '../../../common/pg/schema';
+import { RedisService } from '../../../common/redis/redis.service';
 
 type HistoryCursor =
   | { kind: 'pg'; observedAt: Date; id: string }
   | { kind: 'legacy'; observedAt: Date; objectId: string }
   | { kind: 'legacy_native_tail'; observedAt: Date; id: string };
 
+type CalendarDayBucket = { day: string; count: number };
+
+type CachedCalendarHistory = {
+  sig: string;
+  days: CalendarDayBucket[];
+  hasEarlier: boolean;
+};
+
 const EXCLUDE_RATING_ONLY_CHANGE = sql`${scoreChanges.changedFields} <> ARRAY['rating']::text[]`;
+const CALENDAR_HISTORY_CACHE_TTL_SECONDS = 24 * 60 * 60;
+const CALENDAR_SPLIT_SAFETY_MS = 60_000;
+
+const ZONED_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = ZONED_FORMATTERS.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    if (ZONED_FORMATTERS.size < 128) {
+      ZONED_FORMATTERS.set(timeZone, fmt);
+    }
+  }
+  return fmt;
+}
+
+function getZonedParts(date: Date, timeZone: string) {
+  const parts = getZonedFormatter(timeZone).formatToParts(date);
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  for (const part of parts) {
+    const val = Number(part.value);
+    if (part.type === 'year') {
+      year = val;
+    } else if (part.type === 'month') {
+      month = val;
+    } else if (part.type === 'day') {
+      day = val;
+    } else if (part.type === 'hour') {
+      hour = val === 24 ? 0 : val;
+    } else if (part.type === 'minute') {
+      minute = val;
+    } else if (part.type === 'second') {
+      second = val;
+    }
+  }
+  return { year, month, day, hour, minute, second };
+}
+
+function localWallClockToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  timeZone: string,
+): Date {
+  const targetUtcMs = Date.UTC(year, month - 1, day, hour, 0, 0, 0);
+  let guessMs = targetUtcMs;
+  for (let i = 0; i < 2; i += 1) {
+    const parts = getZonedParts(new Date(guessMs), timeZone);
+    const asUtcMs = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+      0,
+    );
+    const diffMs = targetUtcMs - asUtcMs;
+    if (diffMs === 0) {
+      break;
+    }
+    guessMs += diffMs;
+  }
+  return new Date(guessMs);
+}
+
+function resolveCalendarImmutableSplit(
+  now: Date,
+  timeZone: string,
+  dayStartHour: number,
+): Date {
+  const local = getZonedParts(now, timeZone);
+  const logicalDayOffset = local.hour < dayStartHour ? -1 : 0;
+  let split = localWallClockToUtc(
+    local.year,
+    local.month,
+    local.day + logicalDayOffset,
+    dayStartHour,
+    timeZone,
+  );
+  // Keep a 60s safety margin after a day rollover so slight clock skew across
+  // replicas never freezes an in-flight previous-day write into the cache.
+  if (now.getTime() - split.getTime() < CALENDAR_SPLIT_SAFETY_MS) {
+    split = localWallClockToUtc(
+      local.year,
+      local.month,
+      local.day + logicalDayOffset - 1,
+      dayStartHour,
+      timeZone,
+    );
+  }
+  if (split.getTime() > now.getTime()) {
+    return new Date(now.getTime() - CALENDAR_SPLIT_SAFETY_MS);
+  }
+  return split;
+}
+
+function isCachedCalendarHistory(
+  value: unknown,
+): value is CachedCalendarHistory {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const obj = value as Partial<CachedCalendarHistory>;
+  return (
+    typeof obj.sig === 'string' &&
+    typeof obj.hasEarlier === 'boolean' &&
+    Array.isArray(obj.days)
+  );
+}
+
+function mergeCalendarDays(
+  a: readonly CalendarDayBucket[],
+  b: readonly CalendarDayBucket[],
+): CalendarDayBucket[] {
+  if (b.length === 0) {
+    return a.map((row) => ({ day: row.day, count: Number(row.count) }));
+  }
+  if (a.length === 0) {
+    return b.map((row) => ({ day: row.day, count: Number(row.count) }));
+  }
+  const totals = new Map<string, number>();
+  for (const row of a) {
+    totals.set(row.day, (totals.get(row.day) ?? 0) + Number(row.count));
+  }
+  for (const row of b) {
+    totals.set(row.day, (totals.get(row.day) ?? 0) + Number(row.count));
+  }
+  return [...totals.entries()]
+    .sort(([left], [right]) => right.localeCompare(left))
+    .map(([day, count]) => ({ day, count }));
+}
 
 @Injectable()
 export class ScoreChangeHistoryService {
-  constructor(private readonly pg: PgService) {}
+  private readonly logger = new Logger(ScoreChangeHistoryService.name);
+
+  constructor(
+    private readonly pg: PgService,
+    @Optional() private readonly redis?: RedisService,
+  ) {}
 
   async distinctFriendCodesObservedBetween(
     start: Date,
@@ -197,37 +363,198 @@ export class ScoreChangeHistoryService {
     const from = new Date(query.from);
     const to = new Date(query.to);
 
-    const [days, earlier] = await Promise.all([
-      this.pg.query<{ day: string; count: number }>(
-        `SELECT
-           to_char((observed_at AT TIME ZONE $4) - make_interval(hours => $5::int), 'YYYY-MM-DD') AS day,
-           count(*)::int AS count
-         FROM score_changes
-         WHERE friend_code = $1
-           AND observed_at >= $2
-           AND observed_at < $3
-           AND changed_fields <> ARRAY['rating']::text[]
-         GROUP BY 1
-         ORDER BY 1 DESC`,
-        [friendCode, from, to, query.timeZone, query.dayStartHour],
+    if (!this.redis) {
+      const [days, hasEarlier] = await Promise.all([
+        this.queryCalendarBuckets(
+          friendCode,
+          from,
+          to,
+          query.timeZone,
+          query.dayStartHour,
+        ),
+        this.queryHasEarlier(friendCode, from),
+      ]);
+      return { days, hasEarlier };
+    }
+
+    const splitAt = resolveCalendarImmutableSplit(
+      new Date(),
+      query.timeZone,
+      query.dayStartHour,
+    );
+    // Query only covers today/future — tiny live range, no historical cache needed.
+    if (from.getTime() >= splitAt.getTime()) {
+      const [days, hasEarlier] = await Promise.all([
+        this.queryCalendarBuckets(
+          friendCode,
+          from,
+          to,
+          query.timeZone,
+          query.dayStartHour,
+        ),
+        this.queryHasEarlier(friendCode, from),
+      ]);
+      return { days, hasEarlier };
+    }
+
+    const histEnd = to.getTime() <= splitAt.getTime() ? to : splitAt;
+    const hasLiveTail = to.getTime() > splitAt.getTime();
+    const sig = `${from.getTime()}:${histEnd.getTime()}:${query.timeZone}:${query.dayStartHour}`;
+    const cacheKey = this.calendarCacheKey(friendCode);
+
+    const cached = await this.readCalendarHistoryCacheBestEffort(cacheKey, sig);
+    if (cached) {
+      if (!hasLiveTail) {
+        return {
+          days: cached.days.map((row) => ({
+            day: row.day,
+            count: Number(row.count),
+          })),
+          hasEarlier: cached.hasEarlier,
+        };
+      }
+      const liveDays = await this.queryCalendarBuckets(
+        friendCode,
+        splitAt,
+        to,
+        query.timeZone,
+        query.dayStartHour,
+      );
+      return {
+        days: mergeCalendarDays(cached.days, liveDays),
+        hasEarlier: cached.hasEarlier,
+      };
+    }
+
+    const [histDays, hasEarlier, liveDays] = await Promise.all([
+      this.queryCalendarBuckets(
+        friendCode,
+        from,
+        histEnd,
+        query.timeZone,
+        query.dayStartHour,
       ),
-      this.pg.db
-        .select({ id: scoreChanges.id })
-        .from(scoreChanges)
-        .where(
-          and(
-            eq(scoreChanges.friendCode, friendCode),
-            lt(scoreChanges.observedAt, from),
-            EXCLUDE_RATING_ONLY_CHANGE,
-          ),
-        )
-        .limit(1),
+      this.queryHasEarlier(friendCode, from),
+      hasLiveTail
+        ? this.queryCalendarBuckets(
+            friendCode,
+            splitAt,
+            to,
+            query.timeZone,
+            query.dayStartHour,
+          )
+        : Promise.resolve<CalendarDayBucket[]>([]),
     ]);
 
+    await this.writeCalendarHistoryCacheBestEffort(cacheKey, {
+      sig,
+      days: histDays,
+      hasEarlier,
+    });
+
     return {
-      days: days.map((row) => ({ day: row.day, count: Number(row.count) })),
-      hasEarlier: earlier.length > 0,
+      days: mergeCalendarDays(histDays, liveDays),
+      hasEarlier,
     };
+  }
+
+  async invalidateCalendarCache(friendCode: string): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    try {
+      await this.redis.del(this.calendarCacheKey(friendCode));
+    } catch (error) {
+      this.logger.warn(
+        `Failed to invalidate calendar cache for ${friendCode}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  private calendarCacheKey(friendCode: string): string {
+    return this.redis
+      ? this.redis.key(`score-history:cal:${friendCode}`)
+      : `score-history:cal:${friendCode}`;
+  }
+
+  private async readCalendarHistoryCacheBestEffort(
+    cacheKey: string,
+    expectedSig: string,
+  ): Promise<CachedCalendarHistory | null> {
+    if (!this.redis) {
+      return null;
+    }
+    try {
+      const stored = await this.redis.getJson<unknown>(cacheKey);
+      if (isCachedCalendarHistory(stored) && stored.sig === expectedSig) {
+        return stored;
+      }
+      return null;
+    } catch (error) {
+      this.logger.warn(
+        `Calendar cache read failed (${cacheKey}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  }
+
+  private async writeCalendarHistoryCacheBestEffort(
+    cacheKey: string,
+    payload: CachedCalendarHistory,
+  ): Promise<void> {
+    if (!this.redis) {
+      return;
+    }
+    try {
+      await this.redis.setJson(cacheKey, payload, {
+        ttlSeconds: CALENDAR_HISTORY_CACHE_TTL_SECONDS,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Calendar cache write failed (${cacheKey}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  private async queryCalendarBuckets(
+    friendCode: string,
+    from: Date,
+    to: Date,
+    timeZone: string,
+    dayStartHour: number,
+  ): Promise<CalendarDayBucket[]> {
+    const days = await this.pg.query<{ day: string; count: number }>(
+      `SELECT
+         to_char((observed_at AT TIME ZONE $4) - make_interval(hours => $5::int), 'YYYY-MM-DD') AS day,
+         count(*)::int AS count
+       FROM score_changes
+       WHERE friend_code = $1
+         AND observed_at >= $2
+         AND observed_at < $3
+         AND changed_fields <> ARRAY['rating']::text[]
+       GROUP BY 1
+       ORDER BY 1 DESC`,
+      [friendCode, from, to, timeZone, dayStartHour],
+    );
+    return days.map((row) => ({ day: row.day, count: Number(row.count) }));
+  }
+
+  private async queryHasEarlier(
+    friendCode: string,
+    before: Date,
+  ): Promise<boolean> {
+    const earlier = await this.pg.db
+      .select({ id: scoreChanges.id })
+      .from(scoreChanges)
+      .where(
+        and(
+          eq(scoreChanges.friendCode, friendCode),
+          lt(scoreChanges.observedAt, before),
+          EXCLUDE_RATING_ONLY_CHANGE,
+        ),
+      )
+      .limit(1);
+    return earlier.length > 0;
   }
 
   private toResponse(row: ScoreChangeRow): ScoreChange {

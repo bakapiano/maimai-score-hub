@@ -2,6 +2,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { eq, or } from 'drizzle-orm';
@@ -28,6 +29,7 @@ import {
 } from '../../../common/pg/schema';
 import { AuthSessionService } from '../../auth/services/auth-session.service';
 import { StatsCardService } from '../../stats-card/stats-card.service';
+import { ScoreChangeHistoryService } from '../../sync/services/score-change-history.service';
 import { SyncService } from '../../sync/services/sync.service';
 
 @Injectable()
@@ -38,6 +40,7 @@ export class AccountDeletionService {
     @Inject(forwardRef(() => AuthSessionService))
     private readonly authSessions: AuthSessionService,
     private readonly syncs: SyncService,
+    @Optional() private readonly scoreHistory?: ScoreChangeHistoryService,
   ) {}
 
   /**
@@ -159,6 +162,7 @@ export class AccountDeletionService {
     await Promise.all([
       this.authSessions.markSessionsRevoked(activeSessionIds),
       this.syncs.invalidateLatestCache(friendCode),
+      this.scoreHistory?.invalidateCalendarCache(friendCode),
     ]);
     if (shareIds.length > 0) {
       for (const shareId of shareIds) {

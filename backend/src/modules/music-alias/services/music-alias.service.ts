@@ -27,7 +27,8 @@ const DEFAULT_YUZUCHAN_ALIAS_URL =
 const DEFAULT_LXNS_ALIAS_URL =
   'https://maimai.lxns.net/api/v0/maimai/alias/list';
 const DEFAULT_LXNS_SONG_URL = 'https://maimai.lxns.net/api/v0/maimai/song/list';
-const PUBLIC_CACHE_TTL_SECONDS = 5 * 60;
+const PUBLIC_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
 const BULK_WRITE_BATCH_SIZE = 1000;
 
 type SourceAlias = {
@@ -77,6 +78,10 @@ type SourceSyncOutcome = {
 @Injectable()
 export class MusicAliasService {
   private readonly logger = new Logger(MusicAliasService.name);
+  private memoryCache: {
+    value: MusicAliasListResponse;
+    expiresAt: number;
+  } | null = null;
 
   constructor(
     private readonly pg: PgService,
@@ -117,15 +122,25 @@ export class MusicAliasService {
       (yuzuchan.status === 'fulfilled' && yuzuchan.value.mutated) ||
       (lxns.status === 'fulfilled' && lxns.value.mutated);
     if (mutated) {
+      this.memoryCache = null;
       await this.redis.del(this.publicCacheKey());
     }
     return summary;
   }
 
   async findAll(): Promise<MusicAliasListResponse> {
+    const now = Date.now();
+    if (this.memoryCache && this.memoryCache.expiresAt > now) {
+      return this.memoryCache.value;
+    }
+
     const cacheKey = this.publicCacheKey();
     const cached = await this.redis.getJson<MusicAliasListResponse>(cacheKey);
     if (cached) {
+      this.memoryCache = {
+        value: cached,
+        expiresAt: now + MEMORY_CACHE_TTL_MS,
+      };
       return cached;
     }
 
@@ -174,6 +189,10 @@ export class MusicAliasService {
     const response: MusicAliasListResponse = {
       revision: revisionMs ? new Date(revisionMs).toISOString() : null,
       aliases,
+    };
+    this.memoryCache = {
+      value: response,
+      expiresAt: Date.now() + MEMORY_CACHE_TTL_MS,
     };
     await this.redis.setJson(cacheKey, response, {
       ttlSeconds: PUBLIC_CACHE_TTL_SECONDS,
