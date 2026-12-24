@@ -42,6 +42,14 @@ const OLLAMA_TIMEOUT_MS = Math.max(
   Number.parseInt(process.env.AI_SCORE_VIEW_OLLAMA_TIMEOUT_MS ?? '12000', 10) ||
     12_000,
 );
+const OLLAMA_KEEP_ALIVE: string | number = (() => {
+  const raw = (process.env.AI_SCORE_VIEW_OLLAMA_KEEP_ALIVE ?? '').trim();
+  if (!raw) {
+    return -1;
+  }
+  const asNum = Number(raw);
+  return Number.isFinite(asNum) ? asNum : raw;
+})();
 
 let activeJobs = 0;
 let processedCount = 0;
@@ -94,7 +102,7 @@ async function callOllama(req: AiScoreViewParseNatsRequest): Promise<{
         stream: false,
         think: false,
         ...(wantJson ? { format: 'json' } : {}),
-        keep_alive: '30m',
+        keep_alive: OLLAMA_KEEP_ALIVE,
         options: {
           temperature: 0,
           num_predict: wantJson ? 200 : 128,
@@ -207,6 +215,39 @@ async function handleParseMessage(msg: Msg): Promise<void> {
   }
 }
 
+async function warmUpOllamaModel(): Promise<void> {
+  const t0 = performance.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const res = await fetch(`${OLLAMA_BASE}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: OLLAMA_MODEL,
+        stream: false,
+        think: false,
+        keep_alive: OLLAMA_KEEP_ALIVE,
+        options: { temperature: 0, num_predict: 1, num_ctx: 4096 },
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    console.log(
+      `[ai-score-view-worker] model warmed up (model=${OLLAMA_MODEL} keep_alive=${OLLAMA_KEEP_ALIVE} wallMs=${Math.round(performance.now() - t0)})`,
+    );
+  } catch (err) {
+    console.warn(
+      `[ai-score-view-worker] warmup skipped: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main() {
   if (!NATS_URL) {
     throw new Error('NATS_URL is required');
@@ -236,8 +277,9 @@ async function main() {
 
   const nc = await connect(opts);
   console.log(
-    `[ai-score-view-worker] connected to NATS ${nc.getServer()} (model=${OLLAMA_MODEL} concurrency=${CONCURRENCY} maxQueue=${MAX_QUEUE})`,
+    `[ai-score-view-worker] connected to NATS ${nc.getServer()} (model=${OLLAMA_MODEL} keep_alive=${OLLAMA_KEEP_ALIVE} concurrency=${CONCURRENCY} maxQueue=${MAX_QUEUE})`,
   );
+  void warmUpOllamaModel();
 
   const parseSub = nc.subscribe(AI_SCORE_VIEW_PARSE_SUBJECT, {
     queue: AI_SCORE_VIEW_QUEUE_GROUP,

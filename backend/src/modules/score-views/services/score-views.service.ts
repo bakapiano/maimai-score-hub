@@ -57,7 +57,7 @@ import {
 const DEFAULT_OLLAMA_MODEL =
   'modelscope.cn/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M';
 const CACHE_TTL_SECONDS = 24 * 60 * 60;
-const L1_NATS_TIMEOUT_MS = 4_500;
+const L1_NATS_TIMEOUT_MS = 9_000;
 const L1_CIRCUIT_OPEN_SECONDS = 30;
 const L1_PROBE_INTERVAL_MS = 10_000;
 const L1_PING_TIMEOUT_MS = 1_000;
@@ -83,6 +83,7 @@ export class ScoreViewsService implements OnModuleDestroy {
 
   private readonly directOllamaUrl: string;
   private readonly directOllamaModel: string;
+  private readonly l1NatsTimeoutMs: number;
   private readonly fallbackBaseUrl: string;
   private readonly fallbackApiKey: string;
   private readonly fallbackModel: string;
@@ -121,6 +122,10 @@ export class ScoreViewsService implements OnModuleDestroy {
     this.directOllamaModel =
       (config.get<string>('AI_SCORE_VIEW_OLLAMA_MODEL') ?? '').trim() ||
       DEFAULT_OLLAMA_MODEL;
+    this.l1NatsTimeoutMs = this.readPositiveInt(
+      'AI_SCORE_VIEW_NATS_TIMEOUT_MS',
+      L1_NATS_TIMEOUT_MS,
+    );
     this.fallbackBaseUrl = (
       config.get<string>('AI_SCORE_VIEW_FALLBACK_BASE_URL') ??
       'https://dashscope.aliyuncs.com/compatible-mode/v1'
@@ -411,7 +416,7 @@ export class ScoreViewsService implements OnModuleDestroy {
     const reply = await this.nats.request(
       AI_SCORE_VIEW_PARSE_SUBJECT,
       ScoreViewsService.natsCodec.encode(JSON.stringify(req)),
-      { timeoutMs: L1_NATS_TIMEOUT_MS },
+      { timeoutMs: this.l1NatsTimeoutMs },
     );
     const parsed = JSON.parse(
       ScoreViewsService.natsCodec.decode(reply.data),
