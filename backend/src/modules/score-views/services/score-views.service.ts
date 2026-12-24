@@ -505,6 +505,9 @@ export class ScoreViewsService implements OnModuleDestroy {
         const cached = await this.redis.getJson<CachedParsePayload>(key);
         if (cached?.filter) {
           const elapsedMs = Math.round(performance.now() - t0);
+          this.logger.log(
+            `ai_score_view_parse source=cache userId=${userId} elapsedMs=${elapsedMs} unsupported=${Boolean(cached.filter.unsupported)} rawQuery=${JSON.stringify(rawQuery)} query=${JSON.stringify(query)} filter=${JSON.stringify(cached.filter)}`,
+          );
           return {
             filter: cached.filter,
             source: 'cache',
@@ -607,7 +610,7 @@ export class ScoreViewsService implements OnModuleDestroy {
     }
 
     this.logger.log(
-      `ai_score_view_parse source=${source} elapsedMs=${elapsedMs} unsupported=${Boolean(filter.unsupported)} query=${JSON.stringify(query)} dsl=${JSON.stringify(rawOutput.slice(0, 120))}`,
+      `ai_score_view_parse source=${source} userId=${userId} elapsedMs=${elapsedMs} unsupported=${Boolean(filter.unsupported)} rawQuery=${JSON.stringify(rawQuery)} query=${JSON.stringify(query)} dsl=${JSON.stringify(rawOutput.slice(0, 200))} filter=${JSON.stringify(filter)}`,
     );
 
     return { filter, source, elapsedMs };
