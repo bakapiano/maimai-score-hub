@@ -61,7 +61,23 @@ export type ScoreExportRenderRequest =
         date: string;
         dayStartHour: number;
         timeZone: string;
-        cards: Array<Omit<HistoryExportCard, 'observedAt'> & { observedAt: string }>;
+        cards: Array<
+          Omit<HistoryExportCard, 'observedAt'> & { observedAt: string }
+        >;
+        profile: UserNetProfile | null;
+        rating: number;
+      };
+    }
+  | {
+      kind: 'customView';
+      objectKey: string;
+      filename: string;
+      format: ExportImageFormat;
+      payload: {
+        viewTitle: string;
+        filterSummary?: string;
+        totalMatched: number;
+        cards: CompactCard[];
         profile: UserNetProfile | null;
         rating: number;
       };

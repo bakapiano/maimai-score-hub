@@ -11,21 +11,23 @@ import {
 
 const ASSET_BASE = "/mai/pic";
 
-const LEVEL_COLORS = [
-  "#6fe163",
-  "#f8df3a",
-  "#fc4255",
-  "#9a15ff",
-  "#dc9fff",
-];
+const LEVEL_COLORS: Record<number, string> = {
+  0: "#6fe163",
+  1: "#f8df3a",
+  2: "#fc4255",
+  3: "#9a15ff",
+  4: "#dc9fff",
+  10: "#ff69b4",
+};
 
-const ID_COLORS = [
-  "#81d955",
-  "#f5bd15",
-  "#ff818d",
-  "#9f51dc",
-  "#8a00e2",
-];
+const ID_COLORS: Record<number, string> = {
+  0: "#81d955",
+  1: "#f5bd15",
+  2: "#ff818d",
+  3: "#9f51dc",
+  4: "#8a00e2",
+  10: "#d63384",
+};
 
 const FC_ASSET: Record<string, string> = {
   fc: "UI_MSS_MBase_Icon_FC.png",
@@ -86,7 +88,7 @@ type Props = {
 };
 
 type ExportCard = {
-  score: SyncScore;
+  score?: SyncScore;
   ranking: number;
   isNew: boolean;
   musicId: string;
@@ -100,6 +102,23 @@ type ExportCard = {
   fs: string | null;
   title: string;
   detailLevelText: string;
+  played?: boolean;
+};
+
+export type ScoreExportCardEntry = {
+  key: string;
+  musicId: string;
+  chartIndex: number;
+  type: string;
+  scoreText: string | null;
+  dxScoreText: string | null;
+  dxStar: number | null;
+  rating: number | null;
+  fc: string | null;
+  fs: string | null;
+  title: string;
+  detailLevelText: string;
+  played: boolean;
 };
 
 type Best50ExportStyleCardPreviewProps = {
@@ -387,8 +406,9 @@ function ExportScoreCard({
 }) {
   const chartIndex = card.chartIndex;
   const textColor = "#ffffff";
+  const isUnplayed = card.played === false;
   const ratingText =
-    typeof card.rating === "number" ? Math.round(card.rating) : "-";
+    !isUnplayed && typeof card.rating === "number" ? Math.round(card.rating) : "-";
 
   const content = (
     <>
@@ -416,7 +436,7 @@ function ExportScoreCard({
         className={`${classes.cardText} ${classes.scoreText}`}
         style={{ color: textColor }}
       >
-        {card.scoreText ?? "N/A"}
+        {isUnplayed ? "未游玩" : (card.scoreText ?? "N/A")}
       </div>
       <div
         className={`${classes.cardText} ${classes.detailText}`}
@@ -445,7 +465,11 @@ function ExportScoreCard({
 
   if (!interactive) {
     return (
-      <div className={classes.card} aria-label={card.title}>
+      <div
+        className={classes.card}
+        style={isUnplayed ? { opacity: 0.78, cursor: "default" } : undefined}
+        aria-label={card.title}
+      >
         {content}
       </div>
     );
@@ -455,6 +479,7 @@ function ExportScoreCard({
     <button
       type="button"
       className={classes.card}
+      style={isUnplayed ? { opacity: 0.78, cursor: "default" } : undefined}
       onClick={onClick}
       aria-label={card.title}
     >
@@ -479,7 +504,9 @@ function CardGrid({
           key={`${card.isNew ? "new" : "old"}-${card.musicId}-${card.type}-${card.chartIndex}`}
           card={card}
           eagerCover={idx < eagerCount}
-          onClick={() => onScoreClick(card.score, card.ranking, card.isNew)}
+          onClick={() => {
+            if (card.score) {onScoreClick(card.score, card.ranking, card.isNew);}
+          }}
         />
       ))}
     </div>
@@ -528,6 +555,47 @@ function PlaceholderCardGrid({
           <span className={`${classes.placeholderBadge} ${classes.placeholderBadgeB}`} />
         </div>
       ))}
+    </div>
+  );
+}
+
+export function ScoreExportCardGrid({
+  items,
+  eagerCount = 12,
+  onItemClick,
+}: {
+  items: ScoreExportCardEntry[];
+  eagerCount?: number;
+  onItemClick: (item: ScoreExportCardEntry, idx: number) => void;
+}) {
+  return (
+    <div className={classes.view}>
+      <div className={classes.cardGridAutoFill}>
+        {items.map((item, idx) => (
+          <ExportScoreCard
+            key={item.key}
+            card={{
+              ranking: idx + 1,
+              isNew: false,
+              musicId: item.musicId,
+              chartIndex: item.chartIndex,
+              type: item.type,
+              scoreText: item.scoreText,
+              dxScoreText: item.dxScoreText,
+              dxStar: item.dxStar,
+              rating: item.rating,
+              fc: item.fc,
+              fs: item.fs,
+              title: item.title,
+              detailLevelText: item.detailLevelText,
+              played: item.played,
+            }}
+            eagerCover={idx < eagerCount}
+            interactive={item.played}
+            onClick={() => onItemClick(item, idx)}
+          />
+        ))}
+      </div>
     </div>
   );
 }

@@ -52,6 +52,11 @@ import { authApi, getHealthStatus } from "../api/appClient";
 import { notifications } from "@mantine/notifications";
 import { useAuth } from "../providers/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  consumePostLoginRedirect,
+  readPendingSharedViewTitle,
+  readPostLoginRedirect,
+} from "../utils/postLoginRedirect";
 import { LoginTutorial } from "../components/RegisterSteps";
 import { recordAnalyticsEvent } from "../utils/observability";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -160,6 +165,13 @@ function persistLoginMethod(method: LoginMethod) {
 export default function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const pendingSharedViewTitle = useMemo(
+    () => readPendingSharedViewTitle(searchParams),
+    [searchParams],
+  );
+  useEffect(() => {
+    readPostLoginRedirect(searchParams);
+  }, [searchParams]);
   const [authMode, setAuthMode] = useState<AuthMode>(() =>
     searchParams.get("mode") === "register" ? "register" : "login",
   );
@@ -257,7 +269,7 @@ export default function LoginPage() {
     if (token) {
       // Exiting offline mode when logging in with a real token
       if (offline) {setOffline(false);}
-      navigate("/app", { replace: true });
+      navigate(consumePostLoginRedirect(searchParams, "/app"), { replace: true });
     }
   }, [token, navigate, offline, setOffline]);
 
@@ -399,7 +411,7 @@ export default function LoginPage() {
             message: "欢迎使用 maimai score hub！",
             color: "green",
           });
-          navigate("/app", { replace: true });
+          navigate(consumePostLoginRedirect(searchParams, "/app"), { replace: true });
           return;
         }
 
@@ -494,7 +506,7 @@ export default function LoginPage() {
           message: "已跳过验证直接登录",
           color: "green",
         });
-        navigate("/app", { replace: true });
+        navigate(consumePostLoginRedirect(searchParams, "/app"), { replace: true });
         return;
       }
 
@@ -542,7 +554,7 @@ export default function LoginPage() {
       message: "欢迎使用 maimai score hub！",
       color: "green",
     });
-    navigate("/app", { replace: true });
+    navigate(consumePostLoginRedirect(searchParams, "/app"), { replace: true });
   };
 
   const switchAuthMode = (
@@ -616,7 +628,7 @@ export default function LoginPage() {
         message: "欢迎使用 maimai score hub！",
         color: "green",
       });
-      navigate("/app", { replace: true });
+      navigate(consumePostLoginRedirect(searchParams, "/app"), { replace: true });
     } catch (err) {
       if (err instanceof DOMException && err.name === "NotAllowedError") {
         return;
@@ -680,6 +692,23 @@ export default function LoginPage() {
         <Box p="0" mt="lg">
           <Container size="sm" style={{ maxWidth: 600, width: "100%" }}>
             <Stack gap={PAGE_CARD_GAP}>
+              {pendingSharedViewTitle && (
+                <Alert
+                  variant="light"
+                  radius="md"
+                  color="blue"
+                  title="即将打开分享的自定义成绩视图"
+                  icon={<IconInfoCircle size={18} />}
+                >
+                  <Text size="sm">
+                    登录后将自动前往「全部成绩」并套用视图：
+                    <Text span fw={700}>
+                      {pendingSharedViewTitle}
+                    </Text>
+                  </Text>
+                </Alert>
+              )}
+
               {profile && <ProfileCard profile={profile} />}
 
               {jobStage === "wait_acceptance" ? (
@@ -984,7 +1013,10 @@ export default function LoginPage() {
                             recordAnalyticsEvent("login_success", {
                               method: "cabinet_qr",
                             });
-                            navigate("/");
+                            navigate(
+                              consumePostLoginRedirect(searchParams, "/app"),
+                              { replace: true },
+                            );
                           }}
                           onBusyChange={setQrBusy}
                           disabled={polling || passkeyLoginLoading}

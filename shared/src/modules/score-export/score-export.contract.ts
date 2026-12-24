@@ -37,6 +37,31 @@ export type ScoreHistoryExportQuery = z.infer<
   typeof ScoreHistoryExportQuerySchema
 >;
 
+export const CUSTOM_VIEW_EXPORT_MAX_ITEMS = 100;
+
+export const CustomViewExportItemSchema = z.object({
+  musicId: z.string().trim().min(1).max(16),
+  chartIndex: z.number().int().min(0).max(10),
+});
+export type CustomViewExportItem = z.infer<typeof CustomViewExportItemSchema>;
+
+export const CustomViewExportRequestSchema = z
+  .object({
+    viewTitle: z.string().trim().min(1).max(40),
+    filterSummary: z.string().trim().max(120).optional(),
+    items: z
+      .array(CustomViewExportItemSchema)
+      .min(1)
+      .max(CUSTOM_VIEW_EXPORT_MAX_ITEMS),
+    totalMatched: z.number().int().min(1).max(100_000).optional(),
+    format: ExportImageFormatSchema.optional(),
+    delivery: ExportDeliveryModeSchema.optional(),
+  })
+  .strict();
+export type CustomViewExportRequest = z.infer<
+  typeof CustomViewExportRequestSchema
+>;
+
 export const scoreExportContract = c.router({
   best50: {
     method: "GET",
@@ -88,6 +113,17 @@ export const scoreExportContract = c.router({
     method: "GET",
     path: "/me/score-exports/history",
     query: ScoreHistoryExportQuerySchema,
+    responses: {
+      200: c.otherResponse({
+        contentType: "image/jpeg",
+        body: c.type<Blob>(),
+      }),
+    },
+  },
+  customView: {
+    method: "POST",
+    path: "/me/score-exports/custom-view",
+    body: CustomViewExportRequestSchema,
     responses: {
       200: c.otherResponse({
         contentType: "image/jpeg",

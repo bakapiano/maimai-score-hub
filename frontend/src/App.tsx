@@ -1,6 +1,13 @@
 import { AuthProvider } from "./providers/AuthProvider";
 import { useAuth } from "./providers/AuthContext";
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useSearchParams,
+} from "react-router-dom";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
 import { Center, MantineProvider } from "@mantine/core";
@@ -16,6 +23,11 @@ import AuthedLayout from "./layouts/AuthedLayout";
 import { MusicProvider } from "./providers/MusicProvider";
 import { PwaInstallProvider } from "./providers/PwaInstallProvider";
 import { appTheme } from "./theme";
+import {
+  consumePostLoginRedirect,
+  sanitizePostLoginRedirect,
+  savePostLoginRedirect,
+} from "./utils/postLoginRedirect";
 import {
   loadAboutPage,
   loadLoginPage,
@@ -47,7 +59,20 @@ function OfflineChunkPrewarmer() {
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { token, offline } = useAuth();
+  const location = useLocation();
   if (!token && !offline) {
+    const requested = sanitizePostLoginRedirect(
+      `${location.pathname}${location.search}`,
+    );
+    if (requested && requested !== "/app" && requested !== "/app/sync") {
+      savePostLoginRedirect(requested);
+      return (
+        <Navigate
+          to={`/login?redirect=${encodeURIComponent(requested)}`}
+          replace
+        />
+      );
+    }
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
@@ -55,7 +80,16 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function LoginRoute() {
   const { token } = useAuth();
-  return token ? <Navigate to="/app/sync" replace /> : <LoginPage />;
+  const [searchParams] = useSearchParams();
+  if (token) {
+    return (
+      <Navigate
+        to={consumePostLoginRedirect(searchParams, "/app/sync")}
+        replace
+      />
+    );
+  }
+  return <LoginPage />;
 }
 
 /** Redirect /app index directly to the primary workspace */

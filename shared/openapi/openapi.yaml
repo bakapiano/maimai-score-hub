@@ -6629,9 +6629,2525 @@ paths:
       responses:
         "200":
           description: "200"
-  /observability/rum:
+  /me/score-exports/custom-view:
+    post:
+      tags: *a12
+      parameters: []
+      operationId: scoreExport.customView
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                viewTitle:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                filterSummary:
+                  type: string
+                  maxLength: 120
+                items:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      musicId:
+                        type: string
+                        minLength: 1
+                        maxLength: 16
+                      chartIndex:
+                        type: integer
+                        minimum: 0
+                        maximum: 10
+                    required:
+                      - musicId
+                      - chartIndex
+                  minItems: 1
+                  maxItems: 100
+                totalMatched:
+                  type: integer
+                  minimum: 1
+                  maximum: 100000
+                format:
+                  type: string
+                  enum:
+                    - jpeg
+                    - png
+                delivery:
+                  type: string
+                  enum:
+                    - url
+                    - redirect
+              required:
+                - viewTitle
+                - items
+              additionalProperties: false
+      responses:
+        "200":
+          description: "200"
+  /me/score-views/parse:
     post:
       tags: &a13
+        - scoreView
+      parameters: []
+      operationId: scoreView.parse
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+              required:
+                - query
+              additionalProperties: false
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  filter:
+                    type: object
+                    properties:
+                      viewTitle:
+                        type: string
+                        minLength: 1
+                        maxLength: 20
+                      unsupported:
+                        type: boolean
+                      songQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      collections:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 12
+                      played:
+                        type: boolean
+                      includeUnplayed:
+                        type: boolean
+                      plate:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 16
+                          remaining:
+                            type: boolean
+                          confirmOnly:
+                            type: boolean
+                          versions:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 32
+                            minItems: 1
+                            maxItems: 20
+                          chartTypes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - STANDARD
+                                - DX
+                            minItems: 1
+                            maxItems: 2
+                          difficulties:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - Basic
+                                - Advanced
+                                - Expert
+                                - Master
+                                - Re:Master
+                                - Utage
+                            minItems: 1
+                            maxItems: 6
+                          excludeMusicIds:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 16
+                            maxItems: 20
+                          goal:
+                            type: string
+                            enum:
+                              - clear
+                              - jiang
+                              - ji
+                              - shen
+                              - wuwu
+                        required:
+                          - name
+                          - versions
+                          - difficulties
+                          - goal
+                      levels:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 6
+                        maxItems: 24
+                      levelMin:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      levelMax:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      detailLevelMin:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      detailLevelMax:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      difficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      excludeDifficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      chartTypes:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - STANDARD
+                            - DX
+                        maxItems: 2
+                      categories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      excludeCategories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      musicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      excludeMusicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      scoreMin:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMax:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMaxExclusive:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      dxStarsMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxStarsMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxPercentMin:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      dxPercentMax:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      fcIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fcNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fsIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      fsNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      isNew:
+                        type: boolean
+                      bpmMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      bpmMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      playCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      playCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      ratingMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      ratingMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      totalNotesMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      totalNotesMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      charterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      excludeCharterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      charterCollab:
+                        type: boolean
+                      charterMatchMode:
+                        type: string
+                        enum:
+                          - any
+                          - all
+                      artistQuery:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      sortBy:
+                        type: string
+                        enum:
+                          - score
+                          - detailLevel
+                          - rating
+                          - dxScore
+                          - dxPercent
+                          - dxStars
+                          - playCount
+                          - bpm
+                          - title
+                          - totalNotes
+                          - tapCount
+                          - holdCount
+                          - slideCount
+                          - touchCount
+                          - breakCount
+                      sortOrder:
+                        type: string
+                        enum:
+                          - asc
+                          - desc
+                      limit:
+                        type: integer
+                        minimum: 1
+                        maximum: 500
+                  source:
+                    type: string
+                    enum:
+                      - cache
+                      - local_ollama
+                      - nats_worker
+                      - bailian_fallback
+                  elapsedMs:
+                    type: integer
+                    minimum: 0
+                required:
+                  - filter
+                  - source
+                  - elapsedMs
+  /me/score-views:
+    get:
+      tags: *a13
+      parameters: []
+      operationId: scoreView.list
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  views:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          minLength: 1
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        queryText:
+                          type: string
+                          maxLength: 80
+                          nullable: true
+                        filter:
+                          type: object
+                          properties:
+                            viewTitle:
+                              type: string
+                              minLength: 1
+                              maxLength: 20
+                            unsupported:
+                              type: boolean
+                            songQueries:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 5
+                            collections:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 12
+                            played:
+                              type: boolean
+                            includeUnplayed:
+                              type: boolean
+                            plate:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 16
+                                remaining:
+                                  type: boolean
+                                confirmOnly:
+                                  type: boolean
+                                versions:
+                                  type: array
+                                  items:
+                                    type: string
+                                    minLength: 1
+                                    maxLength: 32
+                                  minItems: 1
+                                  maxItems: 20
+                                chartTypes:
+                                  type: array
+                                  items:
+                                    type: string
+                                    enum:
+                                      - STANDARD
+                                      - DX
+                                  minItems: 1
+                                  maxItems: 2
+                                difficulties:
+                                  type: array
+                                  items:
+                                    type: string
+                                    enum:
+                                      - Basic
+                                      - Advanced
+                                      - Expert
+                                      - Master
+                                      - Re:Master
+                                      - Utage
+                                  minItems: 1
+                                  maxItems: 6
+                                excludeMusicIds:
+                                  type: array
+                                  items:
+                                    type: string
+                                    minLength: 1
+                                    maxLength: 16
+                                  maxItems: 20
+                                goal:
+                                  type: string
+                                  enum:
+                                    - clear
+                                    - jiang
+                                    - ji
+                                    - shen
+                                    - wuwu
+                              required:
+                                - name
+                                - versions
+                                - difficulties
+                                - goal
+                            levels:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 6
+                              maxItems: 24
+                            levelMin:
+                              type: string
+                              minLength: 1
+                              maxLength: 6
+                            levelMax:
+                              type: string
+                              minLength: 1
+                              maxLength: 6
+                            detailLevelMin:
+                              type: number
+                              minimum: 0
+                              maximum: 20
+                            detailLevelMax:
+                              type: number
+                              minimum: 0
+                              maximum: 20
+                            difficulties:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - Basic
+                                  - Advanced
+                                  - Expert
+                                  - Master
+                                  - Re:Master
+                                  - Utage
+                              maxItems: 6
+                            excludeDifficulties:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - Basic
+                                  - Advanced
+                                  - Expert
+                                  - Master
+                                  - Re:Master
+                                  - Utage
+                              maxItems: 6
+                            chartTypes:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - STANDARD
+                                  - DX
+                              maxItems: 2
+                            categories:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 40
+                              maxItems: 10
+                            excludeCategories:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 40
+                              maxItems: 10
+                            musicVersions:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 24
+                            excludeMusicVersions:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 24
+                            scoreMin:
+                              type: number
+                              minimum: 0
+                              maximum: 101.5
+                            scoreMax:
+                              type: number
+                              minimum: 0
+                              maximum: 101.5
+                            scoreMaxExclusive:
+                              type: number
+                              minimum: 0
+                              maximum: 101.5
+                            dxStarsMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 5
+                            dxStarsMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 5
+                            dxPercentMin:
+                              type: number
+                              minimum: 0
+                              maximum: 100
+                            dxPercentMax:
+                              type: number
+                              minimum: 0
+                              maximum: 100
+                            fcIn:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - none
+                                  - fc
+                                  - fcp
+                                  - ap
+                                  - app
+                              maxItems: 5
+                            fcNotIn:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - none
+                                  - fc
+                                  - fcp
+                                  - ap
+                                  - app
+                              maxItems: 5
+                            fsIn:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - none
+                                  - fs
+                                  - fsp
+                                  - fdx
+                                  - fdxp
+                              maxItems: 5
+                            fsNotIn:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - none
+                                  - fs
+                                  - fsp
+                                  - fdx
+                                  - fdxp
+                              maxItems: 5
+                            isNew:
+                              type: boolean
+                            bpmMin:
+                              type: number
+                              minimum: 0
+                              maximum: 1000
+                            bpmMax:
+                              type: number
+                              minimum: 0
+                              maximum: 1000
+                            playCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 100000
+                            playCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 100000
+                            ratingMin:
+                              type: number
+                              minimum: 0
+                              maximum: 1000
+                            ratingMax:
+                              type: number
+                              minimum: 0
+                              maximum: 1000
+                            totalNotesMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            totalNotesMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            tapCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            tapCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            holdCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            holdCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            slideCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            slideCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            touchCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            touchCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            breakCountMin:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            breakCountMax:
+                              type: integer
+                              minimum: 0
+                              maximum: 10000
+                            charterQueries:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 5
+                            excludeCharterQueries:
+                              type: array
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                              maxItems: 5
+                            charterCollab:
+                              type: boolean
+                            charterMatchMode:
+                              type: string
+                              enum:
+                                - any
+                                - all
+                            artistQuery:
+                              type: string
+                              minLength: 1
+                              maxLength: 32
+                            sortBy:
+                              type: string
+                              enum:
+                                - score
+                                - detailLevel
+                                - rating
+                                - dxScore
+                                - dxPercent
+                                - dxStars
+                                - playCount
+                                - bpm
+                                - title
+                                - totalNotes
+                                - tapCount
+                                - holdCount
+                                - slideCount
+                                - touchCount
+                                - breakCount
+                            sortOrder:
+                              type: string
+                              enum:
+                                - asc
+                                - desc
+                            limit:
+                              type: integer
+                              minimum: 1
+                              maximum: 500
+                        pinned:
+                          type: boolean
+                        sortOrder:
+                          type: integer
+                        createdAt:
+                          type: string
+                        updatedAt:
+                          type: string
+                      required:
+                        - id
+                        - name
+                        - queryText
+                        - filter
+                        - pinned
+                        - sortOrder
+                        - createdAt
+                        - updatedAt
+                required:
+                  - views
+    post:
+      tags: *a13
+      parameters: []
+      operationId: scoreView.create
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                queryText:
+                  type: string
+                  maxLength: 80
+                  nullable: true
+                filter:
+                  type: object
+                  properties:
+                    viewTitle:
+                      type: string
+                      minLength: 1
+                      maxLength: 20
+                    unsupported:
+                      type: boolean
+                    songQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    collections:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 12
+                    played:
+                      type: boolean
+                    includeUnplayed:
+                      type: boolean
+                    plate:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 16
+                        remaining:
+                          type: boolean
+                        confirmOnly:
+                          type: boolean
+                        versions:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 32
+                          minItems: 1
+                          maxItems: 20
+                        chartTypes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - STANDARD
+                              - DX
+                          minItems: 1
+                          maxItems: 2
+                        difficulties:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - Basic
+                              - Advanced
+                              - Expert
+                              - Master
+                              - Re:Master
+                              - Utage
+                          minItems: 1
+                          maxItems: 6
+                        excludeMusicIds:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 16
+                          maxItems: 20
+                        goal:
+                          type: string
+                          enum:
+                            - clear
+                            - jiang
+                            - ji
+                            - shen
+                            - wuwu
+                      required:
+                        - name
+                        - versions
+                        - difficulties
+                        - goal
+                    levels:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      maxItems: 24
+                    levelMin:
+                      type: string
+                      minLength: 1
+                      maxLength: 6
+                    levelMax:
+                      type: string
+                      minLength: 1
+                      maxLength: 6
+                    detailLevelMin:
+                      type: number
+                      minimum: 0
+                      maximum: 20
+                    detailLevelMax:
+                      type: number
+                      minimum: 0
+                      maximum: 20
+                    difficulties:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - Basic
+                          - Advanced
+                          - Expert
+                          - Master
+                          - Re:Master
+                          - Utage
+                      maxItems: 6
+                    excludeDifficulties:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - Basic
+                          - Advanced
+                          - Expert
+                          - Master
+                          - Re:Master
+                          - Utage
+                      maxItems: 6
+                    chartTypes:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - STANDARD
+                          - DX
+                      maxItems: 2
+                    categories:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                      maxItems: 10
+                    excludeCategories:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                      maxItems: 10
+                    musicVersions:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 24
+                    excludeMusicVersions:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 24
+                    scoreMin:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    scoreMax:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    scoreMaxExclusive:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    dxStarsMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 5
+                    dxStarsMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 5
+                    dxPercentMin:
+                      type: number
+                      minimum: 0
+                      maximum: 100
+                    dxPercentMax:
+                      type: number
+                      minimum: 0
+                      maximum: 100
+                    fcIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fc
+                          - fcp
+                          - ap
+                          - app
+                      maxItems: 5
+                    fcNotIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fc
+                          - fcp
+                          - ap
+                          - app
+                      maxItems: 5
+                    fsIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fs
+                          - fsp
+                          - fdx
+                          - fdxp
+                      maxItems: 5
+                    fsNotIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fs
+                          - fsp
+                          - fdx
+                          - fdxp
+                      maxItems: 5
+                    isNew:
+                      type: boolean
+                    bpmMin:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    bpmMax:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    playCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    playCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    ratingMin:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    ratingMax:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    totalNotesMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    totalNotesMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    tapCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    tapCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    holdCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    holdCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    slideCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    slideCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    touchCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    touchCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    breakCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    breakCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    charterQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    excludeCharterQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    charterCollab:
+                      type: boolean
+                    charterMatchMode:
+                      type: string
+                      enum:
+                        - any
+                        - all
+                    artistQuery:
+                      type: string
+                      minLength: 1
+                      maxLength: 32
+                    sortBy:
+                      type: string
+                      enum:
+                        - score
+                        - detailLevel
+                        - rating
+                        - dxScore
+                        - dxPercent
+                        - dxStars
+                        - playCount
+                        - bpm
+                        - title
+                        - totalNotes
+                        - tapCount
+                        - holdCount
+                        - slideCount
+                        - touchCount
+                        - breakCount
+                    sortOrder:
+                      type: string
+                      enum:
+                        - asc
+                        - desc
+                    limit:
+                      type: integer
+                      minimum: 1
+                      maximum: 500
+                pinned:
+                  type: boolean
+              required:
+                - name
+                - filter
+              additionalProperties: false
+      responses:
+        "201":
+          description: "201"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 40
+                  queryText:
+                    type: string
+                    maxLength: 80
+                    nullable: true
+                  filter:
+                    type: object
+                    properties:
+                      viewTitle:
+                        type: string
+                        minLength: 1
+                        maxLength: 20
+                      unsupported:
+                        type: boolean
+                      songQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      collections:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 12
+                      played:
+                        type: boolean
+                      includeUnplayed:
+                        type: boolean
+                      plate:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 16
+                          remaining:
+                            type: boolean
+                          confirmOnly:
+                            type: boolean
+                          versions:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 32
+                            minItems: 1
+                            maxItems: 20
+                          chartTypes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - STANDARD
+                                - DX
+                            minItems: 1
+                            maxItems: 2
+                          difficulties:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - Basic
+                                - Advanced
+                                - Expert
+                                - Master
+                                - Re:Master
+                                - Utage
+                            minItems: 1
+                            maxItems: 6
+                          excludeMusicIds:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 16
+                            maxItems: 20
+                          goal:
+                            type: string
+                            enum:
+                              - clear
+                              - jiang
+                              - ji
+                              - shen
+                              - wuwu
+                        required:
+                          - name
+                          - versions
+                          - difficulties
+                          - goal
+                      levels:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 6
+                        maxItems: 24
+                      levelMin:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      levelMax:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      detailLevelMin:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      detailLevelMax:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      difficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      excludeDifficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      chartTypes:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - STANDARD
+                            - DX
+                        maxItems: 2
+                      categories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      excludeCategories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      musicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      excludeMusicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      scoreMin:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMax:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMaxExclusive:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      dxStarsMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxStarsMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxPercentMin:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      dxPercentMax:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      fcIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fcNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fsIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      fsNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      isNew:
+                        type: boolean
+                      bpmMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      bpmMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      playCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      playCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      ratingMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      ratingMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      totalNotesMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      totalNotesMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      charterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      excludeCharterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      charterCollab:
+                        type: boolean
+                      charterMatchMode:
+                        type: string
+                        enum:
+                          - any
+                          - all
+                      artistQuery:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      sortBy:
+                        type: string
+                        enum:
+                          - score
+                          - detailLevel
+                          - rating
+                          - dxScore
+                          - dxPercent
+                          - dxStars
+                          - playCount
+                          - bpm
+                          - title
+                          - totalNotes
+                          - tapCount
+                          - holdCount
+                          - slideCount
+                          - touchCount
+                          - breakCount
+                      sortOrder:
+                        type: string
+                        enum:
+                          - asc
+                          - desc
+                      limit:
+                        type: integer
+                        minimum: 1
+                        maximum: 500
+                  pinned:
+                    type: boolean
+                  sortOrder:
+                    type: integer
+                  createdAt:
+                    type: string
+                  updatedAt:
+                    type: string
+                required:
+                  - id
+                  - name
+                  - queryText
+                  - filter
+                  - pinned
+                  - sortOrder
+                  - createdAt
+                  - updatedAt
+  /me/score-views/{id}:
+    patch:
+      tags: *a13
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      operationId: scoreView.update
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 40
+                queryText:
+                  type: string
+                  maxLength: 80
+                  nullable: true
+                filter:
+                  type: object
+                  properties:
+                    viewTitle:
+                      type: string
+                      minLength: 1
+                      maxLength: 20
+                    unsupported:
+                      type: boolean
+                    songQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    collections:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 12
+                    played:
+                      type: boolean
+                    includeUnplayed:
+                      type: boolean
+                    plate:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 16
+                        remaining:
+                          type: boolean
+                        confirmOnly:
+                          type: boolean
+                        versions:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 32
+                          minItems: 1
+                          maxItems: 20
+                        chartTypes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - STANDARD
+                              - DX
+                          minItems: 1
+                          maxItems: 2
+                        difficulties:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - Basic
+                              - Advanced
+                              - Expert
+                              - Master
+                              - Re:Master
+                              - Utage
+                          minItems: 1
+                          maxItems: 6
+                        excludeMusicIds:
+                          type: array
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 16
+                          maxItems: 20
+                        goal:
+                          type: string
+                          enum:
+                            - clear
+                            - jiang
+                            - ji
+                            - shen
+                            - wuwu
+                      required:
+                        - name
+                        - versions
+                        - difficulties
+                        - goal
+                    levels:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      maxItems: 24
+                    levelMin:
+                      type: string
+                      minLength: 1
+                      maxLength: 6
+                    levelMax:
+                      type: string
+                      minLength: 1
+                      maxLength: 6
+                    detailLevelMin:
+                      type: number
+                      minimum: 0
+                      maximum: 20
+                    detailLevelMax:
+                      type: number
+                      minimum: 0
+                      maximum: 20
+                    difficulties:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - Basic
+                          - Advanced
+                          - Expert
+                          - Master
+                          - Re:Master
+                          - Utage
+                      maxItems: 6
+                    excludeDifficulties:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - Basic
+                          - Advanced
+                          - Expert
+                          - Master
+                          - Re:Master
+                          - Utage
+                      maxItems: 6
+                    chartTypes:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - STANDARD
+                          - DX
+                      maxItems: 2
+                    categories:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                      maxItems: 10
+                    excludeCategories:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 40
+                      maxItems: 10
+                    musicVersions:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 24
+                    excludeMusicVersions:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 24
+                    scoreMin:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    scoreMax:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    scoreMaxExclusive:
+                      type: number
+                      minimum: 0
+                      maximum: 101.5
+                    dxStarsMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 5
+                    dxStarsMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 5
+                    dxPercentMin:
+                      type: number
+                      minimum: 0
+                      maximum: 100
+                    dxPercentMax:
+                      type: number
+                      minimum: 0
+                      maximum: 100
+                    fcIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fc
+                          - fcp
+                          - ap
+                          - app
+                      maxItems: 5
+                    fcNotIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fc
+                          - fcp
+                          - ap
+                          - app
+                      maxItems: 5
+                    fsIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fs
+                          - fsp
+                          - fdx
+                          - fdxp
+                      maxItems: 5
+                    fsNotIn:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - none
+                          - fs
+                          - fsp
+                          - fdx
+                          - fdxp
+                      maxItems: 5
+                    isNew:
+                      type: boolean
+                    bpmMin:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    bpmMax:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    playCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    playCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 100000
+                    ratingMin:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    ratingMax:
+                      type: number
+                      minimum: 0
+                      maximum: 1000
+                    totalNotesMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    totalNotesMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    tapCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    tapCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    holdCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    holdCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    slideCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    slideCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    touchCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    touchCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    breakCountMin:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    breakCountMax:
+                      type: integer
+                      minimum: 0
+                      maximum: 10000
+                    charterQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    excludeCharterQueries:
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      maxItems: 5
+                    charterCollab:
+                      type: boolean
+                    charterMatchMode:
+                      type: string
+                      enum:
+                        - any
+                        - all
+                    artistQuery:
+                      type: string
+                      minLength: 1
+                      maxLength: 32
+                    sortBy:
+                      type: string
+                      enum:
+                        - score
+                        - detailLevel
+                        - rating
+                        - dxScore
+                        - dxPercent
+                        - dxStars
+                        - playCount
+                        - bpm
+                        - title
+                        - totalNotes
+                        - tapCount
+                        - holdCount
+                        - slideCount
+                        - touchCount
+                        - breakCount
+                    sortOrder:
+                      type: string
+                      enum:
+                        - asc
+                        - desc
+                    limit:
+                      type: integer
+                      minimum: 1
+                      maximum: 500
+                pinned:
+                  type: boolean
+                sortOrder:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+              additionalProperties: false
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 40
+                  queryText:
+                    type: string
+                    maxLength: 80
+                    nullable: true
+                  filter:
+                    type: object
+                    properties:
+                      viewTitle:
+                        type: string
+                        minLength: 1
+                        maxLength: 20
+                      unsupported:
+                        type: boolean
+                      songQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      collections:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 12
+                      played:
+                        type: boolean
+                      includeUnplayed:
+                        type: boolean
+                      plate:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 16
+                          remaining:
+                            type: boolean
+                          confirmOnly:
+                            type: boolean
+                          versions:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 32
+                            minItems: 1
+                            maxItems: 20
+                          chartTypes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - STANDARD
+                                - DX
+                            minItems: 1
+                            maxItems: 2
+                          difficulties:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - Basic
+                                - Advanced
+                                - Expert
+                                - Master
+                                - Re:Master
+                                - Utage
+                            minItems: 1
+                            maxItems: 6
+                          excludeMusicIds:
+                            type: array
+                            items:
+                              type: string
+                              minLength: 1
+                              maxLength: 16
+                            maxItems: 20
+                          goal:
+                            type: string
+                            enum:
+                              - clear
+                              - jiang
+                              - ji
+                              - shen
+                              - wuwu
+                        required:
+                          - name
+                          - versions
+                          - difficulties
+                          - goal
+                      levels:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 6
+                        maxItems: 24
+                      levelMin:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      levelMax:
+                        type: string
+                        minLength: 1
+                        maxLength: 6
+                      detailLevelMin:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      detailLevelMax:
+                        type: number
+                        minimum: 0
+                        maximum: 20
+                      difficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      excludeDifficulties:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - Basic
+                            - Advanced
+                            - Expert
+                            - Master
+                            - Re:Master
+                            - Utage
+                        maxItems: 6
+                      chartTypes:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - STANDARD
+                            - DX
+                        maxItems: 2
+                      categories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      excludeCategories:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 40
+                        maxItems: 10
+                      musicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      excludeMusicVersions:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 24
+                      scoreMin:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMax:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      scoreMaxExclusive:
+                        type: number
+                        minimum: 0
+                        maximum: 101.5
+                      dxStarsMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxStarsMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 5
+                      dxPercentMin:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      dxPercentMax:
+                        type: number
+                        minimum: 0
+                        maximum: 100
+                      fcIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fcNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fc
+                            - fcp
+                            - ap
+                            - app
+                        maxItems: 5
+                      fsIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      fsNotIn:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - none
+                            - fs
+                            - fsp
+                            - fdx
+                            - fdxp
+                        maxItems: 5
+                      isNew:
+                        type: boolean
+                      bpmMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      bpmMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      playCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      playCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 100000
+                      ratingMin:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      ratingMax:
+                        type: number
+                        minimum: 0
+                        maximum: 1000
+                      totalNotesMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      totalNotesMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      tapCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      holdCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      slideCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      touchCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMin:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      breakCountMax:
+                        type: integer
+                        minimum: 0
+                        maximum: 10000
+                      charterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      excludeCharterQueries:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 32
+                        maxItems: 5
+                      charterCollab:
+                        type: boolean
+                      charterMatchMode:
+                        type: string
+                        enum:
+                          - any
+                          - all
+                      artistQuery:
+                        type: string
+                        minLength: 1
+                        maxLength: 32
+                      sortBy:
+                        type: string
+                        enum:
+                          - score
+                          - detailLevel
+                          - rating
+                          - dxScore
+                          - dxPercent
+                          - dxStars
+                          - playCount
+                          - bpm
+                          - title
+                          - totalNotes
+                          - tapCount
+                          - holdCount
+                          - slideCount
+                          - touchCount
+                          - breakCount
+                      sortOrder:
+                        type: string
+                        enum:
+                          - asc
+                          - desc
+                      limit:
+                        type: integer
+                        minimum: 1
+                        maximum: 500
+                  pinned:
+                    type: boolean
+                  sortOrder:
+                    type: integer
+                  createdAt:
+                    type: string
+                  updatedAt:
+                    type: string
+                required:
+                  - id
+                  - name
+                  - queryText
+                  - filter
+                  - pinned
+                  - sortOrder
+                  - createdAt
+                  - updatedAt
+    delete:
+      tags: *a13
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      operationId: scoreView.remove
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                required:
+                  - ok
+  /observability/rum:
+    post:
+      tags: &a14
         - observability
       parameters: []
       operationId: observability.ingestRum
@@ -6754,7 +9270,7 @@ paths:
                   - accepted
   /observability/events:
     post:
-      tags: *a13
+      tags: *a14
       parameters: []
       operationId: observability.ingestEvents
       requestBody:
@@ -6834,7 +9350,7 @@ paths:
                   - accepted
   /workers/logs/{kind}/batches:
     post:
-      tags: *a13
+      tags: *a14
       parameters:
         - name: kind
           in: path
@@ -6928,7 +9444,7 @@ paths:
                   - accepted
   /workers/dxnet/jobs/{jobId}/api-calls:
     post:
-      tags: *a13
+      tags: *a14
       parameters:
         - name: jobId
           in: path
@@ -7036,7 +9552,7 @@ paths:
                   - accepted
   /workers/{kind}/external-api-calls:
     post:
-      tags: *a13
+      tags: *a14
       parameters:
         - name: kind
           in: path

@@ -10,6 +10,7 @@ import {
   musicContract,
   observabilityContract,
   scoreExportContract,
+  scoreViewContract,
   syncContract,
   usersContract,
   statsCardContract,
@@ -29,5 +30,6 @@ export const openApiContract = c.router({
   admin: adminContract,
   cover: coverContract,
   scoreExport: scoreExportContract,
+  scoreView: scoreViewContract,
   observability: observabilityContract,
 });

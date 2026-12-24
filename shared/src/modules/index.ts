@@ -7,6 +7,7 @@ export * from './admin';
 export * from './app';
 export * from './cover';
 export * from './score-export';
+export * from './score-view';
 export * from './sdgb-worker';
 export * from './observability';
 export * from './ocr';

@@ -1,4 +1,3 @@
-/* eslint-disable max-lines */
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
@@ -17,6 +16,7 @@ import {
 import { ensureFontsLoaded } from '../modules/score-export/rendering/score-export.fonts';
 import {
   renderBest50Image,
+  renderCustomViewImage,
   renderLevelScoresImage,
   renderScoreHistoryImage,
   renderVersionScoresImage,
@@ -326,6 +326,13 @@ async function renderRequest(req: ScoreExportRenderRequest): Promise<Buffer> {
             observedAt: new Date(c.observedAt),
           })),
         },
+        loadCoverImage,
+        loadRemoteImage,
+        req.format,
+      );
+    case 'customView':
+      return renderCustomViewImage(
+        req.payload,
         loadCoverImage,
         loadRemoteImage,
         req.format,
