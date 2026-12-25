@@ -31,6 +31,7 @@ import {
 import {
   loadAboutPage,
   loadLoginPage,
+  loadOAuthAuthorizePage,
   loadScorePage,
   loadSettingsPage,
   loadSyncPage,
@@ -42,6 +43,7 @@ const SyncPage = lazy(loadSyncPage);
 const ScorePage = lazy(loadScorePage);
 const SettingsPage = lazy(loadSettingsPage);
 const AboutPage = lazy(loadAboutPage);
+const OAuthAuthorizePage = lazy(loadOAuthAuthorizePage);
 
 function PageLoadingFallback() {
   return (
@@ -57,10 +59,16 @@ function OfflineChunkPrewarmer() {
   return null;
 }
 
-function RequireAuth({ children }: { children: ReactNode }) {
+function RequireAuth({
+  children,
+  allowOffline = true,
+}: {
+  children: ReactNode;
+  allowOffline?: boolean;
+}) {
   const { token, offline } = useAuth();
   const location = useLocation();
-  if (!token && !offline) {
+  if (!token && (!allowOffline || !offline)) {
     const requested = sanitizePostLoginRedirect(
       `${location.pathname}${location.search}`,
     );
@@ -122,6 +130,14 @@ function AppRoutes() {
       <Suspense fallback={<PageLoadingFallback />}>
         <Routes>
           <Route path="/login" element={<LoginRoute />} />
+          <Route
+            path="/oauth/authorize"
+            element={
+              <RequireAuth allowOffline={false}>
+                <OAuthAuthorizePage />
+              </RequireAuth>
+            }
+          />
           <Route
             element={
               <RequireAuth>

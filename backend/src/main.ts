@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { urlencoded } from 'express';
+import { createCorsOptionsDelegate } from './common/http/cors-policy';
 import { createJsonBodyParser } from './common/http/json-body-parser';
 
 import type { AddressInfo } from 'net';
 import { AppModule } from './app.module';
 import { markProcessDraining } from './common/lifecycle/shutdown-state';
 import { BackendLoggerService } from './modules/observability/services/backend-logger.service';
-import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 import { NestFactory } from '@nestjs/core';
 import * as dns from 'node:dns';
 import { lookup as originalLookup } from 'node:dns';
@@ -87,17 +87,7 @@ async function bootstrap() {
     .split(',')
     .map((origin) => origin.trim().replace(/\/$/, ''))
     .filter(Boolean);
-  const corsOptions: CorsOptions = {
-    exposedHeaders: ['ETag', 'X-Trace-Id'],
-    origin(origin, callback) {
-      if (!origin || corsOrigins.includes(origin.replace(/\/$/, ''))) {
-        callback(null, true);
-        return;
-      }
-      callback(new Error('Origin is not allowed by CORS'), false);
-    },
-  };
-  app.enableCors(corsOptions);
+  app.enableCors(createCorsOptionsDelegate(corsOrigins));
   app.setGlobalPrefix('api/v1');
   // Graceful shutdown on SIGTERM (docker stop sends this).
   // Without this, in-flight requests get killed at the 10s SIGKILL

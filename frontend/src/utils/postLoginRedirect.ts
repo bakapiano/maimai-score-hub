@@ -3,15 +3,23 @@ import { decodeScoreViewShareParam } from "@maimai-score-hub/shared";
 const POST_LOGIN_REDIRECT_KEY = "msh_post_login_redirect_v1";
 
 /**
- * Only allow internal `/app/...` relative paths to prevent open-redirect attacks.
+ * Only allow internal `/app/...` or `/oauth/authorize` relative paths to
+ * prevent open-redirect attacks.
  */
 export function sanitizePostLoginRedirect(value: string | null | undefined): string | null {
   if (!value) {return null;}
   const trimmed = value.trim();
-  if (!trimmed.startsWith("/app") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+  if (trimmed.startsWith("//") || trimmed.includes("\\")) {
     return null;
   }
-  if (trimmed !== "/app" && !trimmed.startsWith("/app/") && !trimmed.startsWith("/app?")) {
+  const isAppPath =
+    trimmed === "/app" ||
+    trimmed.startsWith("/app/") ||
+    trimmed.startsWith("/app?");
+  const isOAuthAuthorizePath =
+    trimmed === "/oauth/authorize" ||
+    trimmed.startsWith("/oauth/authorize?");
+  if (!isAppPath && !isOAuthAuthorizePath) {
     return null;
   }
   return trimmed;
