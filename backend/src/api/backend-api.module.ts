@@ -47,6 +47,8 @@ import {
 } from './observability/internal-metrics.controller';
 import { ObservabilityController } from './observability/observability.controller';
 import { ObservabilityModule } from '../modules/observability/observability.module';
+import { OAuthController } from './oauth/oauth.controller';
+import { OAuthModule } from '../modules/oauth/oauth.module';
 import { OcrModule } from '../modules/ocr/ocr.module';
 import { PublicStatisticsController } from './public/public-statistics.controller';
 import { ProberExportModule } from '../modules/prober-export/prober-export.module';
@@ -80,6 +82,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     MusicAliasModule,
     MusicModule,
     ObservabilityModule,
+    OAuthModule,
     OcrModule,
     ProberExportModule,
     ScoreExportModule,
@@ -92,6 +95,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     MeStatsCardController,
     PublicStatsCardController,
     AuthController,
+    OAuthController,
     AndroidAppReleaseController,
     AndroidWorkflowController,
     PasskeyAuthController,

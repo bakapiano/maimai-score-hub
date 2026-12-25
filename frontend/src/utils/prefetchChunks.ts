@@ -134,6 +134,10 @@ export const loadAboutPage = ensureDefaultExport(
   () => import("../pages/AboutPage"),
   "AboutPage",
 );
+export const loadOAuthAuthorizePage = ensureDefaultExport(
+  () => import("../pages/OAuthAuthorizePage"),
+  "OAuthAuthorizePage",
+);
 
 // ScorePage non-default tab chunk loaders
 export const loadAllScoresTab = ensureNamedExport(
