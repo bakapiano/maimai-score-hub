@@ -1,4 +1,4 @@
-const CACHE_NAME = "maimai-score-hub-app-v5";
+const CACHE_NAME = "maimai-score-hub-app-v6";
 const CDN_ORIGIN = "https://cdn.maiscorehub.bakapiano.com";
 const APP_SHELL_URLS = [
   "/",
@@ -89,8 +89,24 @@ self.addEventListener("fetch", (event) => {
         return response;
       };
 
+      // Strip the origin-fallback response.url so ES modules keep request.url
+      // (CDN origin) as import.meta.url / module base URL. Otherwise Chromium
+      // resolves relative ./chunk.js imports against the origin URL, re-imports
+      // ./index-*.js under a second module map key, evaluates index-*.js twice,
+      // splits React Context identities (useAuth outside AuthProvider), and
+      // mounts two React roots on #root (NotFoundError: removeChild).
+      const stripFallbackResponseUrl = (response) => {
+        if (!response.ok) return response;
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: new Headers(response.headers),
+        });
+      };
+
       const fetchOriginFallback = () =>
         fetch(new Request(`${self.location.origin}${url.pathname}${url.search}`))
+          .then(stripFallbackResponseUrl)
           .then(cacheIfOk);
 
       return fetch(request)

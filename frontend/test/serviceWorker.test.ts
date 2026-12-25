@@ -29,7 +29,7 @@ function createWorker(response = new Response("main shell")) {
           writes.push({ cacheName, key, response: cachedResponse });
         },
       }),
-      keys: async () => ["maimai-score-hub-app-v4", "maimai-score-hub-app-v5"],
+      keys: async () => ["maimai-score-hub-app-v5", "maimai-score-hub-app-v6"],
       delete: async (key: string) => {
         deleted.push(key);
         return true;
@@ -94,7 +94,7 @@ for (const { status, redirected, shouldCache } of [
     assert.equal(await result, response);
     assert.equal(writes.length, shouldCache ? 1 : 0);
     if (shouldCache) {
-      assert.equal(writes[0].cacheName, "maimai-score-hub-app-v5");
+      assert.equal(writes[0].cacheName, "maimai-score-hub-app-v6");
       assert.equal(writes[0].key, "/index.html");
       assert.notEqual(writes[0].response, response);
       assert.equal(await writes[0].response.text(), "main shell");
@@ -111,7 +111,7 @@ test("service worker activation evicts the previous shell cache", async () => {
     },
   });
   await activation;
-  assert.deepEqual(deleted, ["maimai-score-hub-app-v4"]);
+  assert.deepEqual(deleted, ["maimai-score-hub-app-v5"]);
 });
 
 function createWorkerWithCustomFetch(
@@ -122,6 +122,8 @@ function createWorkerWithCustomFetch(
   runInNewContext(source, {
     URL,
     Request,
+    Response,
+    Headers,
     self: {
       location: { origin: "https://local.test" },
       addEventListener: (name: string, handler: (event: WorkerEvent) => void) =>
@@ -136,7 +138,7 @@ function createWorkerWithCustomFetch(
           writes.push({ cacheName, key, response: cachedResponse });
         },
       }),
-      keys: async () => ["maimai-score-hub-app-v5"],
+      keys: async () => ["maimai-score-hub-app-v6"],
       delete: async () => true,
     },
   });
@@ -151,7 +153,12 @@ test("service worker falls back CDN /assets/* to same-origin on network error or
     if (reqUrl.startsWith("https://cdn.maiscorehub.bakapiano.com/")) {
       throw new TypeError("Failed to fetch");
     }
-    return new Response("origin chunk", { status: 200 });
+    const originRes = new Response("origin chunk", {
+      status: 200,
+      headers: { "content-type": "application/javascript" },
+    });
+    Object.defineProperty(originRes, "url", { value: reqUrl });
+    return originRes;
   });
 
   let networkErrResult: Promise<Response> | undefined;
@@ -169,12 +176,15 @@ test("service worker falls back CDN /assets/* to same-origin on network error or
 
   const res1 = await networkErrResult!;
   assert.equal(res1.status, 200);
+  assert.equal(res1.url, "");
+  assert.equal(res1.headers.get("content-type"), "application/javascript");
   assert.equal(await res1.text(), "origin chunk");
   assert.deepEqual(requestedUrls, [
     "https://cdn.maiscorehub.bakapiano.com/assets/index-test.js",
     "https://local.test/assets/index-test.js",
   ]);
   assert.equal(writes.length, 1);
+  assert.equal(writes[0].response.url, "");
 
   const non2xxUrls: string[] = [];
   const w2 = createWorkerWithCustomFetch(async (input) => {
