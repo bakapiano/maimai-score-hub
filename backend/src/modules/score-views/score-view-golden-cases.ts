@@ -949,7 +949,7 @@ export const SCORE_VIEW_GOLDEN_CASES: readonly ScoreViewGoldenCase[] = [
     group: 'versions-plates-cats',
     query: '音击中二里14+鸟加的',
     check: (f) =>
-      JSON.stringify(f.categories) === '["音击&中二节奏"]' &&
+      JSON.stringify(f.categories) === '["音击/中二节奏"]' &&
       JSON.stringify(f.levels) === '["14+"]' &&
       f.scoreMin === 100.5,
   },
@@ -957,7 +957,7 @@ export const SCORE_VIEW_GOLDEN_CASES: readonly ScoreViewGoldenCase[] = [
     group: 'versions-plates-cats',
     query: '除了v家和东方的14没fc',
     check: (f) =>
-      Boolean(f.excludeCategories?.includes('niconico & VOCALOID')) &&
+      Boolean(f.excludeCategories?.includes('niconico＆VOCALOID™')) &&
       Boolean(f.excludeCategories?.includes('东方Project')) &&
       JSON.stringify(f.levels) === '["14"]' &&
       JSON.stringify(f.fcIn) === '["none"]',

@@ -463,6 +463,20 @@ describe('Stage 3: Deterministic Filter DSL AST Compiler', () => {
     const f9 = compileScoreViewDsl('定数>=14.6 & 难度=紫', '14.6以上的紫谱');
     expect(f9.detailLevelMin).toBe(14.6);
     expect(f9.detailLevelMax).toBeUndefined();
+    // Canonical catalog categories (niconico＆VOCALOID™ & 音击/中二节奏) with zero & DSL collision
+    const f10 = compileScoreViewDsl(
+      '分类=niconico＆VOCALOID™ | 排序=Rating desc | 前50',
+      '按rating降序 top50 v家分类',
+    );
+    expect(f10.categories).toEqual(['niconico＆VOCALOID™']);
+    expect(f10.sortBy).toBe('rating');
+    expect(f10.limit).toBe(50);
+
+    const f11 = compileScoreViewDsl(
+      '分类=音击/中二节奏 & 等级=14+',
+      '音击中二14+',
+    );
+    expect(f11.categories).toEqual(['音击/中二节奏']);
   });
 
   it('rejects UNSUPPORTED and arbitrary free-text prompt injections (anti-LLM-proxy)', () => {
