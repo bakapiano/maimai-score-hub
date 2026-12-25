@@ -620,6 +620,25 @@ export function extractScoreViewEntityHints(rawQuery: string): ScoreViewEntityHi
     });
   }
 
+  // 5a. Bare single-char unambiguous version directly before a level/constant (e.g. "橙14.2", "辉14+", "彩14")
+  // Excludes difficulty colors (绿/黄/红/紫/白/宴) and DX-star char (星).
+  for (const m of query.matchAll(
+    /(?:^|[\s,，、/])([真超檄橙晓暁桃樱櫻堇菫雪辉輝舞熊华華爽煌宙祭祝双镜彩])(?=\s*(?:1[0-5]|[7-9])(?:\+|\.\d)?(?![\d.%分星]))/g,
+  )) {
+    if (m.index == null) continue;
+    const ch = m[1];
+    const start = m.index + m[0].length - ch.length;
+    candidates.push({
+      kind: 'version',
+      value: `${ch}代`,
+      matchedText: ch,
+      fuzzy: false,
+      start,
+      end: start + ch.length,
+      priority: 83,
+    });
+  }
+
   // 5b. Explicit Difficulties ("绿/黄/红/紫/白/宴谱" & English Basic..Re:Master/Utage)
   for (const m of query.matchAll(
     /(?:绿|黄|红|紫|白|宴)谱|(?<![a-z0-9])(?:re:?master|master|expert|advanced|basic|utage)(?![a-z0-9])/gi,
@@ -870,6 +889,30 @@ export function extractScoreViewEntityHints(rawQuery: string): ScoreViewEntityHi
       start: m.index,
       end: m.index + m[0].length,
       priority: 85,
+    });
+  }
+  for (const m of query.matchAll(/(?<![\d.])(1[0-5]\.\d|[1-9]\.\d)\s*(?:及以上|以上|起)(?![\d.%分])/g)) {
+    if (m.index == null) continue;
+    candidates.push({
+      kind: 'detailLevel',
+      value: `>=${m[1]}`,
+      matchedText: m[0],
+      fuzzy: false,
+      start: m.index,
+      end: m.index + m[0].length,
+      priority: 84,
+    });
+  }
+  for (const m of query.matchAll(/(?<![\d.])(1[0-5]\.\d|[1-9]\.\d)\s*(?:及以下|以下)(?![\d.%分])/g)) {
+    if (m.index == null) continue;
+    candidates.push({
+      kind: 'detailLevel',
+      value: `<=${m[1]}`,
+      matchedText: m[0],
+      fuzzy: false,
+      start: m.index,
+      end: m.index + m[0].length,
+      priority: 84,
     });
   }
   for (const m of query.matchAll(/(?<![\d.])(1[0-5]\.\d|[1-9]\.\d)(?![\d.%分])/g)) {
@@ -2641,6 +2684,32 @@ export function compileScoreViewDsl(
     (out.artistQuery || out.charterQueries?.length || out.songQueries?.length)
   ) {
     out.includeUnplayed = true;
+  }
+
+  // Exact decimal constant reconciliation:
+  // If the user wrote a bare decimal constant (e.g. "2026 14.6", "2026 14+ 14.6") with NO
+  // comparison words ("以上/大于/超过/起/>=" or "以下/小于/低于/<="), clamp one-sided LLM
+  // drift (e.g. "定数>=14.6") back to exact constant equality (detailLevelMin === detailLevelMax).
+  if (userQuery) {
+    if (
+      out.detailLevelMin !== undefined &&
+      out.detailLevelMax === undefined &&
+      !/(?:以上|及以上|高于|大于|超过|起|>=|>)/.test(userQuery) &&
+      new RegExp(`(?<![\\d.])${out.detailLevelMin.toFixed(1).replace('.', '\\.')}(?![\\d.%分])`).test(
+        userQuery,
+      )
+    ) {
+      out.detailLevelMax = out.detailLevelMin;
+    } else if (
+      out.detailLevelMax !== undefined &&
+      out.detailLevelMin === undefined &&
+      !/(?:以下|及以下|低于|小于|不超过|<=|<)/.test(userQuery) &&
+      new RegExp(`(?<![\\d.])${out.detailLevelMax.toFixed(1).replace('.', '\\.')}(?![\\d.%分])`).test(
+        userQuery,
+      )
+    ) {
+      out.detailLevelMin = out.detailLevelMax;
+    }
   }
 
   // Version-color disambiguation: "紫代" (murasaki) / "白代" (milk) must not hallucinate Master / Re:Master
