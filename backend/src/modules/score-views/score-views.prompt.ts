@@ -1,4 +1,4 @@
-export const SCORE_VIEW_PROMPT_VERSION = 'dsl-v2';
+export const SCORE_VIEW_PROMPT_VERSION = 'dsl-v3';
 
 export const SCORE_VIEW_SYSTEM_PROMPT = `你是舞萌DX成绩筛选编译器。把用户中文查询严格翻译成单行极简筛选表达式（禁止解释，不要输出JSON或代码块）。
 仅当输入与舞萌DX完全无关（如天气/晚饭/写诗/写代码）时输出：UNSUPPORTED

@@ -516,6 +516,28 @@ export function applyScoreViewFilter(
   const maxLvIdx =
     filter.levelMax != null ? SCORE_VIEW_LEVEL_RANK.get(filter.levelMax) : undefined;
 
+function normalizeCatalogCategory(cat: string): string {
+  const clean = cat.trim();
+  if (
+    clean === "niconico & VOCALOID" ||
+    clean === "niconico&VOCALOID" ||
+    clean === "niconico＆VOCALOID"
+  ) {
+    return "niconico＆VOCALOID™";
+  }
+  if (clean === "音击&中二节奏" || clean === "音击＆中二节奏") {
+    return "音击/中二节奏";
+  }
+  return clean;
+}
+
+  const normalizedIncludeCategories = filter.categories?.length
+    ? new Set(filter.categories.map(normalizeCatalogCategory))
+    : null;
+  const normalizedExcludeCategories = filter.excludeCategories?.length
+    ? new Set(filter.excludeCategories.map(normalizeCatalogCategory))
+    : null;
+
   const filtered = charts.filter((s) => {
     if (!includeUtage && s.difficulty === "Utage") {return false;}
 
@@ -581,12 +603,15 @@ export function applyScoreViewFilter(
     if (filter.chartTypes?.length && !filter.chartTypes.includes(s.chartType)) {
       return false;
     }
-    if (filter.categories?.length && !filter.categories.includes(s.category)) {
+    if (
+      normalizedIncludeCategories &&
+      !normalizedIncludeCategories.has(normalizeCatalogCategory(s.category))
+    ) {
       return false;
     }
     if (
-      filter.excludeCategories?.length &&
-      filter.excludeCategories.includes(s.category)
+      normalizedExcludeCategories &&
+      normalizedExcludeCategories.has(normalizeCatalogCategory(s.category))
     ) {
       return false;
     }

@@ -128,7 +128,7 @@ const CLOSED_LEXICON_CATEGORIES: ReadonlyArray<{ canonical: string; aliases: rea
   { canonical: '流行&动漫', aliases: ['流行动漫', '流行', '动漫'] },
   { canonical: '东方Project', aliases: ['东方'] },
   { canonical: '其他游戏', aliases: ['其他游戏'] },
-  { canonical: '音击&中二节奏', aliases: ['音击中二', '中二节奏', '音击', '中二'] },
+  { canonical: '音击/中二节奏', aliases: ['音击中二', '中二节奏', '音击', '中二'] },
 ];
 
 const CLOSED_LEXICON_COLLABS: ReadonlyArray<{ canonical: string; aliases: readonly string[] }> = [
@@ -374,7 +374,7 @@ const EXPLICIT_DIFF_HINT_MAP: Readonly<Record<string, string>> = {
 };
 
 const EXPLICIT_CATEGORY_RE =
-  /流行&动漫|流行动漫|东方project|东方|niconico\s*&\s*vocaloid|niconico|vocaloid|(?<![a-z0-9])nico(?![a-z0-9])|v家|音击&中二节奏|音击中二|音击|中二节奏|中二|其他游戏|舞萌|流行|动漫/gi;
+  /流行&动漫|流行动漫|东方project|东方|niconico\s*[&＆]\s*vocaloid™?|niconico|vocaloid|(?<![a-z0-9])nico(?![a-z0-9])|v家|术力口|音击[&＆/]中二节奏|音击中二|音击|中二节奏|中二|其他游戏|舞萌|流行|动漫/gi;
 const EXPLICIT_COLLAB_RE = /自己写的|单人谱|独写|非合作谱|合作谱|合写|联名/g;
 
 const EXPLICIT_CHART_TYPE_RE =
@@ -1568,23 +1568,28 @@ const CATEGORY_MAP: Readonly<Record<string, string>> = {
   流行动漫: '流行&动漫',
   流行: '流行&动漫',
   动漫: '流行&动漫',
-  'niconico & vocaloid': 'niconico & VOCALOID',
-  'niconico&vocaloid': 'niconico & VOCALOID',
-  nico: 'niconico & VOCALOID',
-  niconico: 'niconico & VOCALOID',
-  vocaloid: 'niconico & VOCALOID',
-  v家: 'niconico & VOCALOID',
-  术: 'niconico & VOCALOID',
+  'niconico＆vocaloid™': 'niconico＆VOCALOID™',
+  'niconico＆vocaloid': 'niconico＆VOCALOID™',
+  'niconico & vocaloid': 'niconico＆VOCALOID™',
+  'niconico&vocaloid': 'niconico＆VOCALOID™',
+  nico: 'niconico＆VOCALOID™',
+  niconico: 'niconico＆VOCALOID™',
+  vocaloid: 'niconico＆VOCALOID™',
+  v家: 'niconico＆VOCALOID™',
+  术: 'niconico＆VOCALOID™',
+  术力口: 'niconico＆VOCALOID™',
   东方project: '东方Project',
   东方: '东方Project',
   其他游戏: '其他游戏',
   舞萌: '舞萌',
   maimai: '舞萌',
-  '音击&中二节奏': '音击&中二节奏',
-  音击中二: '音击&中二节奏',
-  音击: '音击&中二节奏',
-  中二: '音击&中二节奏',
-  中二节奏: '音击&中二节奏',
+  '音击/中二节奏': '音击/中二节奏',
+  '音击&中二节奏': '音击/中二节奏',
+  '音击＆中二节奏': '音击/中二节奏',
+  音击中二: '音击/中二节奏',
+  音击: '音击/中二节奏',
+  中二: '音击/中二节奏',
+  中二节奏: '音击/中二节奏',
 };
 
 const SORT_FIELD_MAP: Readonly<Record<string, ScoreViewSortBy>> = {
@@ -1786,9 +1791,9 @@ function parseDslToAst(line: string): DslAst {
 
     // Split conjunctive clauses on & / && / AND (not inside category names like 流行&动漫)
     const normalizedSeg = seg
-      .replace(/流行\s*&\s*动漫/g, '流行动漫')
-      .replace(/niconico\s*&\s*VOCALOID/gi, 'niconico_VOCALOID')
-      .replace(/音击\s*&\s*中二节奏/g, '音击中二');
+      .replace(/流行\s*[&＆]\s*动漫/g, '流行动漫')
+      .replace(/niconico\s*[&＆]\s*VOCALOID™?/gi, 'niconico_VOCALOID')
+      .replace(/音击\s*[&＆/]\s*中二节奏/g, '音击中二');
 
     const rawClauses = normalizedSeg
       .split(/\s*(?:&&|&|\bAND\b)\s*/i)
@@ -1838,7 +1843,7 @@ function parseDslToAst(line: string): DslAst {
       if (opRaw === '≥') opRaw = '>=';
       else if (opRaw === '≤') opRaw = '<=';
       else if (opRaw === '~') opRaw = '=';
-      const rawValue = opMatch[3].trim().replace(/niconico_VOCALOID/g, 'niconico & VOCALOID');
+      const rawValue = opMatch[3].trim().replace(/niconico_VOCALOID/g, 'niconico＆VOCALOID™');
       ast.clauses.push({
         field,
         op: opRaw as DslOp,
