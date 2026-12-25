@@ -18,11 +18,14 @@ window.addEventListener("vite:preloadError", () => {
   handleVitePreloadError();
 });
 
+const APP_MOUNTED_FLAG = "__mshAppMounted";
+
 if (window.location.hostname === LEGACY_HOST) {
   window.location.replace(
     `${CANONICAL_ORIGIN}${window.location.pathname}${window.location.search}${window.location.hash}`,
   );
-} else {
+} else if (!(window as unknown as Record<string, unknown>)[APP_MOUNTED_FLAG]) {
+  (window as unknown as Record<string, unknown>)[APP_MOUNTED_FLAG] = true;
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <App />
