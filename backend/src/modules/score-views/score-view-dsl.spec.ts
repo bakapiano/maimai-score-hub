@@ -299,6 +299,28 @@ describe('Stage 1: 3-Layer Entity Linker & Soft Hints', () => {
         (h) => h.kind === 'artist' && h.value === '暴走p' && h.fuzzy,
       ),
     ).toBe(true);
+    // Bare single-char unambiguous version before level/constant (e.g. "橙14.2", "辉14+")
+    expect(
+      extractScoreViewEntityHints('橙14.2').some(
+        (h) => h.kind === 'version' && h.value === '橙代',
+      ),
+    ).toBe(true);
+    expect(
+      extractScoreViewEntityHints('辉14+没鸟的').some(
+        (h) => h.kind === 'version' && h.value === '辉代',
+      ),
+    ).toBe(true);
+    // Bounded decimal constant hints ("14.6以上" -> ">=14.6", bare "2026 14.6" -> "14.6")
+    expect(
+      extractScoreViewEntityHints('14.6以上的紫谱').some(
+        (h) => h.kind === 'detailLevel' && h.value === '>=14.6',
+      ),
+    ).toBe(true);
+    expect(
+      extractScoreViewEntityHints('2026 14.6').some(
+        (h) => h.kind === 'detailLevel' && h.value === '14.6',
+      ),
+    ).toBe(true);
   });
 
   it('auto-corrects Stage-3 songQueries via SongAliasPinyinResolver (白盘->白潘, 紫海地谭->紫海底谭, 三腰精->三妖精)', () => {
@@ -431,6 +453,16 @@ describe('Stage 3: Deterministic Filter DSL AST Compiler', () => {
     expect(f7.artistQuery).toBe('森罗万象');
     expect(f7.charterCollab).toBeUndefined();
     expect(f7.charterMatchMode).toBeUndefined();
+    // Exact decimal constant clamping: bare "2026 14.6" must not stay one-sided ">=14.6"
+    const f8 = compileScoreViewDsl('版本=2026 & 定数>=14.6', '2026 14.6');
+    expect(f8.musicVersions).toEqual(['舞萌DX 2026']);
+    expect(f8.detailLevelMin).toBe(14.6);
+    expect(f8.detailLevelMax).toBe(14.6);
+
+    // Explicit lower bound "14.6以上的紫谱" stays open-ended (>=14.6)
+    const f9 = compileScoreViewDsl('定数>=14.6 & 难度=紫', '14.6以上的紫谱');
+    expect(f9.detailLevelMin).toBe(14.6);
+    expect(f9.detailLevelMax).toBeUndefined();
   });
 
   it('rejects UNSUPPORTED and arbitrary free-text prompt injections (anti-LLM-proxy)', () => {
