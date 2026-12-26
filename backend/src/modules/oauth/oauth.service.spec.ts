@@ -707,4 +707,31 @@ describe('OAuth CORS Policy', () => {
       await check('/api/v1/me', 'https://maiscorehub.bakapiano.com'),
     ).toEqual({ err: null, allowed: true });
   });
+
+  it('allows credential-less wildcard CORS on public catalog cover assets for canvas consumers', async () => {
+    const delegate = createCorsOptionsDelegate([
+      'https://maiscorehub.bakapiano.com',
+    ]);
+
+    const inspect = (url: string, origin: string) =>
+      new Promise<{ err: Error | null; origin?: unknown; credentials?: unknown }>((resolve) => {
+        delegate(
+          { originalUrl: url, url, headers: { origin } } as unknown as Request,
+          (err, opts) => {
+            resolve({ err, origin: opts?.origin, credentials: opts?.credentials });
+          },
+        );
+      });
+
+    expect(
+      await inspect('/api/v1/catalog/covers/11814?format=webp', 'https://b50.bakapiano.com'),
+    ).toEqual({ err: null, origin: '*', credentials: false });
+    expect(
+      await inspect('/api/v1/catalog/covers/834?format=webp&size=thumb', 'http://127.0.0.1:5173'),
+    ).toEqual({ err: null, origin: '*', credentials: false });
+
+    const nonCover = await inspect('/api/v1/catalog/songs', 'https://b50.bakapiano.com');
+    expect(nonCover.err).toBeInstanceOf(Error);
+    expect(nonCover.origin).toBe(false);
+  });
 });

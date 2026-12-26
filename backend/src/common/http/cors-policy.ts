@@ -12,6 +12,8 @@ const OAUTH_CROSS_ORIGIN_PATHS = new Set<string>([
   '/api/v1/oauth/userinfo',
 ]);
 
+const PUBLIC_CATALOG_COVER_PATH_RE = /^\/api\/v1\/catalog\/covers\/[^/]+$/;
+
 function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/$/, '');
 }
@@ -50,6 +52,10 @@ export function isOAuthCrossOriginPath(rawUrl: string | undefined): boolean {
   return OAUTH_CROSS_ORIGIN_PATHS.has(normalizePathname(rawUrl));
 }
 
+export function isPublicCatalogCoverPath(rawUrl: string | undefined): boolean {
+  return PUBLIC_CATALOG_COVER_PATH_RE.test(normalizePathname(rawUrl));
+}
+
 export function createCorsOptionsDelegate(
   allowedWebOrigins: readonly string[],
   env: Record<string, string | undefined> = process.env,
@@ -64,11 +70,23 @@ export function createCorsOptionsDelegate(
     const rawOrigin = req.headers.origin;
     const origin =
       typeof rawOrigin === 'string' ? normalizeOrigin(rawOrigin) : undefined;
-    const isOAuthRoute = isOAuthCrossOriginPath(req.originalUrl ?? req.url);
+    const reqUrl = req.originalUrl ?? req.url;
+    const isOAuthRoute = isOAuthCrossOriginPath(reqUrl);
+    const isPublicCoverRoute = isPublicCatalogCoverPath(reqUrl);
 
     if (!origin) {
       callback(null, {
         origin: true,
+        exposedHeaders: ['ETag', 'X-Trace-Id'],
+      });
+      return;
+    }
+
+    if (isPublicCoverRoute) {
+      callback(null, {
+        origin: '*',
+        credentials: false,
+        methods: ['GET', 'HEAD', 'OPTIONS'],
         exposedHeaders: ['ETag', 'X-Trace-Id'],
       });
       return;
