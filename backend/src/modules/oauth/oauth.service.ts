@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -12,6 +13,7 @@ import {
   normalizeAchievement,
 } from '../../common/rating';
 import { RedisService } from '../../common/redis/redis.service';
+import { JobService } from '../job/services/job.service';
 import { MusicService } from '../music/services/music.service';
 import { buildRatingSummary } from '../score-export/score-export.buckets';
 import {
@@ -35,6 +37,8 @@ import {
   type OAuthClientDefinition,
   type OAuthPublicClientInfo,
   type OAuthScope,
+  type OAuthSyncStatus,
+  type OAuthSyncStatusResponse,
   type OAuthTokenRequestInput,
   type OAuthTokenResponse,
   type OAuthUserInfoResponse,
@@ -89,6 +93,7 @@ export class OAuthService {
     private readonly users: UsersService,
     private readonly syncs: SyncService,
     private readonly musicService: MusicService,
+    @Optional() private readonly jobs?: JobService,
   ) {
     this.clients = new Map(
       loadOAuthClients().map((client) => [client.clientId, client]),
@@ -378,6 +383,13 @@ export class OAuthService {
     };
   }
 
+  async getSyncStatusForUser(userId: string): Promise<OAuthSyncStatusResponse> {
+    const user = await this.loadUserOrUnauthorized(userId);
+    const hasScores = await this.checkHasScores(user.friendCode);
+    const syncStatus = await this.resolveSyncStatus(user.friendCode, hasScores);
+    return { hasScores, syncStatus };
+  }
+
   async getB50(token: OAuthAccessTokenRecord): Promise<OAuthB50Response> {
     const user = await this.loadUserOrUnauthorized(token.userId);
 
@@ -398,6 +410,9 @@ export class OAuthService {
       this.toOAuthB50Entry(score, musicMap, chartMap),
     );
 
+    const hasScores = b35.length + b15.length > 0;
+    const syncStatus = await this.resolveSyncStatus(user.friendCode, hasScores);
+
     const b35Sum = Math.round(summary ? summary.oldSum : 0);
     const b15Sum = Math.round(summary ? summary.newSum : 0);
     const totalSum = Math.round(summary ? summary.totalSum : 0);
@@ -405,6 +420,7 @@ export class OAuthService {
 
     return {
       generatedAt: new Date().toISOString(),
+      syncStatus,
       user: {
         sub: user.id,
         username: user.username ?? null,
@@ -419,6 +435,36 @@ export class OAuthService {
       b35,
       b15,
     };
+  }
+
+  private async checkHasScores(friendCode: string): Promise<boolean> {
+    try {
+      if (typeof this.syncs.hasSync === 'function') {
+        return await this.syncs.hasSync(friendCode);
+      }
+      const scores = await this.loadLatestScoresOrEmpty(friendCode);
+      return scores.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private async resolveSyncStatus(
+    friendCode: string,
+    hasScores: boolean,
+  ): Promise<OAuthSyncStatus> {
+    try {
+      if (typeof this.jobs?.getActiveUpdateScoreByFriendCode === 'function') {
+        const active =
+          await this.jobs.getActiveUpdateScoreByFriendCode(friendCode);
+        if (active) {
+          return 'syncing';
+        }
+      }
+    } catch {
+      // Never fail OAuth B50/consent reads on transient job queue lookup errors.
+    }
+    return hasScores ? 'idle' : 'never_synced';
   }
 
   private async loadUserOrUnauthorized(userId: string) {

@@ -127,8 +127,16 @@ export interface OAuthB50Entry {
   rankLabel: string | null;
 }
 
+export type OAuthSyncStatus = 'syncing' | 'idle' | 'never_synced';
+
+export interface OAuthSyncStatusResponse {
+  hasScores: boolean;
+  syncStatus: OAuthSyncStatus;
+}
+
 export interface OAuthB50Response {
   generatedAt: string;
+  syncStatus?: OAuthSyncStatus;
   user: {
     sub: string;
     username: string | null;

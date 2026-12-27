@@ -64,6 +64,13 @@ type OAuthAuthorizeResponse = {
   redirectUrl: string;
 };
 
+type OAuthSyncStatus = "syncing" | "idle" | "never_synced";
+
+type OAuthSyncStatusResponse = {
+  hasScores: boolean;
+  syncStatus: OAuthSyncStatus;
+};
+
 type ParsedOAuthQuery = {
   clientId: string;
   redirectUri: string;
@@ -183,6 +190,32 @@ async function submitOAuthApproval(
   return { kind: "redirect", redirectUrl: data.redirectUrl };
 }
 
+async function fetchOAuthSyncStatus(
+  token: string,
+  signal: AbortSignal,
+): Promise<OAuthSyncStatusResponse | null> {
+  const getStatus = (bearerToken: string) =>
+    fetch(apiUrl("/oauth/sync-status"), {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      signal,
+    });
+
+  let res = await getStatus(token);
+  if (res.status === 401) {
+    const refreshed = await refreshSessionTokens();
+    if (refreshed) {
+      res = await getStatus(refreshed);
+    }
+  }
+  if (!res.ok) {
+    return null;
+  }
+  return (await res.json()) as OAuthSyncStatusResponse;
+}
+
 function OAuthInvalidView({
   message,
   onGoHome,
@@ -220,6 +253,7 @@ function OAuthInvalidView({
 function OAuthConsentView({
   clientInfo,
   profile,
+  syncNotice,
   submitting,
   submitError,
   onSwitchAccount,
@@ -228,6 +262,7 @@ function OAuthConsentView({
 }: {
   clientInfo: OAuthClientMetadata;
   profile: AuthProfile | null;
+  syncNotice: "syncing" | "ready" | "never_synced" | null;
   submitting: boolean;
   submitError: string | null;
   onSwitchAccount: () => void;
@@ -344,6 +379,63 @@ function OAuthConsentView({
         </Text>
       </Group>
 
+      {syncNotice === "syncing" && (
+        <Alert
+          color="blue"
+          variant="light"
+          title="正在首次同步你的舞萌成绩"
+          icon={<Loader size={16} />}
+        >
+          <Text size="xs">
+            系统正在后台为你拉取 B50 成绩（通常需要 10 到 30
+            秒），完成后会自动提示。你也可以直接点击下方「允许授权并返回」，目标应用会自动等待成绩落库。
+          </Text>
+        </Alert>
+      )}
+
+      {syncNotice === "ready" && (
+        <Alert
+          color="teal"
+          variant="light"
+          title="成绩已同步就绪"
+          icon={<IconCheck size={16} />}
+        >
+          <Text size="xs">
+            你的 B50 成绩已同步完成，点击下方「允许授权并返回」即可直接带入。
+          </Text>
+        </Alert>
+      )}
+
+      {syncNotice === "never_synced" && (
+        <Alert
+          color="yellow"
+          variant="light"
+          title="当前账号暂未查到舞萌成绩"
+          icon={<IconAlertCircle size={16} />}
+        >
+          <Stack gap={6}>
+            <Text size="xs">
+              如果你是新账号，建议先前往主站更新一次成绩再授权；也可以先授权进入应用，稍后再同步最新
+              B50。
+            </Text>
+            <Group gap="xs">
+              <Button
+                component="a"
+                href="/app/sync"
+                target="_blank"
+                rel="noopener noreferrer"
+                size="compact-xs"
+                variant="light"
+                color="yellow"
+                rightSection={<IconExternalLink size={12} />}
+              >
+                前往更新成绩
+              </Button>
+            </Group>
+          </Stack>
+        </Alert>
+      )}
+
       {submitError && (
         <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />}>
           {submitError}
@@ -383,6 +475,9 @@ export default function OAuthAuthorizePage() {
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<
+    "syncing" | "ready" | "never_synced" | null
+  >(null);
 
   const requestKey = `${query.clientId}|${query.redirectUri}|${query.scope}`;
 
@@ -446,6 +541,63 @@ export default function OAuthAuthorizePage() {
   const clientInfo = !clientParamError && isCurrentResult ? clientFetchState.info : null;
   const validationError =
     clientParamError ?? (isCurrentResult ? clientFetchState.error : null);
+
+  const requestsScoresScope = Boolean(
+    clientInfo?.scopes.some((scope) => scope.id === "scores:read"),
+  );
+
+  useEffect(() => {
+    if (!token || !requestsScoresScope) {
+      setSyncNotice(null);
+      return;
+    }
+
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    let sawSyncing = false;
+    let attempts = 0;
+    const controller = new AbortController();
+
+    const check = async () => {
+      try {
+        const res = await fetchOAuthSyncStatus(token, controller.signal);
+        if (cancelled || !res) {
+          return;
+        }
+        if (res.hasScores) {
+          if (sawSyncing) {
+            setSyncNotice("ready");
+            void refreshProfile();
+          } else {
+            setSyncNotice(null);
+          }
+          return;
+        }
+        if (res.syncStatus === "syncing") {
+          sawSyncing = true;
+          setSyncNotice("syncing");
+          attempts += 1;
+          if (attempts < 15) {
+            pollTimer = window.setTimeout(() => void check(), 4000);
+          }
+          return;
+        }
+        setSyncNotice("never_synced");
+      } catch {
+        // Ignore abort / transient status probe errors; never block OAuth approval.
+      }
+    };
+
+    void check();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+      }
+    };
+  }, [token, requestsScoresScope, refreshProfile]);
 
   const redirectToLogin = (revoke: boolean) => {
     const returnTo = `${location.pathname}${location.search}`;
@@ -536,6 +688,7 @@ export default function OAuthAuthorizePage() {
               <OAuthConsentView
                 clientInfo={clientInfo}
                 profile={profile}
+                syncNotice={syncNotice}
                 submitting={submitting}
                 submitError={submitError}
                 onSwitchAccount={() => redirectToLogin(true)}

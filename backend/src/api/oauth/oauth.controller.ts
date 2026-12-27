@@ -57,6 +57,17 @@ export class OAuthController {
     });
   }
 
+  @Get('sync-status')
+  @UseGuards(AuthGuard)
+  async getSyncStatus(
+    @Req() req: SessionAuthedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    const userId = extractSessionUserId(req);
+    return this.oauth.getSyncStatusForUser(userId);
+  }
+
   @Post('authorize')
   @UseGuards(AuthGuard)
   @HttpCode(200)
