@@ -17,6 +17,7 @@ import { RedisService } from '../../common/redis/redis.service';
 import { AuthGuard } from '../auth/guards/auth.guard';
 import { AuthService } from '../auth/services/auth.service';
 import { AuthSessionService } from '../auth/services/auth-session.service';
+import { JobService } from '../job/services/job.service';
 import { MusicService } from '../music/services/music.service';
 import { SyncService } from '../sync/services/sync.service';
 import { UsersService } from '../users/services/users.service';
@@ -193,21 +194,28 @@ const SAMPLE_SCORES = [
   },
 ];
 
-function createTestService() {
+function createTestService(opts?: { activeJob?: { id: string } | null }) {
   const redis = new InMemoryRedisService();
   const usersService = { getById: jest.fn().mockResolvedValue(SAMPLE_USER) };
   const syncService = {
     getLatestWithScores: jest.fn().mockResolvedValue({ scores: SAMPLE_SCORES }),
+    hasSync: jest.fn().mockResolvedValue(true),
   };
   const musicService = { findAll: jest.fn().mockResolvedValue(SAMPLE_MUSICS) };
+  const jobService = {
+    getActiveUpdateScoreByFriendCode: jest
+      .fn()
+      .mockResolvedValue(opts?.activeJob ?? null),
+  };
 
   const service = new OAuthService(
     redis as unknown as RedisService,
     usersService as unknown as UsersService,
     syncService as unknown as SyncService,
     musicService as unknown as MusicService,
+    jobService as unknown as JobService,
   );
-  return { redis, usersService, syncService, musicService, service };
+  return { redis, usersService, syncService, musicService, jobService, service };
 }
 
 async function createOAuthTestApp(): Promise<{
@@ -231,6 +239,13 @@ async function createOAuthTestApp(): Promise<{
           getLatestWithScores: jest
             .fn()
             .mockResolvedValue({ scores: SAMPLE_SCORES }),
+          hasSync: jest.fn().mockResolvedValue(true),
+        },
+      },
+      {
+        provide: JobService,
+        useValue: {
+          getActiveUpdateScoreByFriendCode: jest.fn().mockResolvedValue(null),
         },
       },
       {
@@ -501,7 +516,37 @@ describe('OAuthService Client & Empty Sync Edge Cases', () => {
     });
     expect(res.b35).toEqual([]);
     expect(res.b15).toEqual([]);
+    expect(res.syncStatus).toBe('never_synced');
     expect(res.user.rating).toBe(16322);
+  });
+
+  it('reports syncStatus=syncing when an update_score job is active and idle when scores exist', async () => {
+    const { service, syncService, jobService } = createTestService({
+      activeJob: { id: 'job-in-flight' },
+    });
+    syncService.getLatestWithScores.mockRejectedValueOnce(
+      new NotFoundException('No sync yet'),
+    );
+    syncService.hasSync.mockResolvedValueOnce(false);
+
+    const syncingB50 = await service.getB50({
+      userId: 'user-1',
+      friendCode: '123456789012345',
+      clientId: 'b50-studio',
+      scope: 'scores:read',
+      scopes: ['scores:read'],
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    expect(syncingB50.syncStatus).toBe('syncing');
+
+    const syncingStatus = await service.getSyncStatusForUser('user-1');
+    expect(syncingStatus).toEqual({ hasScores: false, syncStatus: 'syncing' });
+
+    jobService.getActiveUpdateScoreByFriendCode.mockResolvedValue(null);
+    syncService.hasSync.mockResolvedValueOnce(true);
+    const idleStatus = await service.getSyncStatusForUser('user-1');
+    expect(idleStatus).toEqual({ hasScores: true, syncStatus: 'idle' });
   });
 });
 
@@ -568,6 +613,16 @@ describe('OAuth HTTP pipeline & CORS policy', () => {
     );
     const accessToken = (tokenRes.body as { access_token: string })
       .access_token;
+
+    const syncStatusRes = await request(server())
+      .get('/api/v1/oauth/sync-status')
+      .set('Authorization', 'Bearer session-jwt')
+      .expect(200);
+    expect(syncStatusRes.headers['cache-control']).toBe('no-store');
+    expect(syncStatusRes.body).toEqual({
+      hasScores: true,
+      syncStatus: 'idle',
+    });
 
     const b50Res = await request(server())
       .get('/api/v1/oauth/b50')
