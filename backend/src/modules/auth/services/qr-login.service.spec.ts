@@ -431,3 +431,249 @@ describe('QrLoginService legacy runSlowPath overwrite guard', () => {
     );
   });
 });
+
+function makeAutoSyncFixture(opts: {
+  created: boolean;
+  hasSync?: boolean;
+  rivalResult?: unknown;
+  rivalError?: Error;
+  dxnetResult?: { jobId: string };
+  dxnetError?: Error;
+  activeJob?: { id: string } | null;
+}) {
+  const events: string[] = [];
+  const { pg, updateSetMock } = makePgMock();
+  updateSetMock.mockImplementation((values: Record<string, unknown>) => {
+    if (values.status === 'matched') {
+      events.push('status:matched');
+    }
+    return { where: jest.fn().mockResolvedValue(undefined) };
+  });
+
+  const sdgb = {
+    getRivalHash: jest.fn(() => {
+      events.push('sdgb:getRivalHash');
+      if (opts.rivalError) {
+        return Promise.reject(opts.rivalError);
+      }
+      return Promise.resolve(
+        opts.rivalResult ?? {
+          hash: 'h1',
+          music: [
+            {
+              musicId: 834,
+              userRivalMusicDetailList: [
+                { level: 3, achievement: 1005000, deluxscoreMax: 2400 },
+              ],
+            },
+          ],
+        },
+      );
+    }),
+  };
+  const syncs = {
+    hasSync: jest.fn().mockResolvedValue(opts.hasSync ?? false),
+    createFromRivalMusic: jest.fn(() => {
+      events.push('syncs:createFromRivalMusic');
+      return Promise.resolve({
+        id: 'sync-1',
+        scores: [{ musicId: '834', chartIndex: 3 }],
+      });
+    }),
+  };
+  const jobs = {
+    getActiveUpdateScoreByFriendCode: jest
+      .fn()
+      .mockResolvedValue(opts.activeJob ?? null),
+    create: jest.fn<Promise<{ jobId: string }>, [Record<string, unknown>]>(
+      () => {
+        events.push('jobs:create');
+        if (opts.dxnetError) {
+          return Promise.reject(opts.dxnetError);
+        }
+        return Promise.resolve(opts.dxnetResult ?? { jobId: 'dxnet-job-1' });
+      },
+    ),
+  };
+  const users = {
+    findOrCreateByFriendCode: jest.fn().mockResolvedValue({
+      user: {
+        _id: '507f1f77bcf86cd799439020',
+        friendCode: '123456789012349',
+        cabinetUserId: 777_777,
+        profile: { username: 'FRESH' },
+      },
+      created: opts.created,
+    }),
+    bindCabinetUserIdIfUnbound: jest.fn().mockResolvedValue(true),
+    updateLastActiveAt: jest.fn().mockResolvedValue(undefined),
+  };
+  const auth = {
+    issueTokenForUser: jest.fn().mockResolvedValue({
+      token: 'tok-fresh',
+      refreshToken: 'ref-fresh',
+      user: { id: '507f1f77bcf86cd799439020' },
+    }),
+  };
+
+  const service = new QrLoginService(
+    sdgb as never,
+    users as never,
+    {} as never,
+    auth as never,
+    pg as never,
+    jobs as never,
+    {} as never,
+    undefined,
+    undefined,
+    syncs as never,
+  );
+
+  return { service, sdgb, syncs, jobs, events, updateSetMock };
+}
+
+describe('QrLoginService initial dual-path auto-sync on register', () => {
+  it('runs rival sync and enqueues DXNet update_score BEFORE marking attempt matched', async () => {
+    const { service, sdgb, syncs, jobs, events, updateSetMock } =
+      makeAutoSyncFixture({ created: true });
+
+    await (
+      service as unknown as {
+        completeResolvedClaim(
+          attempt: Record<string, unknown>,
+          friendCode: string,
+          botUserFriendCode?: string | null,
+        ): Promise<void>;
+      }
+    ).completeResolvedClaim(
+      makeGuardAttempt({
+        id: 'attempt-fresh-1',
+        cabinetUserId: 777_777,
+        botUserFriendCode: 'bot-qr-1',
+      }),
+      '123456789012349',
+      'bot-qr-1',
+    );
+
+    expect(sdgb.getRivalHash).toHaveBeenCalledWith(
+      { cabinetUserId: 777_777 },
+      expect.objectContaining({
+        idempotencyKey: 'qr-register-rival:attempt-fresh-1',
+      }),
+    );
+    expect(syncs.createFromRivalMusic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        friendCode: '123456789012349',
+        sourceId: 'qr-register-rival:attempt-fresh-1',
+        ownerUserId: '507f1f77bcf86cd799439020',
+      }),
+      { ownerUserId: '507f1f77bcf86cd799439020' },
+    );
+    const createdCall = jobs.create.mock.calls[0]?.[0];
+    expect(createdCall).toMatchObject({
+      friendCode: '123456789012349',
+      jobType: 'update_score',
+      source: 'user_sync',
+      botUserFriendCode: 'bot-qr-1',
+      expectedCabinetUserId: 777_777,
+      cancelActiveJobs: false,
+      context: {
+        ownerUserId: '507f1f77bcf86cd799439020',
+        trigger: 'qr_register_auto_sync',
+        qrAttemptId: 'attempt-fresh-1',
+        temporaryCabinetFriendship: true,
+      },
+    });
+    expect(events.indexOf('jobs:create')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('jobs:create')).toBeLessThan(
+      events.indexOf('status:matched'),
+    );
+    expect(events.indexOf('syncs:createFromRivalMusic')).toBeLessThan(
+      events.indexOf('status:matched'),
+    );
+    expect(updateSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'matched' }),
+    );
+  });
+});
+
+describe('QrLoginService register auto-sync fault tolerance & skipping', () => {
+  it('still enqueues DXNet sync and completes login when rival sync fails', async () => {
+    const { service, syncs, jobs, updateSetMock } = makeAutoSyncFixture({
+      created: true,
+      rivalError: new Error('sdgb timeout'),
+    });
+
+    await (
+      service as unknown as {
+        completeResolvedClaim(
+          attempt: Record<string, unknown>,
+          friendCode: string,
+        ): Promise<void>;
+      }
+    ).completeResolvedClaim(
+      makeGuardAttempt({ id: 'attempt-rival-fail', cabinetUserId: 777_777 }),
+      '123456789012349',
+    );
+
+    expect(syncs.createFromRivalMusic).not.toHaveBeenCalled();
+    expect(jobs.create).toHaveBeenCalledTimes(1);
+    expect(updateSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'matched' }),
+    );
+  });
+
+  it('still persists rival sync and completes login when DXNet enqueue fails', async () => {
+    const { service, syncs, jobs, updateSetMock } = makeAutoSyncFixture({
+      created: true,
+      dxnetError: new Error('nats unavailable'),
+    });
+
+    await (
+      service as unknown as {
+        completeResolvedClaim(
+          attempt: Record<string, unknown>,
+          friendCode: string,
+        ): Promise<void>;
+      }
+    ).completeResolvedClaim(
+      makeGuardAttempt({ id: 'attempt-dxnet-fail', cabinetUserId: 777_777 }),
+      '123456789012349',
+    );
+
+    expect(syncs.createFromRivalMusic).toHaveBeenCalledTimes(1);
+    expect(jobs.create).toHaveBeenCalledTimes(1);
+    expect(updateSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'matched' }),
+    );
+  });
+
+  it('skips auto-sync when existing user already has synced scores', async () => {
+    const { service, sdgb, syncs, jobs, updateSetMock } = makeAutoSyncFixture({
+      created: false,
+      hasSync: true,
+    });
+
+    await (
+      service as unknown as {
+        completeResolvedClaim(
+          attempt: Record<string, unknown>,
+          friendCode: string,
+        ): Promise<void>;
+      }
+    ).completeResolvedClaim(
+      makeGuardAttempt({
+        id: 'attempt-existing-synced',
+        cabinetUserId: 777_777,
+      }),
+      '123456789012349',
+    );
+
+    expect(syncs.hasSync).toHaveBeenCalledWith('123456789012349');
+    expect(sdgb.getRivalHash).not.toHaveBeenCalled();
+    expect(jobs.create).not.toHaveBeenCalled();
+    expect(updateSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'matched' }),
+    );
+  });
+});

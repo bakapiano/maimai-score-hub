@@ -300,6 +300,7 @@ export class UsersService {
         lxnsImportToken: input.lxnsImportToken ?? null,
         profile: input.profile ?? null,
         cabinetUserId: input.cabinetUserId ?? null,
+        lastActiveAt: new Date(),
       })
       .returning();
     return toPublicUser(created);
@@ -330,6 +331,7 @@ export class UsersService {
         lxnsImportToken: input.lxnsImportToken ?? null,
         profile: input.profile ?? null,
         cabinetUserId: input.cabinetUserId ?? null,
+        lastActiveAt: new Date(),
       })
       .onConflictDoNothing({ target: users.friendCode })
       .returning();

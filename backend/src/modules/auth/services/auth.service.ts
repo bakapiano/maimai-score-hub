@@ -152,10 +152,23 @@ export class AuthService {
       if (job.profile) {
         await this.users.update(userId, { profile: job.profile });
       }
+      this.updateLastActiveAt(userId);
 
       const signed = await this.issueTokenForUser(user as never, meta);
       const authFlow =
         job.context?.authFlow === 'register' ? 'register' : 'login';
+      if (status === 'completed' && authFlow === 'register') {
+        await this.jobs
+          .ensureInitialRegisterSyncJob?.({
+            id: job.id,
+            friendCode: job.friendCode,
+            botUserFriendCode: job.botUserFriendCode ?? null,
+            jobType: job.jobType,
+            status: job.status,
+            context: job.context ?? null,
+          })
+          .catch(() => undefined);
+      }
       this.recordFriendAuthOutcome(authFlow, 'success');
       this.dau?.recordActiveUser('login', user.friendCode);
       this.dau?.recordActiveUser('site', user.friendCode);

@@ -4,7 +4,7 @@ import {
   Injectable,
   forwardRef,
 } from '@nestjs/common';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 
 import { PgService } from '../../../common/pg/pg.service';
 import { jobs } from '../../../common/pg/schema';
@@ -43,7 +43,10 @@ export class JobFriendshipService {
         and(
           eq(jobs.id, input.friendshipJobId),
           eq(jobs.friendCode, input.friendCode),
-          eq(jobs.jobType, 'send_friend_request'),
+          inArray(jobs.jobType, [
+            'send_friend_request',
+            'accept_friend_request',
+          ]),
           eq(jobs.status, 'completed'),
           isNotNull(jobs.botUserFriendCode),
         ),

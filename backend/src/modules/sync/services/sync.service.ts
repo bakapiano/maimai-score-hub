@@ -1385,6 +1385,15 @@ export class SyncService {
       .where(eq(syncStates.id, syncId));
   }
 
+  async hasSync(friendCode: string): Promise<boolean> {
+    const [sync] = await this.pg.db
+      .select({ id: syncStates.id })
+      .from(syncStates)
+      .where(eq(syncStates.friendCode, friendCode))
+      .limit(1);
+    return Boolean(sync);
+  }
+
   async getLatestSyncId(friendCode: string): Promise<string> {
     const [sync] = await this.pg.db
       .select({ id: syncStates.id })

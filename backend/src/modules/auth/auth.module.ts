@@ -11,6 +11,7 @@ import { QrLoginService } from './services/qr-login.service';
 import { PasskeyService } from './services/passkey.service';
 import { CabinetIdentityMatcherService } from './services/cabinet-identity-matcher.service';
 import { SdgbWorkerModule } from '../sdgb-worker/sdgb-worker.module';
+import { SyncModule } from '../sync/sync.module';
 import { UsersModule } from '../users/users.module';
 import { randomBytes } from 'node:crypto';
 
@@ -29,6 +30,7 @@ import { randomBytes } from 'node:crypto';
     }),
     UsersModule,
     SdgbWorkerModule,
+    SyncModule,
     BotsModule,
     forwardRef(() => JobModule),
   ],

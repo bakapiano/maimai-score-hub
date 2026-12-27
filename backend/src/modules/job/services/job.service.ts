@@ -438,7 +438,7 @@ export class JobService implements OnModuleInit {
     const relationshipOwning =
       jobType === 'send_friend_request' ||
       jobType === 'accept_friend_request' ||
-      cabinetStatus !== 'not_required';
+      (cabinetStatus !== 'not_required' && cabinetStatus !== 'ready');
     const persist = () =>
       this.persistV2Job({
         id,
@@ -520,10 +520,12 @@ export class JobService implements OnModuleInit {
       input.now,
     );
     if (freshBot || proofBot) {
+      const temporaryCabinetFriendship =
+        input.input.context?.temporaryCabinetFriendship === true;
       return {
         assignmentMode: 'pinned',
         botUserFriendCode: freshBot ?? proofBot,
-        cabinetStatus: 'not_required',
+        cabinetStatus: temporaryCabinetFriendship ? 'ready' : 'not_required',
       };
     }
     return this.resolveV2CabinetUpdate(input);
@@ -1407,6 +1409,7 @@ export class JobService implements OnModuleInit {
     this.cleanupFinalJobCache(existing.id, entity.status, finalStatuses);
     if (!stagedDataCompletion) {
       await this.handleCompletedUpdateScore(entity, existing.id);
+      await this.handleCompletedRegisterAuthJob(existing, entity);
     }
     this.recordPatchTimeline(existing, entity, body);
     return toWorkerJobResponse(entity);
@@ -1746,13 +1749,22 @@ export class JobService implements OnModuleInit {
     botFriendCode: string,
   ): boolean {
     const friendship = existing.cabinetFriendship;
-    return (
-      existing.routing?.assignmentMode === 'claim' &&
-      existing.botUserFriendCode === botFriendCode &&
-      friendship?.botFriendCode === botFriendCode &&
-      (friendship.status === 'ready' ||
+    if (
+      existing.botUserFriendCode !== botFriendCode ||
+      friendship?.botFriendCode !== botFriendCode
+    ) {
+      return false;
+    }
+    if (existing.routing?.assignmentMode === 'claim') {
+      return (
+        friendship.status === 'ready' ||
         friendship.status === 'uncertain' ||
-        (friendship.status === 'running' && !!friendship.sdgbJobId))
+        (friendship.status === 'running' && !!friendship.sdgbJobId)
+      );
+    }
+    return (
+      existing.routing?.assignmentMode === 'pinned' &&
+      friendship.status === 'ready'
     );
   }
 
@@ -2206,6 +2218,96 @@ export class JobService implements OnModuleInit {
     return true;
   }
 
+  private async handleCompletedRegisterAuthJob(
+    existing: JobRow,
+    updated: JobRow,
+  ): Promise<void> {
+    if (existing.status === 'completed' || updated.status !== 'completed') {
+      return;
+    }
+    await this.ensureInitialRegisterSyncJob({
+      id: updated.id,
+      friendCode: updated.friendCode,
+      botUserFriendCode: updated.botUserFriendCode,
+      jobType: updated.jobType,
+      status: updated.status,
+      context: updated.context,
+    });
+  }
+
+  async ensureInitialRegisterSyncJob(job: {
+    id: string;
+    friendCode: string | null;
+    botUserFriendCode: string | null;
+    jobType: JobType;
+    status: JobStatus;
+    context: Record<string, unknown> | null;
+  }): Promise<string | null> {
+    if (
+      job.status !== 'completed' ||
+      (job.jobType !== 'send_friend_request' &&
+        job.jobType !== 'accept_friend_request') ||
+      job.context?.authFlow !== 'register' ||
+      !job.friendCode ||
+      !job.botUserFriendCode
+    ) {
+      return null;
+    }
+    try {
+      const [existingRegisterSync] = await this.pg.db
+        .select({ id: jobs.id })
+        .from(jobs)
+        .where(
+          and(
+            eq(jobs.friendCode, job.friendCode),
+            eq(jobs.jobType, 'update_score'),
+            sql`${jobs.context}->>'registerJobId' = ${job.id}`,
+          ),
+        )
+        .limit(1);
+      if (existingRegisterSync) {
+        return existingRegisterSync.id;
+      }
+
+      const active = await this.getActiveUpdateScoreByFriendCode(
+        job.friendCode,
+      );
+      if (active) {
+        return active.id;
+      }
+
+      if (
+        typeof this.syncService.hasSync === 'function' &&
+        (await this.syncService.hasSync(job.friendCode))
+      ) {
+        return null;
+      }
+
+      const created = await this.create({
+        friendCode: job.friendCode,
+        jobType: 'update_score',
+        source: 'user_sync',
+        botUserFriendCode: job.botUserFriendCode,
+        friendshipJobId: job.id,
+        cancelActiveJobs: false,
+        context: {
+          trigger: 'register_auto_sync',
+          authFlow: 'register',
+          registerJobId: job.id,
+        },
+      });
+      this.logger.log(
+        `Enqueued initial register auto-sync jobId=${created.jobId} friendCode=${job.friendCode} bot=${job.botUserFriendCode} registerJobId=${job.id}`,
+      );
+      return created.jobId;
+    } catch (error) {
+      this.logger.warn(
+        `Failed to enqueue initial register auto-sync for friendCode=${job.friendCode} registerJobId=${job.id}: ${errorMessage(error)}`,
+      );
+      return null;
+    }
+  }
+
   async getActiveFriendCodesByBot(
     botUserFriendCode: string,
   ): Promise<string[]> {
@@ -2214,14 +2316,24 @@ export class JobService implements OnModuleInit {
       .from(jobs)
       .where(
         and(
-          eq(jobs.botUserFriendCode, botUserFriendCode),
           inArray(jobs.status, [...ACTIVE_QUEUE_STATUSES]),
+          or(
+            eq(jobs.botUserFriendCode, botUserFriendCode),
+            and(
+              isNull(jobs.botUserFriendCode),
+              eq(jobs.jobType, 'update_score'),
+            ),
+          ),
         ),
       );
 
-    return activeJobs
-      .map((job) => job.friendCode)
-      .filter((friendCode): friendCode is string => !!friendCode);
+    return [
+      ...new Set(
+        activeJobs
+          .map((job) => job.friendCode)
+          .filter((friendCode): friendCode is string => !!friendCode),
+      ),
+    ];
   }
 
   async getActiveByFriendCode(friendCode: string): Promise<JobResponse | null> {
