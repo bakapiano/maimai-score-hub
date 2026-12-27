@@ -471,9 +471,12 @@ export function LevelScoresTab({
             >
               <SegmentedControl
                 value={current?.levelKey ?? ""}
-                onChange={(value) =>
-                  startTransition(() => setSelectedLevel(value))
-                }
+                onChange={(value) => {
+                  if (value !== current?.levelKey) {
+                    recordAnalyticsEvent("level_change", { level: value });
+                  }
+                  startTransition(() => setSelectedLevel(value));
+                }}
                 data={buckets.map((b) => ({
                   value: b.levelKey,
                   label: b.levelKey,

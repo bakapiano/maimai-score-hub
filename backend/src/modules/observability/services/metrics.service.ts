@@ -1,3 +1,4 @@
+/* eslint-disable max-lines */
 import { Injectable } from '@nestjs/common';
 import {
   Counter,
@@ -23,6 +24,16 @@ export type CleanupStatusLabel =
   | 'pending'
   | 'unconfirmed'
   | 'not_required';
+export type ScoreTabLabel = 'best' | 'levels' | 'versions' | 'history' | 'all';
+
+const SCORE_TAB_LABELS = new Set<string>([
+  'best',
+  'levels',
+  'versions',
+  'history',
+  'all',
+]);
+const MAX_SCORE_TAB_DWELL_SECONDS = 600;
 
 const KNOWN_ROUTES = new Set([
   '/',
@@ -59,6 +70,7 @@ export class MetricsService {
   private readonly productEventsTotal: Counter<
     'event' | 'source' | 'display_mode'
   >;
+  private readonly scoreTabDwellSeconds: Histogram<'tab'>;
 
   // Conversion Funnels
   private readonly authLoginTotal: Counter<'method' | 'outcome' | 'error_code'>;
@@ -181,6 +193,13 @@ export class MetricsService {
       name: 'msh_product_events_total',
       help: 'Total product analytics events',
       labelNames: ['event', 'source', 'display_mode'],
+      registers: [this.registry],
+    });
+    this.scoreTabDwellSeconds = new Histogram({
+      name: 'msh_score_tab_dwell_seconds',
+      help: 'Foreground visible dwell duration on /app/scores tabs in seconds',
+      labelNames: ['tab'],
+      buckets: [1, 3, 5, 15, 30, 60, 180, 600],
       registers: [this.registry],
     });
 
@@ -472,6 +491,20 @@ export class MetricsService {
       source: normalizedSource,
       display_mode: normalizedMode,
     });
+  }
+
+  recordScoreTabDwell(tab: string, dwellSeconds: number): void {
+    if (
+      !SCORE_TAB_LABELS.has(tab) ||
+      !Number.isFinite(dwellSeconds) ||
+      dwellSeconds <= 0
+    ) {
+      return;
+    }
+    this.scoreTabDwellSeconds.observe(
+      { tab },
+      Math.min(dwellSeconds, MAX_SCORE_TAB_DWELL_SECONDS),
+    );
   }
 
   // ---- Conversion Funnels ----

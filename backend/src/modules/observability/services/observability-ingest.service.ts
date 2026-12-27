@@ -382,6 +382,10 @@ export class ObservabilityIngestService {
   ): void {
     const actorKey =
       friendCode || (event.sessionId ? `anon:${event.sessionId}` : null);
+    if (event.eventName === 'score_tab_dwell') {
+      this.recordScoreTabDwellEvent(event, friendCode);
+      return;
+    }
     if (event.eventName === 'page_view') {
       const routeTemplate = event.routeTemplate ?? '/';
       if (this.dau) {
@@ -405,6 +409,20 @@ export class ObservabilityIngestService {
         event.source,
         event.displayMode,
       );
+    }
+    if (friendCode) {
+      this.dau?.recordActiveUser('site', friendCode);
+    }
+  }
+
+  private recordScoreTabDwellEvent(
+    event: AnalyticsEvent,
+    friendCode: string,
+  ): void {
+    const tab = readAttrString(event.properties?.tab);
+    const dwellMs = readAttrNumber(event.properties?.dwellMs);
+    if (tab && dwellMs !== undefined && dwellMs > 0) {
+      this.metrics?.recordScoreTabDwell(tab, dwellMs / 1000);
     }
     if (friendCode) {
       this.dau?.recordActiveUser('site', friendCode);

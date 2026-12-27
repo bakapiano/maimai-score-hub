@@ -436,20 +436,26 @@ export function VersionScoresTab({
             onClose={() => setVersionModalOpened(false)}
             options={selectorOptions}
             value={current.versionKey}
-            onChange={(value) =>
-              startTransition(() => setSelectedVersion(value))
-            }
+            onChange={(value) => {
+              if (value !== current.versionKey) {
+                recordAnalyticsEvent("version_change", { version: value });
+              }
+              startTransition(() => setSelectedVersion(value));
+            }}
           />
           <PlateSummaryCard
             meta={currentMeta}
             onOpenVersionModal={() => setVersionModalOpened(true)}
             plans={availablePlans}
             activePlan={effectivePlan}
-            onPlanChange={(nextPlan) =>
+            onPlanChange={(nextPlan) => {
+              if (nextPlan !== effectivePlan) {
+                recordAnalyticsEvent("version_plate_change", { plan: nextPlan });
+              }
               startTransition(() =>
                 updateFilterSettings({ platePlan: nextPlan }),
-              )
-            }
+              );
+            }}
             progressByPlan={progressByPlan}
             activePlates={activePlates}
             activeProgress={activeProgress}
