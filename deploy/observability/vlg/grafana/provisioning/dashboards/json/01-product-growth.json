@@ -5004,258 +5004,6 @@
       ]
     },
     {
-      "id": 101,
-      "type": "row",
-      "title": "中长期活跃曲线 · WAU / MAU（点击展开）",
-      "collapsed": true,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 52
-      },
-      "panels": [
-        {
-          "id": 7,
-          "type": "timeseries",
-          "title": "WAU 按天增长曲线（7 日滚动活跃）",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "vm"
-          },
-          "gridPos": {
-            "h": 6,
-            "w": 12,
-            "x": 0,
-            "y": 53
-          },
-          "options": {
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            },
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "mean",
-                "max"
-              ]
-            }
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "decimals": 0,
-              "min": 0,
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 8,
-                "gradientMode": "opacity",
-                "showPoints": "always",
-                "pointSize": 4,
-                "spanNulls": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "全站 (Site)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "blue"
-                    }
-                  },
-                  {
-                    "id": "custom.lineWidth",
-                    "value": 2.5
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "成绩 (Score)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "green"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "更新 (Sync)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "orange"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "max(max_over_time(msh_wau_users{type=\"site\"}[1d]))",
-              "legendFormat": "全站 (Site)",
-              "interval": "1d"
-            },
-            {
-              "refId": "B",
-              "expr": "max(max_over_time(msh_wau_users{type=\"score\"}[1d]))",
-              "legendFormat": "成绩 (Score)",
-              "interval": "1d"
-            },
-            {
-              "refId": "C",
-              "expr": "max(max_over_time(msh_wau_users{type=\"sync\"}[1d]))",
-              "legendFormat": "更新 (Sync)",
-              "interval": "1d"
-            }
-          ]
-        },
-        {
-          "id": 8,
-          "type": "timeseries",
-          "title": "MAU 按天增长曲线（30 日滚动活跃）",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "vm"
-          },
-          "gridPos": {
-            "h": 6,
-            "w": 12,
-            "x": 12,
-            "y": 53
-          },
-          "options": {
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            },
-            "legend": {
-              "displayMode": "table",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": [
-                "lastNotNull",
-                "mean",
-                "max"
-              ]
-            }
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short",
-              "decimals": 0,
-              "min": 0,
-              "custom": {
-                "drawStyle": "line",
-                "lineInterpolation": "smooth",
-                "lineWidth": 2,
-                "fillOpacity": 8,
-                "gradientMode": "opacity",
-                "showPoints": "always",
-                "pointSize": 4,
-                "spanNulls": true
-              }
-            },
-            "overrides": [
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "全站 (Site)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "blue"
-                    }
-                  },
-                  {
-                    "id": "custom.lineWidth",
-                    "value": 2.5
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "成绩 (Score)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "green"
-                    }
-                  }
-                ]
-              },
-              {
-                "matcher": {
-                  "id": "byName",
-                  "options": "更新 (Sync)"
-                },
-                "properties": [
-                  {
-                    "id": "color",
-                    "value": {
-                      "mode": "fixed",
-                      "fixedColor": "orange"
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "max(max_over_time(msh_mau_users{type=\"site\"}[1d]))",
-              "legendFormat": "全站 (Site)",
-              "interval": "1d"
-            },
-            {
-              "refId": "B",
-              "expr": "max(max_over_time(msh_mau_users{type=\"score\"}[1d]))",
-              "legendFormat": "成绩 (Score)",
-              "interval": "1d"
-            },
-            {
-              "refId": "C",
-              "expr": "max(max_over_time(msh_mau_users{type=\"sync\"}[1d]))",
-              "legendFormat": "更新 (Sync)",
-              "interval": "1d"
-            }
-          ]
-        }
-      ]
-    },
-    {
       "id": 510,
       "type": "row",
       "title": "乐曲成绩 Tab 使用分析（5 Tab DAU · 停留时长 · 功能漏斗）",
@@ -5264,7 +5012,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 60
+        "y": 59
       },
       "panels": []
     },
@@ -5282,7 +5030,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 60
       },
       "options": {
         "tooltip": {
@@ -5362,7 +5110,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 60
       },
       "options": {
         "tooltip": {
@@ -5418,7 +5166,7 @@
         "h": 7,
         "w": 12,
         "x": 0,
-        "y": 68
+        "y": 67
       },
       "options": {
         "tooltip": {
@@ -5474,7 +5222,7 @@
         "h": 7,
         "w": 12,
         "x": 12,
-        "y": 68
+        "y": 67
       },
       "options": {
         "tooltip": {
