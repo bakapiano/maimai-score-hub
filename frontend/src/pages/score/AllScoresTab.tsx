@@ -121,6 +121,7 @@ import {
   type ScoreExportCardEntry,
 } from "./Best50ExportStyleView";
 import { CustomViewExportModal } from "./CustomViewExportModal";
+import { recordAnalyticsEvent } from "../../utils/observability";
 import classes from "./AllScoresTab.module.css";
 
 const FALLBACK_COVER =
@@ -1503,6 +1504,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
       // 0ms local alias / fuzzy fast path for pure single-song searches
       const fast = tryLocalSongFastPath(q, searchEngine);
       if (fast) {
+        recordAnalyticsEvent("all_quick_search", { kind: "local_fast" });
         applyFilterState(fast.filter, {
           sourceLabel: `本地直达 · 0ms`,
           viewId: null,
@@ -1519,9 +1521,11 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
       try {
         const res = await parseScoreViewNaturalLanguage(token, q);
         if (res.filter.unsupported) {
+          recordAnalyticsEvent("all_ai_parse", { outcome: "unsupported" });
           setParseError("未识别为舞萌成绩筛选条件，请换个说法或展开高级筛选");
           return;
         }
+        recordAnalyticsEvent("all_ai_parse", { outcome: "success" });
         const sourceText =
           res.source === "cache"
             ? "缓存"
@@ -1533,6 +1537,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
           viewId: null,
         });
       } catch (err) {
+        recordAnalyticsEvent("all_ai_parse", { outcome: "failed" });
         setParseError(
           err instanceof Error ? err.message : "AI 解析失败，请稍后再试",
         );
@@ -1569,6 +1574,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
 
   const handleSelectSongFromBar = useCallback(
     (musicId: string, title: string) => {
+      recordAnalyticsEvent("all_quick_search", { kind: "dropdown" });
       applyFilterState(
         {
           viewTitle: title.slice(0, 20),
@@ -1600,6 +1606,9 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
     const hasKeys = Object.keys(next).some(
       (k) => k !== "viewTitle" && k !== "unsupported",
     );
+    if (hasKeys) {
+      recordAnalyticsEvent("all_manual_filter");
+    }
     setActiveFilter(hasKeys ? next : null);
     setActiveViewId(null);
     setPage(1);
@@ -1831,6 +1840,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
         setActiveViewId(localView.id);
         writeLocalSavedViews(next);
       }
+      recordAnalyticsEvent("all_view_save");
       setSharedIncoming(null);
       setSavePopoverOpen(false);
       notifications.show({
@@ -1901,6 +1911,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
   };
 
   const handleShareViewLink = async () => {
+    recordAnalyticsEvent("all_view_share");
     const filterToShare: ScoreViewFilter = {
       ...(activeFilter ?? { viewTitle: "自定义视图" }),
       sortBy,
@@ -1940,6 +1951,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
         totalMatched: evaluation.totalBeforeLimit,
         format: opts.format,
       });
+      recordAnalyticsEvent("custom_view_export", { outcome: "success" });
       setExportModalOpen(false);
       notifications.show({
         color: "teal",
@@ -1947,6 +1959,7 @@ export function AllScoresTab({ scores, loading, error }: AllScoresTabProps) {
         message: `已导出「${opts.viewTitle}」（${items.length} 张谱面）`,
       });
     } catch (err) {
+      recordAnalyticsEvent("custom_view_export", { outcome: "failed" });
       notifications.show({
         color: "red",
         title: "导出失败",

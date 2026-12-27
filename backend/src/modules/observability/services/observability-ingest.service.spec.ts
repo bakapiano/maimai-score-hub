@@ -247,3 +247,48 @@ describe('ObservabilityIngestService (analytics, logs & external APIs)', () => {
     );
   });
 });
+
+describe('ObservabilityIngestService (score tab dwell)', () => {
+  it('observes msh_score_tab_dwell_seconds for valid tabs, clamps at 600s, and ignores invalid tabs without polluting feature DAU', async () => {
+    const { service, metrics, dau } = createIngestHarness();
+
+    service.recordAnalyticsEvents(
+      [
+        {
+          eventName: 'score_tab_dwell',
+          properties: { tab: 'levels', dwellMs: 12_500 },
+        },
+        {
+          eventName: 'score_tab_dwell',
+          properties: { tab: 'all', dwellMs: 999_000 },
+        },
+        {
+          eventName: 'score_tab_dwell',
+          properties: { tab: 'invalid_tab', dwellMs: 5_000 },
+        },
+        {
+          eventName: 'score_tab_levels',
+          routeTemplate: '/app/scores',
+          displayMode: 'pwa',
+        },
+      ],
+      '123456789012345',
+    );
+
+    expect(dau.recordFeatureEvent).toHaveBeenCalledTimes(1);
+    expect(dau.recordFeatureEvent).toHaveBeenCalledWith(
+      'score_tab_levels',
+      '123456789012345',
+      undefined,
+      'pwa',
+    );
+    const text = await metrics.getMetricsText();
+    expect(text).toContain('msh_score_tab_dwell_seconds_count{tab="levels"} 1');
+    expect(text).toContain(
+      'msh_score_tab_dwell_seconds_sum{tab="levels"} 12.5',
+    );
+    expect(text).toContain('msh_score_tab_dwell_seconds_count{tab="all"} 1');
+    expect(text).toContain('msh_score_tab_dwell_seconds_sum{tab="all"} 600');
+    expect(text).not.toContain('tab="invalid_tab"');
+  });
+});

@@ -31,7 +31,10 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { AppCard } from "../components/AppCard";
 import { BrandLoader } from "../components/BrandLoader";
-import { recordAnalyticsEvent } from "../utils/observability";
+import {
+  flushObservability,
+  recordAnalyticsEvent,
+} from "../utils/observability";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { Best50Tab } from "./score/Best50Tab";
 import type { MusicRow } from "../types/music";
@@ -63,6 +66,8 @@ const SCORE_TABS = ["best", "levels", "versions", "history", "all"] as const;
 type ScoreTab = (typeof SCORE_TABS)[number];
 
 const VISIBILITY_REFRESH_COOLDOWN_MS = 30_000;
+const MIN_TAB_DWELL_MS = 200;
+const MAX_TAB_DWELL_MS = 600_000;
 
 type LatestSyncPayload = {
   id?: string;
@@ -207,6 +212,59 @@ function useScoreTab() {
     [setSearchParams, startTransition],
   );
   return { activeTab, setActiveTab, isPending };
+}
+
+function useScoreTabAnalytics(activeTab: ScoreTab) {
+  const activeTabRef = useRef<ScoreTab>(activeTab);
+  const visibleSinceRef = useRef<number | null>(null);
+
+  const flushDwell = useCallback((tab: ScoreTab, useBeacon = false) => {
+    const startedAt = visibleSinceRef.current;
+    if (startedAt === null) {
+      return;
+    }
+    visibleSinceRef.current = null;
+    const rawMs = Math.round(performance.now() - startedAt);
+    if (rawMs < MIN_TAB_DWELL_MS) {
+      return;
+    }
+    recordAnalyticsEvent("score_tab_dwell", {
+      tab,
+      dwellMs: Math.min(rawMs, MAX_TAB_DWELL_MS),
+    });
+    if (useBeacon) {
+      void flushObservability(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    recordAnalyticsEvent(`score_tab_${activeTab}`);
+    visibleSinceRef.current =
+      document.visibilityState === "visible" ? performance.now() : null;
+    return () => {
+      flushDwell(activeTab);
+    };
+  }, [activeTab, flushDwell]);
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushDwell(activeTabRef.current, true);
+      } else if (visibleSinceRef.current === null) {
+        visibleSinceRef.current = performance.now();
+      }
+    };
+    const handlePageHide = () => {
+      flushDwell(activeTabRef.current, true);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [flushDwell]);
 }
 
 function EmptySyncOverlay({ offline }: { offline: boolean }) {
@@ -592,6 +650,7 @@ export default function ScorePage() {
     ensureAliasesLoaded,
   } = useMusic();
   const { activeTab, setActiveTab, isPending } = useScoreTab();
+  useScoreTabAnalytics(activeTab);
   const { scores, lastSyncAt, loading, error, hasSync } = useScoreSyncData(
     token,
     offline,

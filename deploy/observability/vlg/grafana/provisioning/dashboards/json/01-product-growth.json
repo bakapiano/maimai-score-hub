@@ -5254,6 +5254,339 @@
           ]
         }
       ]
+    },
+    {
+      "id": 510,
+      "type": "row",
+      "title": "乐曲成绩 Tab 使用分析（5 Tab DAU · 停留时长 · 功能漏斗）",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 60
+      },
+      "panels": []
+    },
+    {
+      "id": 511,
+      "type": "timeseries",
+      "title": "成绩页 5 个 Tab 日活 DAU（近 14 天）",
+      "description": "统计每日进入各个成绩 Tab 的去重用户数（含默认落地 B50）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "timeFrom": "14d",
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 61
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"score_tab_best\"}[1d]))",
+          "legendFormat": "B50",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"score_tab_history\"}[1d]))",
+          "legendFormat": "成绩历史",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"score_tab_all\"}[1d]))",
+          "legendFormat": "全部",
+          "interval": "1d"
+        },
+        {
+          "refId": "D",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"score_tab_levels\"}[1d]))",
+          "legendFormat": "按等级",
+          "interval": "1d"
+        },
+        {
+          "refId": "E",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"score_tab_versions\"}[1d]))",
+          "legendFormat": "按版本",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 512,
+      "type": "timeseries",
+      "title": "各 Tab 前台有效停留时长 P50（秒 · 仅前台可见时间）",
+      "description": "仅统计 document.visibilityState == visible 的前台停留时长（单段上限 600s），用于区分误触与深度浏览。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "timeFrom": "14d",
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 61
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, tab) (increase(msh_score_tab_dwell_seconds_bucket[1d])))",
+          "legendFormat": "{{tab}} P50",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 513,
+      "type": "timeseries",
+      "title": "各 Tab 有效访问率（前台停留 ≥ 5 秒占比）",
+      "description": "有效访问率 = 前台停留 >= 5s 的会话段 / 总停留段，越高说明点击后越少立刻切走。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "timeFrom": "14d",
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 68
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - (sum by (tab) (increase(msh_score_tab_dwell_seconds_bucket{le=\"5\"}[1d])) / clamp_min(sum by (tab) (increase(msh_score_tab_dwell_seconds_count[1d])), 1))",
+          "legendFormat": "{{tab}} >=5s",
+          "interval": "1d"
+        }
+      ]
+    },
+    {
+      "id": 514,
+      "type": "timeseries",
+      "title": "成绩页内部核心交互 & 导出 DAU（近 14 天）",
+      "description": "涵盖全部页（快搜/AI/手筛/保存/分享/导出）、等级切换、版本/牌子切换及各 Tab 导出。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vm"
+      },
+      "timeFrom": "14d",
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 68
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"best50_export\"}[1d]))",
+          "legendFormat": "B50 导出",
+          "interval": "1d"
+        },
+        {
+          "refId": "B",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"all_quick_search\"}[1d]))",
+          "legendFormat": "全部·快搜",
+          "interval": "1d"
+        },
+        {
+          "refId": "C",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"all_ai_parse\"}[1d]))",
+          "legendFormat": "全部·AI筛选",
+          "interval": "1d"
+        },
+        {
+          "refId": "D",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"all_manual_filter\"}[1d]))",
+          "legendFormat": "全部·高级筛选",
+          "interval": "1d"
+        },
+        {
+          "refId": "E",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"all_view_save\"}[1d]))",
+          "legendFormat": "全部·保存视图",
+          "interval": "1d"
+        },
+        {
+          "refId": "F",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"all_view_share\"}[1d]))",
+          "legendFormat": "全部·分享视图",
+          "interval": "1d"
+        },
+        {
+          "refId": "G",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"custom_view_export\"}[1d]))",
+          "legendFormat": "全部·导出图",
+          "interval": "1d"
+        },
+        {
+          "refId": "H",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"level_change\"}[1d]))",
+          "legendFormat": "等级·切定数",
+          "interval": "1d"
+        },
+        {
+          "refId": "I",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"version_change\"}[1d]))",
+          "legendFormat": "版本·切版本",
+          "interval": "1d"
+        },
+        {
+          "refId": "J",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"version_plate_change\"}[1d]))",
+          "legendFormat": "版本·切牌子",
+          "interval": "1d"
+        },
+        {
+          "refId": "K",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"level_export\"}[1d]))",
+          "legendFormat": "等级·导出",
+          "interval": "1d"
+        },
+        {
+          "refId": "L",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"version_export\"}[1d]))",
+          "legendFormat": "版本·导出",
+          "interval": "1d"
+        },
+        {
+          "refId": "M",
+          "expr": "max(max_over_time(msh_feature_dau_users{feature=\"history_export\"}[1d]))",
+          "legendFormat": "历史·导出",
+          "interval": "1d"
+        }
+      ]
     }
   ],
   "templating": {
