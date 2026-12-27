@@ -28,7 +28,12 @@ import type { SessionMeta } from './auth-session.service';
 import { JobService } from '../../job/services/job.service';
 import { DauService } from '../../observability/services/dau.service';
 import { MetricsService } from '../../observability/services/metrics.service';
+import { SyncService } from '../../sync/services/sync.service';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import {
+  runQrRegisterInitialAutoSync,
+  shouldTriggerQrRegisterAutoSync,
+} from './qr-register-auto-sync.helper';
 
 const ACTIVE_ATTEMPT_STATUSES: QrLoginStatus[] = [
   'pending',
@@ -119,6 +124,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     private readonly leases: RedisLeaseService,
     @Optional() private readonly metrics?: MetricsService,
     @Optional() private readonly dau?: DauService,
+    @Optional() private readonly syncs?: SyncService,
   ) {}
 
   onModuleInit(): void {
@@ -313,6 +319,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       rivalName: identity.rivalName,
       rating: identity.rating,
       awakeningCount: identity.totalAwake,
+      botUserFriendCode: identity.bot.friendCode,
     });
   }
 
@@ -323,6 +330,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     rivalName: string | null;
     rating: number | null;
     awakeningCount?: number | null;
+    botUserFriendCode?: string | null;
   }): Promise<void> {
     const placeholderProfile = {
       avatarUrl: null,
@@ -335,9 +343,9 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       classRankUrl: null,
       awakeningCount: input.awakeningCount ?? null,
     };
-    let user: Awaited<ReturnType<QrLoginService['findOrCreateQrUser']>>;
+    let resolvedUser: Awaited<ReturnType<QrLoginService['findOrCreateQrUser']>>;
     try {
-      user = await this.findOrCreateQrUser(
+      resolvedUser = await this.findOrCreateQrUser(
         input.attemptId,
         input.friendCode,
         input.cabinetUserId,
@@ -357,10 +365,40 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       }
       throw err;
     }
+    const { user, created } = resolvedUser;
+    const ownerUserId = String(user._id);
     const signed = await this.auth.issueTokenForUser(user as never);
-    await this.users
-      .updateLastActiveAt(String(user._id))
-      .catch(() => undefined);
+    await this.users.updateLastActiveAt(ownerUserId).catch(() => undefined);
+
+    const shouldAutoSync = await shouldTriggerQrRegisterAutoSync(
+      created,
+      input.friendCode,
+      this.syncs,
+      this.logger,
+    );
+    if (shouldAutoSync) {
+      // Run BEFORE marking the attempt 'matched' so rivalName remains protected
+      // by getRunningRivalNames() until the DXNet update_score job is persisted
+      // and activeFriendCodes takes over cleanup protection with zero gap.
+      await this.trackInFlight(
+        runQrRegisterInitialAutoSync(
+          {
+            sdgb: this.sdgb,
+            jobs: this.jobs,
+            syncs: this.syncs,
+            logger: this.logger,
+          },
+          {
+            attemptId: input.attemptId,
+            friendCode: input.friendCode,
+            cabinetUserId: input.cabinetUserId,
+            ownerUserId,
+            botUserFriendCode: input.botUserFriendCode ?? null,
+          },
+        ),
+      );
+    }
+
     await this.setAttemptStatus(input.attemptId, 'matched', {
       resolvedFriendCode: input.friendCode,
       token: signed.token,
@@ -418,7 +456,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       this.logger.log(
         `QR-login attemptId=${attemptId} created user fc=${friendCode} cabinetUid=${cabinetUserId}`,
       );
-      return user;
+      return { user, created: true };
     }
     const existingCabinetUserId = user.cabinetUserId;
     if (
@@ -446,11 +484,14 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       currentUser = { ...user, cabinetUserId };
     }
     if (!currentUser.profile) {
-      return this.users.update(String(currentUser._id), {
-        profile: placeholderProfile,
-      });
+      return {
+        user: await this.users.update(String(currentUser._id), {
+          profile: placeholderProfile,
+        }),
+        created: false,
+      };
     }
-    return currentUser;
+    return { user: currentUser, created: false };
   }
 
   /**
@@ -698,7 +739,11 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     signal?.throwIfAborted();
-    await this.completeResolvedClaim(current, resolved.friendCode);
+    await this.completeResolvedClaim(
+      current,
+      resolved.friendCode,
+      resolved.botFriendCode ?? current.botUserFriendCode ?? null,
+    );
   }
 
   private claimSnapshotFreshAfter(job: WorkerJobView): Date {
@@ -716,6 +761,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
   private async completeResolvedClaim(
     current: QrLoginAttemptEntity,
     friendCode: string,
+    botUserFriendCode?: string | null,
   ): Promise<void> {
     if (current.purpose === 'cabinet_binding') {
       await this.completeCabinetBindingClaim(current, friendCode);
@@ -728,6 +774,7 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       rivalName: current.rivalName,
       rating: current.computedRating,
       awakeningCount: current.expectedAwakeningCount ?? null,
+      botUserFriendCode: botUserFriendCode ?? current.botUserFriendCode ?? null,
     });
   }
 
