@@ -59,14 +59,6 @@
           bindtap="handleClearCache"
         >清除缓存</button>
       </view>
-
-      <view class="divider"></view>
-
-      <!-- 关于网站 -->
-      <view class="setting-row">
-        <text class="row-title">关于网站</text>
-        <button class="btn-default row-btn" bindtap="openAboutPage">查看详情</button>
-      </view>
     </view>
 
     <!-- 2. 账号与安全 AppCard -->
@@ -77,11 +69,20 @@
           <text class="sec-title">账号与安全</text>
         </view>
         <button
+          wx:if="{{isAuthenticated}}"
           class="btn-default row-btn"
           loading="{{savingPassword}}"
           bindtap="handleSavePassword"
         >保存登录设置</button>
       </view>
+
+      <view wx:if="{{!isAuthenticated}}" class="guest-account-box">
+        <text class="guest-account-title">当前未登录</text>
+        <text class="guest-account-desc">登录后可同步成绩、管理账号密码与登录设备</text>
+        <button class="btn-primary guest-login-btn" bindtap="navigateToLogin">前往登录</button>
+      </view>
+
+      <block wx:else>
 
       <!-- 用户名与密码设置 -->
       <view class="pwd-form">
@@ -154,23 +155,16 @@
 
       <view class="divider"></view>
 
-      <!-- 快速登录链接 -->
-      <view class="setting-row">
-        <text class="row-title">快速登录链接</text>
-        <button class="btn-default row-btn" bindtap="copyQuickLoginLink">复制链接</button>
-      </view>
-
-      <view class="divider"></view>
-
       <!-- 退出当前账号 -->
       <view class="setting-row">
         <text class="row-title">退出当前账号</text>
         <button class="btn-outline-red row-btn" bindtap="handleLogout">退出登录</button>
       </view>
+      </block>
     </view>
 
     <!-- 3. 危险操作 DangerZoneCard（默认折叠） -->
-    <view class="card danger-card {{dangerExpanded ? 'expanded' : ''}}">
+    <view wx:if="{{isAuthenticated}}" class="card danger-card {{dangerExpanded ? 'expanded' : ''}}">
       <view class="danger-head" bindtap="toggleDangerZone">
         <view class="sec-head no-mb">
           <view class="sec-icon {{dangerExpanded ? 'danger-icon' : ''}}">

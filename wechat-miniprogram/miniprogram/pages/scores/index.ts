@@ -3,13 +3,12 @@ import {
   createSavedScoreView,
   deleteSavedScoreView,
   downloadScoreExportImage,
+  fetchScoreHistoryCalendar,
+  fetchScoreHistoryFeed,
   getAccessToken,
-  isDemoMode,
   listSavedScoreViews,
   parseScoreViewNaturalLanguage,
   SavedScoreViewItem,
-  fetchScoreHistoryCalendar,
-  fetchScoreHistoryFeed,
 } from '../../utils/api'
 import { computeRankBadge, parseScoreNumber } from '../../utils/b50'
 import { getCoverUrl } from '../../utils/config'
@@ -417,6 +416,7 @@ Page({
     icons: ICONS,
 
     // Shared export preview
+    isAuthenticated: false,
     exporting: false,
     exportedImagePath: '',
     exportedLabel: '',
@@ -551,11 +551,6 @@ Page({
     const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
     if (tb) tb.setData({ selected: 1, hidden: false, isDark: themeClass === 'theme-dark' })
 
-    if (!getAccessToken() && !isDemoMode()) {
-      wx.reLaunch({ url: '/pages/login/index' })
-      return
-    }
-
     const app = getApp<IAppOption>()
     if (app.globalData.pendingScoreTab) {
       const targetTab = app.globalData.pendingScoreTab as ScoreTabKey
@@ -566,6 +561,10 @@ Page({
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
     void this.loadAll(force)
+  },
+
+  navigateToLogin() {
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   async onPullDownRefresh() {
@@ -580,8 +579,7 @@ Page({
     try {
       const snap = await loadAppData(force)
       if (!snap.isAuthenticated) {
-        wx.reLaunch({ url: '/pages/login/index' })
-        return
+        historyDayCache = {}
       }
       allEnriched = snap.enrichedScores
       musicCatalog = snap.musicMap
@@ -647,7 +645,9 @@ Page({
 
       this.setData({
         loading: false,
+        isAuthenticated: snap.isAuthenticated,
         isDemo: snap.isDemo,
+        allSavedViews: snap.isAuthenticated ? this.data.allSavedViews : [],
         displayRating,
         allAvailableCategories,
         allAvailableVersions,
@@ -667,7 +667,7 @@ Page({
       this.initVersionOptions()
       this.refreshCurrentSubTab()
 
-      if (!snap.isDemo) {
+      if (snap.isAuthenticated && !snap.isDemo) {
         void listSavedScoreViews()
           .then((views) => this.setData({ allSavedViews: views }))
           .catch(() => {})
@@ -695,7 +695,8 @@ Page({
   exitDemoMode() {
     clearAuthState()
     invalidateDataCache()
-    wx.reLaunch({ url: '/pages/login/index' })
+    getApp<IAppOption>().globalData.needRefresh = true
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   /* ==================== Tab 1: B50 ==================== */
@@ -1188,6 +1189,17 @@ Page({
 
   /* ==================== Tab 4: 历史 (ScoreHistoryTab 1:1) ==================== */
   async ensureHistoryLoaded() {
+    if (!this.data.isAuthenticated) {
+      this.setData({
+        historyDays: [],
+        historyCards: [],
+        historyLoading: false,
+        historyError: '',
+        selectedHistoryDay: '',
+        historyDateLabel: '暂无出勤记录',
+      })
+      return
+    }
     if (this.data.historyDays.length > 0 && this.data.selectedHistoryDay) {
       return
     }
@@ -1237,6 +1249,10 @@ Page({
   },
 
   openHistoryCalendar() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     const sel = this.data.selectedHistoryDay
     const now = new Date()
     const year = sel ? Number(sel.split('-')[0]) : now.getFullYear()
@@ -1519,6 +1535,10 @@ Page({
   },
 
   openHistoryFilter() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     this.setData({ historyFilterVisible: true })
   },
   closeHistoryFilter() {
@@ -1808,6 +1828,10 @@ Page({
     this.rebuildAllScoresView(true)
   },
   async onDeleteSavedView(e: WechatMiniprogram.BaseEvent) {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     const id = e.currentTarget.dataset.id as string
     if (!id || this.data.isDemo) return
     try {
@@ -1821,6 +1845,10 @@ Page({
     }
   },
   openSaveViewModal() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     this.setData({ allSaveNameDraft: this.data.allQueryDraft.trim().slice(0, 20), allSaveModalVisible: true })
   },
   closeSaveViewModal() {
@@ -1830,6 +1858,10 @@ Page({
     this.setData({ allSaveNameDraft: e.detail.value })
   },
   async onConfirmSaveView() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     const name = this.data.allSaveNameDraft.trim()
     if (!name) return
     if (this.data.isDemo) {
@@ -1872,6 +1904,10 @@ Page({
 
   /* ==================== Shared Export & Detail Modal ==================== */
   async handleExportImage() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
     if (this.data.isDemo) {
       wx.showModal({
         title: '演示模式提示',

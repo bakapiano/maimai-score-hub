@@ -3,8 +3,7 @@
     "pages/sync/index",
     "pages/scores/index",
     "pages/settings/index",
-    "pages/login/index",
-    "pages/about/index"
+    "pages/login/index"
   ],
   "darkmode": true,
   "themeLocation": "theme.json",

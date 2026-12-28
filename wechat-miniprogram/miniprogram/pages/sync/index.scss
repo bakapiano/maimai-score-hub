@@ -1122,3 +1122,45 @@
   background: var(--msh-surface);
   color: var(--msh-text);
 }
+
+.profile-card-guest {
+  cursor: pointer;
+}
+
+.guest-badge {
+  flex: 0 0 auto;
+  background: var(--msh-surface-subtle);
+  color: var(--msh-dimmed);
+}
+
+.guest-rating-pill {
+  background: var(--msh-surface-subtle);
+  color: var(--msh-dimmed);
+}
+
+.guest-login-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.guest-login-cta {
+  font-size: 25rpx;
+  font-weight: 700;
+  color: var(--msh-blue);
+  flex-shrink: 0;
+}
+
+.guest-hint-txt {
+  font-size: 21rpx;
+  color: var(--msh-dimmed);
+  line-height: 1.35;
+}
+
+.alert-blue-guest {
+  background: var(--msh-blue-light);
+  color: var(--msh-blue);
+  border: 1rpx solid rgba(34, 139, 230, 0.25);
+  font-weight: 600;
+}

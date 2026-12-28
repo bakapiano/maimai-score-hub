@@ -90,6 +90,13 @@
         </view>
       </view>
 
+      <view wx:if="{{!isAuthenticated}}" class="card guest-empty-card">
+        <text class="guest-empty-title">登录后查看你的 Best 50 成绩</text>
+        <text class="guest-empty-desc">同步成绩后自动计算 B35 / B15 与总 Rating</text>
+        <button class="btn-primary guest-empty-btn" bindtap="navigateToLogin">前往登录</button>
+      </view>
+
+      <block wx:else>
       <!-- 卡片模式 (Best50ExportStyleView) -->
       <block wx:if="{{b50ViewMode === 'export'}}">
         <view class="b50-sec">
@@ -140,6 +147,7 @@
             </view>
           </view>
         </view>
+      </block>
       </block>
     </block>
 
@@ -429,6 +437,11 @@
       />
 
       <msh-brand-loader wx:if="{{historyLoading}}" compact="{{true}}" centered="{{true}}" minHeight="30vh" />
+      <view wx:elif="{{!isAuthenticated}}" class="card guest-empty-card">
+        <text class="guest-empty-title">登录后查看推分与出勤历史</text>
+        <text class="guest-empty-desc">记录每次推分的达成率、DX 分与牌子变化</text>
+        <button class="btn-primary guest-empty-btn" bindtap="navigateToLogin">前往登录</button>
+      </view>
       <view wx:elif="{{historyError}}" class="empty-sub err-txt">{{historyError}}</view>
       <view wx:elif="{{historyCards.length === 0}}" class="empty-sub">当日暂无成绩变化记录</view>
 

@@ -3,9 +3,7 @@ import {
   clearAuthState,
   clearNonSessionCache,
   deleteMyAccount,
-  getAccessToken,
   getStatsCardState,
-  isDemoMode,
   listMySessions,
   logoutSession,
   persistLastAccount,
@@ -53,6 +51,7 @@ Page({
     isDark: false,
     icons: ICONS,
     themePref: 'auto' as ThemePref,
+    isAuthenticated: false,
     isDemo: false,
     friendCode: '',
 
@@ -98,22 +97,34 @@ Page({
     applyNavigationBarTheme(pref)
     const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
     if (tb) tb.setData({ selected: 2, hidden: false, isDark: tc === 'theme-dark' })
-    if (!getAccessToken() && !isDemoMode()) {
-      wx.reLaunch({ url: '/pages/login/index' })
-      return
-    }
     void this.loadSettingsData()
+  },
+
+  navigateToLogin() {
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   async loadSettingsData() {
     const snap = await loadAppData(false)
     if (!snap.isAuthenticated) {
-      wx.reLaunch({ url: '/pages/login/index' })
+      this.setData({
+        isAuthenticated: false,
+        isDemo: false,
+        friendCode: '',
+        hasPassword: false,
+        initialUsername: '',
+        accountUsername: '',
+        sessions: [],
+        visibleSessions: [],
+        otherSessionCount: 0,
+        loadingSessions: false,
+      })
       return
     }
     const p = snap.profile
     const uname = p?.username || ''
     this.setData({
+      isAuthenticated: true,
       isDemo: snap.isDemo,
       friendCode: p?.friendCode || String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || ''),
       hasPassword: Boolean(p?.hasPassword),
@@ -296,10 +307,6 @@ Page({
     }
   },
 
-  openAboutPage() {
-    wx.navigateTo({ url: '/pages/about/index' })
-  },
-
   /* ---------- Account & Security ---------- */
   onUsernameInput(e: WechatMiniprogram.Input) {
     this.setData({ accountUsername: e.detail.value })
@@ -446,19 +453,6 @@ Page({
     })
   },
 
-  copyQuickLoginLink() {
-    const fc = this.data.friendCode
-    if (!fc) {
-      wx.showToast({ title: '未找到好友码信息', icon: 'none' })
-      return
-    }
-    const url = `${DEFAULT_WEB_ORIGIN}/login?friendCode=${fc}`
-    wx.setClipboardData({
-      data: url,
-      success: () => wx.showToast({ title: '快速登录链接已复制', icon: 'success' }),
-    })
-  },
-
   handleLogout() {
     wx.showModal({
       title: '退出登录',
@@ -471,7 +465,8 @@ Page({
           await logoutSession()
         }
         invalidateDataCache()
-        wx.reLaunch({ url: '/pages/login/index' })
+        getApp<IAppOption>().globalData.needRefresh = true
+        wx.reLaunch({ url: '/pages/sync/index' })
       },
     })
   },
@@ -502,8 +497,9 @@ Page({
             try {
               await deleteMyAccount()
               invalidateDataCache()
+              getApp<IAppOption>().globalData.needRefresh = true
               wx.showToast({ title: '账号已删除', icon: 'success' })
-              wx.reLaunch({ url: '/pages/login/index' })
+              wx.reLaunch({ url: '/pages/sync/index' })
             } catch (err) {
               wx.showModal({
                 title: '删除失败',

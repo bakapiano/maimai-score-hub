@@ -5,15 +5,12 @@ import {
   createCabinetScoreJobByText,
   createDxnetFriendshipJob,
   createDxnetScoreJob,
-  fetchDivingFishImportToken,
   fetchDxnetRecentStats,
   fetchScoreHistoryCalendar,
-  getAccessToken,
   getActiveCabinetScoreJob,
   getActiveDxnetScoreJob,
   getCabinetScoreJob,
   getDxnetScoreJob,
-  isDemoMode,
   recognizeScoreOcrImage,
   triggerProberExport,
   unbindCabinet,
@@ -211,10 +208,7 @@ Page({
     hasDivingFish: false,
     hasLxns: false,
     editingDf: false,
-    dfMode: 'token' as 'token' | 'login',
     dfTokenInput: '',
-    dfUserInput: '',
-    dfPassInput: '',
     editingLxns: false,
     lxnsTokenInput: '',
     exportingTarget: '',
@@ -226,17 +220,29 @@ Page({
     applyNavigationBarTheme()
     const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
     if (tb) tb.setData({ selected: 0, hidden: false, isDark: tc === 'theme-dark' })
-    if (!getAccessToken() && !isDemoMode()) {
-      wx.reLaunch({ url: '/pages/login/index' })
-      return
-    }
-    if (!this.data.isAuthenticated && !this.data.loading) {
-      this.setData({ loading: true })
+    if (!this.data.loading && !this.data.isAuthenticated && !this.data.scoreCount) {
+      // Allow immediate guest state render without flashing a full-screen spinner after visiting login
     }
     const app = getApp<IAppOption>()
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
     void this.loadState(force)
+  },
+
+  navigateToLogin() {
+    wx.navigateTo({ url: '/pages/login/index' })
+  },
+
+  requireAuth(): boolean {
+    if (this.data.isAuthenticated) return true
+    this.navigateToLogin()
+    return false
+  },
+
+  onTapProfileCard() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+    }
   },
 
   onHide() {
@@ -259,7 +265,40 @@ Page({
     try {
       const snap = await loadAppData(force)
       if (!snap.isAuthenticated) {
-        wx.reLaunch({ url: '/pages/login/index' })
+        this.setData({
+          loading: false,
+          isAuthenticated: false,
+          isDemo: false,
+          playerName: '未登录',
+          friendCode: '',
+          avatarUrl: '',
+          courseRankUrl: '',
+          classRankUrl: '',
+          profileTitle: '',
+          profileRating: 0,
+          ratingGradient: getRatingGradient(0),
+          awakeningCount: null,
+          attendanceDays: [],
+          hasCabinetUserId: false,
+          autoUpdate: false,
+          hasDivingFish: false,
+          hasLxns: false,
+          lastSyncTimeText: '暂无记录',
+          scoreCount: 0,
+          scoreCountText: '-',
+          dfExportTone: 'gray',
+          lxnsExportTone: 'gray',
+          cabinetJob: null,
+          dxnetJob: null,
+          cabinetSyncing: false,
+          dxnetSyncing: false,
+          syncError: '',
+          dxnetStatusError: '',
+          cabinetStatusError: '',
+          dxnetFriendLimitAlert: false,
+          showFriendAcceptanceAlert: false,
+        })
+        this.recomputeStatusView()
         return
       }
 
@@ -378,7 +417,8 @@ Page({
   exitDemoMode() {
     clearAuthState()
     invalidateDataCache()
-    wx.reLaunch({ url: '/pages/login/index' })
+    getApp<IAppOption>().globalData.needRefresh = true
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   async restoreActiveJobs() {
@@ -448,6 +488,30 @@ Page({
   },
 
   recomputeStatusView() {
+    if (!this.data.isAuthenticated) {
+      this.setData({
+        selectedSyncing: false,
+        statusColor: 'gray',
+        statusState: 'idle',
+        statusSymbol: '↻',
+        statusLabel: '未登录',
+        statusBadge: '',
+        statusText: '登录后即可同步最新成绩',
+        syncActionLabel: '开始同步',
+        syncActionDisabled: false,
+        showProgress: false,
+        progressTitle: '',
+        progressPercent: 0,
+        hasDiffBadges: false,
+        progressDiffBadges: [],
+        dxnetStatusError: '',
+        dxnetFriendLimitAlert: false,
+        cabinetStatusError: '',
+        showFriendAcceptanceAlert: false,
+      })
+      return
+    }
+
     const {
       syncMethod,
       cabinetJob,
@@ -669,7 +733,7 @@ Page({
       syncError: '',
       qrText: value === 'cabinet_qr' ? this.data.qrText : '',
     })
-    if (value === 'dxnet_bot' && !this.data.isDemo) {
+    if (value === 'dxnet_bot' && this.data.isAuthenticated && !this.data.isDemo) {
       void this.loadDxnetStats()
     }
     this.recomputeStatusView()
@@ -697,6 +761,7 @@ Page({
   },
 
   async handleManualFriendFallback() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       wx.showToast({ title: '演示：已发起手动加好友任务', icon: 'none' })
       return
@@ -719,6 +784,7 @@ Page({
   },
 
   async handleVerifyDxnetFriend() {
+    if (!this.requireAuth()) return
     const jobId = this.data.dxnetJob?.id
     if (!jobId || this.data.verifyLoading || this.data.verifyCooldownSec > 0) return
     if (this.data.isDemo) {
@@ -747,16 +813,6 @@ Page({
     } finally {
       this.setData({ verifyLoading: false })
     }
-  },
-
-  onCopyProberUrl(e: WechatMiniprogram.BaseEvent) {
-    const url = String(e.currentTarget.dataset.url || '')
-    const name = String(e.currentTarget.dataset.name || '查分器')
-    if (!url) return
-    wx.setClipboardData({
-      data: url,
-      success: () => wx.showToast({ title: `已复制${name}地址`, icon: 'success' }),
-    })
   },
 
   stopPolling() {
@@ -859,6 +915,7 @@ Page({
   },
 
   handleScanQr() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       this.simulateDemoCabinetSync()
       return
@@ -876,6 +933,7 @@ Page({
   },
 
   async handleChooseQrImage() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       this.simulateDemoCabinetSync()
       return
@@ -916,6 +974,7 @@ Page({
   },
 
   async handleStartSync() {
+    if (!this.requireAuth()) return
     if (this.data.syncMethod === 'cabinet_qr') {
       if (this.data.isDemo) {
         this.simulateDemoCabinetSync()
@@ -961,6 +1020,7 @@ Page({
   },
 
   async handlePickOcrImage() {
+    if (!this.requireAuth()) return
     const path = await chooseSingleImage(['album', 'camera'])
     if (!path) return
     if (this.data.isDemo) {
@@ -1004,6 +1064,7 @@ Page({
   },
 
   async handleSubmitBindQr() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       this.setData({ hasCabinetUserId: true, bindQrText: '' })
       wx.showToast({ title: '演示：已绑定', icon: 'success' })
@@ -1038,6 +1099,7 @@ Page({
   },
 
   handleUnbindCabinet() {
+    if (!this.requireAuth()) return
     wx.showModal({
       title: '解绑二维码',
       content: '确定要解绑当前账号的二维码吗？解绑后自动更新会一并关闭。',
@@ -1069,6 +1131,7 @@ Page({
   },
 
   async handleToggleAutoUpdate(e: WechatMiniprogram.SwitchChange) {
+    if (!this.requireAuth()) return
     const next = Boolean(e.detail.value)
     if (this.data.isDemo) {
       this.setData({ autoUpdate: next })
@@ -1095,22 +1158,13 @@ Page({
 
   // ProberUpdateCard actions
   beginEditDf() {
-    this.setData({ editingDf: true, dfMode: 'token', dfTokenInput: '' })
+    this.setData({ editingDf: true, dfTokenInput: '' })
   },
   cancelEditDf() {
-    this.setData({ editingDf: false, dfTokenInput: '', dfUserInput: '', dfPassInput: '' })
-  },
-  switchDfMode(e: WechatMiniprogram.BaseEvent) {
-    this.setData({ dfMode: e.currentTarget.dataset.mode as 'token' | 'login' })
+    this.setData({ editingDf: false, dfTokenInput: '' })
   },
   onDfTokenInput(e: WechatMiniprogram.Input) {
     this.setData({ dfTokenInput: e.detail.value })
-  },
-  onDfUserInput(e: WechatMiniprogram.Input) {
-    this.setData({ dfUserInput: e.detail.value })
-  },
-  onDfPassInput(e: WechatMiniprogram.Input) {
-    this.setData({ dfPassInput: e.detail.value })
   },
 
   beginEditLxns() {
@@ -1124,6 +1178,7 @@ Page({
   },
 
   async handleExportProber(e: WechatMiniprogram.BaseEvent) {
+    if (!this.requireAuth()) return
     const target = e.currentTarget.dataset.target as 'diving-fish' | 'lxns'
     if (this.data.isDemo) {
       wx.showToast({ title: '演示：已加入导出队列', icon: 'success' })
@@ -1145,6 +1200,7 @@ Page({
   },
 
   async handleSaveAndExportDf() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       this.setData({ hasDivingFish: true, editingDf: false, dfTokenInput: '' })
       wx.showToast({ title: '演示：已保存并更新', icon: 'success' })
@@ -1168,37 +1224,8 @@ Page({
     }
   },
 
-  async handleLoginAndExportDf() {
-    if (this.data.isDemo) {
-      this.setData({ hasDivingFish: true, editingDf: false, dfUserInput: '', dfPassInput: '' })
-      wx.showToast({ title: '演示：已获取 Token 并更新', icon: 'success' })
-      return
-    }
-    this.setData({ exportingTarget: 'diving-fish' })
-    try {
-      const tokenRes = await fetchDivingFishImportToken(
-        this.data.dfUserInput.trim(),
-        this.data.dfPassInput,
-      )
-      const tok = tokenRes.importToken || tokenRes.token
-      if (!tok) throw new Error(tokenRes.message || '未能获取水鱼 Import Token')
-      await updateMyProfile({ divingFishImportToken: tok })
-      await triggerProberExport('diving-fish')
-      invalidateDataCache()
-      this.setData({ hasDivingFish: true, editingDf: false, dfUserInput: '', dfPassInput: '' })
-      wx.showToast({ title: '已获取并触发更新', icon: 'success' })
-    } catch (err) {
-      wx.showModal({
-        title: '获取失败',
-        content: err instanceof Error ? err.message : '操作失败',
-        showCancel: false,
-      })
-    } finally {
-      this.setData({ exportingTarget: '' })
-    }
-  },
-
   async handleSaveAndExportLxns() {
+    if (!this.requireAuth()) return
     if (this.data.isDemo) {
       this.setData({ hasLxns: true, editingLxns: false, lxnsTokenInput: '' })
       wx.showToast({ title: '演示：已保存并更新', icon: 'success' })
@@ -1223,6 +1250,6 @@ Page({
   },
 
   goHome() {
-    wx.reLaunch({ url: '/pages/login/index' })
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 })

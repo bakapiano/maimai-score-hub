@@ -232,6 +232,7 @@ Page({
         loggedIn = true
         saveAuthTokens(res.token, res.refreshToken)
         invalidateDataCache()
+        getApp<IAppOption>().globalData.needRefresh = true
         wx.showToast({ title: '登录成功', icon: 'success' })
         wx.switchTab({ url: '/pages/sync/index' })
         return
@@ -277,6 +278,7 @@ Page({
           this.stopPoll()
           saveAuthTokens(res.token, res.refreshToken)
           invalidateDataCache()
+          getApp<IAppOption>().globalData.needRefresh = true
           wx.showToast({ title: '登录成功', icon: 'success' })
           wx.switchTab({ url: '/pages/sync/index' })
           return
@@ -374,6 +376,7 @@ Page({
       await loginWithPassword(account, pwdPassword, pwdIdentifier)
       loggedIn = true
       invalidateDataCache()
+      getApp<IAppOption>().globalData.needRefresh = true
       this.setData({ pwdPassword: '' })
       wx.showToast({ title: '登录成功', icon: 'success' })
       wx.switchTab({ url: '/pages/sync/index' })
@@ -443,6 +446,7 @@ Page({
     if (res.kind === 'fast' && res.token) {
       saveAuthTokens(res.token, res.refreshToken)
       invalidateDataCache()
+      getApp<IAppOption>().globalData.needRefresh = true
       this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
       wx.showToast({ title: '登录成功', icon: 'success' })
       wx.switchTab({ url: '/pages/sync/index' })
@@ -466,6 +470,7 @@ Page({
         if (res.status === 'matched' && res.token) {
           saveAuthTokens(res.token, res.refreshToken)
           invalidateDataCache()
+          getApp<IAppOption>().globalData.needRefresh = true
           this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
           wx.showToast({ title: '登录成功', icon: 'success' })
           wx.switchTab({ url: '/pages/sync/index' })
@@ -538,11 +543,8 @@ Page({
     this.stopPoll()
     setDemoMode(true)
     invalidateDataCache()
+    getApp<IAppOption>().globalData.needRefresh = true
     wx.showToast({ title: '已进入演示模式', icon: 'none' })
     wx.switchTab({ url: '/pages/sync/index' })
-  },
-
-  openAbout() {
-    wx.navigateTo({ url: '/pages/about/index' })
   },
 })

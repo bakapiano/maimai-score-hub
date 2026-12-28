@@ -5,10 +5,6 @@
       <image class="brand-logo-img" src="/assets/brand-logo.png" mode="aspectFill" />
       <text class="brand-title">登录 maimai score hub</text>
     </view>
-    <view class="help-pill" bindtap="openAbout">
-      <image class="help-svg-ico" src="{{isDark ? icons.helpCircleDark : icons.helpCircle}}" mode="aspectFit" />
-      <text>帮助</text>
-    </view>
   </view>
 
   <view class="page-wrap">

@@ -77,13 +77,17 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
 
   const token = getAccessToken()
   if (!token) {
+    const [musicMap, aliasMap] = await Promise.all([
+      fetchMusicCatalogMap(false).catch(() => ({} as Record<string, MusicRow>)),
+      fetchMusicAliasesMap().catch(() => ({} as Record<string, string[]>)),
+    ])
     cachedSnapshot = {
       isAuthenticated: false,
       isDemo: false,
       profile: null,
       sync: null,
-      musicMap: {},
-      aliasMap: {},
+      musicMap,
+      aliasMap,
       enrichedScores: [],
       b50: {
         newTop: [],

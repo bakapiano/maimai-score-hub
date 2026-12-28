@@ -11,18 +11,13 @@
     minHeight="calc(100vh - 260rpx)"
   />
 
-  <view wx:elif="{{!isAuthenticated}}" class="card empty-state">
-    <view class="empty-title">请先登录查看和同步成绩</view>
-    <button class="btn-primary empty-btn" bindtap="goHome">前往登录</button>
-  </view>
-
   <block wx:else>
-    <!-- 1. 主站同款 ProfileCard -->
-    <view class="card profile-card">
+    <!-- 1. 主站同款 ProfileCard（游客态点击跳转登录） -->
+    <view class="card profile-card {{!isAuthenticated ? 'profile-card-guest' : ''}}" bindtap="onTapProfileCard">
       <view class="profile-body">
         <view class="avatar-frame">
           <image
-            wx:if="{{avatarUrl}}"
+            wx:if="{{isAuthenticated && avatarUrl}}"
             class="avatar-img"
             src="{{avatarUrl}}"
             mode="aspectFill"
@@ -30,42 +25,60 @@
           <view wx:else class="avatar-placeholder">M</view>
         </view>
         <view class="profile-summary">
-          <view class="profile-meta-row">
-            <view
-              wx:if="{{profileTitle}}"
-              class="title-badge"
-              style="background: {{titleBg}}; color: {{titleColor}};"
-            >
-              <text class="title-badge-text">{{profileTitle}}</text>
+          <block wx:if="{{!isAuthenticated}}">
+            <view class="profile-meta-row">
+              <view class="title-badge guest-badge">
+                <text class="title-badge-text">游客模式</text>
+              </view>
+              <view class="rating-pill guest-rating-pill">Rating: --</view>
             </view>
-            <view class="rating-pill" style="background: {{ratingGradient}};">Rating: {{profileRating}}</view>
-          </view>
-          <text class="profile-username">{{playerName}}</text>
-          <view class="thin-divider"></view>
-          <view class="profile-bottom-row">
-            <view class="profile-ranks">
-              <image
-                wx:if="{{courseRankUrl}}"
-                class="course-rank-img"
-                src="{{courseRankUrl}}"
-                mode="heightFix"
-              />
-              <image
-                wx:if="{{classRankUrl}}"
-                class="class-rank-img"
-                src="{{classRankUrl}}"
-                mode="heightFix"
-              />
-              <view wx:if="{{awakeningCount !== null}}" class="profile-star-group">
+            <view class="guest-login-row">
+              <text class="profile-username">点击登录账号</text>
+              <text class="guest-login-cta">去登录 ›</text>
+            </view>
+            <view class="thin-divider"></view>
+            <view class="profile-bottom-row">
+              <text class="guest-hint-txt">登录后同步并查看你的舞萌 DX 成绩与出勤热力图</text>
+            </view>
+          </block>
+          <block wx:else>
+            <view class="profile-meta-row">
+              <view
+                wx:if="{{profileTitle}}"
+                class="title-badge"
+                style="background: {{titleBg}}; color: {{titleColor}};"
+              >
+                <text class="title-badge-text">{{profileTitle}}</text>
+              </view>
+              <view class="rating-pill" style="background: {{ratingGradient}};">Rating: {{profileRating}}</view>
+            </view>
+            <text class="profile-username">{{playerName}}</text>
+            <view class="thin-divider"></view>
+            <view class="profile-bottom-row">
+              <view class="profile-ranks">
                 <image
-                  class="profile-star-ico"
-                  src="https://cdn.maiscorehub.bakapiano.com/maimai-mobile/img/icon_star.png"
+                  wx:if="{{courseRankUrl}}"
+                  class="course-rank-img"
+                  src="{{courseRankUrl}}"
                   mode="heightFix"
                 />
-                <text class="profile-star-cnt">×{{awakeningCount}}</text>
+                <image
+                  wx:if="{{classRankUrl}}"
+                  class="class-rank-img"
+                  src="{{classRankUrl}}"
+                  mode="heightFix"
+                />
+                <view wx:if="{{awakeningCount !== null}}" class="profile-star-group">
+                  <image
+                    class="profile-star-ico"
+                    src="https://cdn.maiscorehub.bakapiano.com/maimai-mobile/img/icon_star.png"
+                    mode="heightFix"
+                  />
+                  <text class="profile-star-cnt">×{{awakeningCount}}</text>
+                </view>
               </view>
             </view>
-          </view>
+          </block>
         </view>
       </view>
 
@@ -113,7 +126,10 @@
 
       <!-- 模式 A：二维码更新 (cabinet_qr) -->
       <block wx:if="{{syncMethod === 'cabinet_qr'}}">
-        <view wx:if="{{!hasCabinetUserId}}" class="mantine-alert alert-orange">
+        <view wx:if="{{!isAuthenticated}}" class="mantine-alert alert-blue-guest" bindtap="navigateToLogin">
+          登录后绑定二维码即可同步完整成绩 ›
+        </view>
+        <view wx:elif="{{!hasCabinetUserId}}" class="mantine-alert alert-orange">
           请先在下方完成二维码绑定后再使用。
         </view>
         <block wx:else>
@@ -182,7 +198,7 @@
       </block>
 
       <!-- 主站同款 SyncStatusSummary（移动端全宽描边按钮 + IconRefresh） -->
-      <view wx:if="{{syncMethod !== 'image_ocr' && (syncMethod !== 'cabinet_qr' || hasCabinetUserId)}}" class="status-summary-stack">
+      <view wx:if="{{syncMethod !== 'image_ocr' && (!isAuthenticated || syncMethod !== 'cabinet_qr' || hasCabinetUserId)}}" class="status-summary-stack">
         <view class="status-left">
           <view class="status-icon-box tone-{{statusColor}}">
             <msh-brand-loader wx:if="{{statusState === 'loading'}}" barsOnly="{{true}}" size="sm" color="{{statusColor}}" />
@@ -391,11 +407,11 @@
         <button
           class="btn-primary bind-submit-btn"
           loading="{{bindingBusy === 'bind'}}"
-          disabled="{{!bindQrText || bindingBusy !== ''}}"
+          disabled="{{isAuthenticated && (!bindQrText || bindingBusy !== '')}}"
           bindtap="handleSubmitBindQr"
         >
           <image wx:if="{{bindingBusy !== 'bind'}}" class="btn-ico" src="{{icons.linkWhite}}" mode="aspectFit" />
-          <text>提交绑定</text>
+          <text>{{isAuthenticated ? '提交绑定' : '登录后绑定'}}</text>
         </button>
       </block>
     </view>
@@ -410,15 +426,9 @@
       <!-- 水鱼面板 -->
       <view class="prober-panel">
         <view class="prober-head">
-          <view
-            class="prober-link"
-            data-url="https://www.diving-fish.com/maimaidx/prober/"
-            data-name="水鱼查分器"
-            bindtap="onCopyProberUrl"
-          >
+          <view class="prober-link">
             <image class="prober-logo" src="/assets/icons/prober-diving-fish.png" mode="aspectFit" />
             <text class="prober-title">水鱼查分器</text>
-            <image class="prober-ext-ico" src="{{icons.externalLinkBlue}}" mode="aspectFit" />
           </view>
           <text class="light-pill {{hasDivingFish ? 'pill-teal' : 'pill-gray'}}">{{hasDivingFish ? '已配置' : '未配置'}}</text>
         </view>
@@ -437,72 +447,25 @@
         </view>
 
         <view wx:else class="prober-edit">
-          <view class="mantine-tabs">
-            <view
-              class="mantine-tab {{dfMode === 'token' ? 'active' : ''}}"
-              data-mode="token"
-              bindtap="switchDfMode"
-            >Token</view>
-            <view
-              class="mantine-tab {{dfMode === 'login' ? 'active' : ''}}"
-              data-mode="login"
-              bindtap="switchDfMode"
-            >账号密码</view>
+          <view class="prober-input-shell">
+            <image class="input-left-ico" src="{{icons.key}}" mode="aspectFit" />
+            <input
+              class="prober-input-inner"
+              password
+              placeholder="输入 import token"
+              value="{{dfTokenInput}}"
+              bindinput="onDfTokenInput"
+            />
           </view>
-
-          <block wx:if="{{dfMode === 'token'}}">
-            <view class="prober-input-shell">
-              <image class="input-left-ico" src="{{icons.key}}" mode="aspectFit" />
-              <input
-                class="prober-input-inner"
-                password
-                placeholder="输入 import token"
-                value="{{dfTokenInput}}"
-                bindinput="onDfTokenInput"
-              />
-            </view>
-            <view class="prober-btn-row">
-              <button wx:if="{{hasDivingFish}}" class="btn-default prober-half-btn" bindtap="cancelEditDf">取消</button>
-              <button
-                class="btn-outline-blue prober-half-btn"
-                loading="{{exportingTarget === 'diving-fish'}}"
-                disabled="{{!dfTokenInput || exportingTarget !== ''}}"
-                bindtap="handleSaveAndExportDf"
-              >保存并更新</button>
-            </view>
-          </block>
-
-          <block wx:else>
-            <text class="switch-desc">账号密码仅用于单次获取 Import Token，不会被保存。</text>
-            <view class="prober-input-shell">
-              <image class="input-left-ico" src="{{icons.user}}" mode="aspectFit" />
-              <input
-                class="prober-input-inner"
-                placeholder="水鱼账号用户名"
-                value="{{dfUserInput}}"
-                bindinput="onDfUserInput"
-              />
-            </view>
-            <view class="prober-input-shell">
-              <image class="input-left-ico" src="{{icons.password}}" mode="aspectFit" />
-              <input
-                class="prober-input-inner"
-                password
-                placeholder="水鱼账号密码"
-                value="{{dfPassInput}}"
-                bindinput="onDfPassInput"
-              />
-            </view>
-            <view class="prober-btn-row">
-              <button wx:if="{{hasDivingFish}}" class="btn-default prober-half-btn" bindtap="cancelEditDf">取消</button>
-              <button
-                class="btn-outline-blue prober-half-btn"
-                loading="{{exportingTarget === 'diving-fish'}}"
-                disabled="{{!dfUserInput || !dfPassInput || exportingTarget !== ''}}"
-                bindtap="handleLoginAndExportDf"
-              >获取 Token 并更新</button>
-            </view>
-          </block>
+          <view class="prober-btn-row">
+            <button wx:if="{{hasDivingFish}}" class="btn-default prober-half-btn" bindtap="cancelEditDf">取消</button>
+            <button
+              class="btn-outline-blue prober-half-btn"
+              loading="{{exportingTarget === 'diving-fish'}}"
+              disabled="{{isAuthenticated && (!dfTokenInput || exportingTarget !== '')}}"
+              bindtap="handleSaveAndExportDf"
+            >保存并更新</button>
+          </view>
         </view>
       </view>
 
@@ -511,15 +474,9 @@
       <!-- 落雪面板 -->
       <view class="prober-panel">
         <view class="prober-head">
-          <view
-            class="prober-link"
-            data-url="https://maimai.lxns.net/"
-            data-name="落雪查分器"
-            bindtap="onCopyProberUrl"
-          >
+          <view class="prober-link">
             <image class="prober-logo" src="/assets/icons/prober-lxns.png" mode="aspectFit" />
             <text class="prober-title">落雪查分器</text>
-            <image class="prober-ext-ico" src="{{icons.externalLinkBlue}}" mode="aspectFit" />
           </view>
           <text class="light-pill {{hasLxns ? 'pill-teal' : 'pill-gray'}}">{{hasLxns ? '已配置' : '未配置'}}</text>
         </view>
@@ -553,7 +510,7 @@
             <button
               class="btn-outline-blue prober-half-btn"
               loading="{{exportingTarget === 'lxns'}}"
-              disabled="{{!lxnsTokenInput || exportingTarget !== ''}}"
+              disabled="{{isAuthenticated && (!lxnsTokenInput || exportingTarget !== '')}}"
               bindtap="handleSaveAndExportLxns"
             >保存并更新</button>
           </view>

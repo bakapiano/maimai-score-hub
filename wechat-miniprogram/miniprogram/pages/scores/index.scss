@@ -1072,3 +1072,36 @@
 .err-txt { color: var(--msh-red); }
 .mt-8 { margin-top: 12rpx; }
 .mt-12 { margin-top: 20rpx; }
+
+.guest-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 48rpx 28rpx;
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+
+.guest-empty-title {
+  font-size: 29rpx;
+  font-weight: 700;
+  color: var(--msh-text);
+}
+
+.guest-empty-desc {
+  font-size: 24rpx;
+  color: var(--msh-dimmed);
+  line-height: 1.5;
+  margin-bottom: 12rpx;
+}
+
+.guest-empty-btn {
+  width: 260rpx !important;
+  height: 70rpx !important;
+  line-height: 70rpx !important;
+  padding: 0 28rpx !important;
+  margin: 0 !important;
+  font-size: 26rpx !important;
+  border-radius: 14rpx !important;
+}
