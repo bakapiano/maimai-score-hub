@@ -1,0 +1,179 @@
+.export-card {
+  position: relative;
+  width: 100%;
+  height: 290rpx;
+  border-radius: 12rpx;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 2rpx rgba(0, 0, 0, 0.14),
+    0 4rpx 12rpx rgba(0, 0, 0, 0.14);
+}
+
+.export-card.unplayed {
+  opacity: 0.78;
+}
+
+.export-card.dark {
+  box-shadow:
+    0 0 0 2rpx rgba(255, 255, 255, 0.12),
+    0 4rpx 12rpx rgba(0, 0, 0, 0.35);
+}
+
+.export-card-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.export-divider {
+  position: absolute;
+  left: 35.227%;
+  top: 27.4%;
+  width: 61.742%;
+  height: 2rpx;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 2rpx 0 rgba(0, 0, 0, 0.22);
+  z-index: 2;
+}
+
+.export-cover-fallback {
+  position: absolute;
+  left: 4.545%;
+  top: 11.009%;
+  width: 28.409%;
+  height: 68.807%;
+  border-radius: 6rpx;
+  background: rgba(255, 255, 255, 0.24);
+  z-index: 1;
+}
+
+.export-cover {
+  position: absolute;
+  left: 4.545%;
+  top: 11.009%;
+  width: 28.409%;
+  height: 68.807%;
+  border-radius: 6rpx;
+  z-index: 2;
+}
+
+.export-text {
+  position: absolute;
+  left: 35.227%;
+  width: 61.742%;
+  color: #ffffff;
+  font-weight: 800;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  z-index: 3;
+  text-shadow:
+    -2rpx -2rpx 0 #000000,
+    2rpx -2rpx 0 #000000,
+    -2rpx 2rpx 0 #000000,
+    2rpx 2rpx 0 #000000,
+    0 3rpx 4rpx rgba(0, 0, 0, 0.35);
+}
+
+.export-title {
+  top: 9.2%;
+  font-size: 32rpx;
+  line-height: 1.15;
+}
+
+.export-score {
+  top: 29.8%;
+  font-size: 46rpx;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-detail {
+  top: 53.6%;
+  width: 32%;
+  font-size: 28rpx;
+  line-height: 1.15;
+}
+
+.export-dx-score {
+  position: absolute;
+  left: 66.5%;
+  top: 54.4%;
+  width: 30.5%;
+  color: #ffffff;
+  font-size: 25rpx;
+  font-weight: 800;
+  text-align: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  z-index: 3;
+  text-shadow:
+    -2rpx -2rpx 0 #000000,
+    2rpx -2rpx 0 #000000,
+    -2rpx 2rpx 0 #000000,
+    2rpx 2rpx 0 #000000;
+}
+
+.export-music-id {
+  position: absolute;
+  left: 4.545%;
+  top: 82.6%;
+  width: 13.6%;
+  height: 13.5%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2rpx solid currentColor;
+  border-radius: 4rpx;
+  font-size: 19rpx;
+  font-weight: 700;
+  line-height: 1;
+  z-index: 3;
+}
+
+.export-type-badge {
+  position: absolute;
+  left: 19.6%;
+  top: 83%;
+  width: 13.8%;
+  height: 13%;
+  z-index: 3;
+}
+
+.export-rank-badge {
+  position: absolute;
+  left: 34.8%;
+  top: 71.5%;
+  width: 23.8%;
+  height: 25.8%;
+  z-index: 3;
+}
+
+.export-fc-badge {
+  position: absolute;
+  left: 58.3%;
+  top: 70.6%;
+  width: 12.9%;
+  height: 30.5%;
+  z-index: 3;
+}
+
+.export-fs-badge {
+  position: absolute;
+  left: 70.1%;
+  top: 70.6%;
+  width: 12.9%;
+  height: 30.5%;
+  z-index: 3;
+}
+
+.export-dx-star {
+  position: absolute;
+  left: 82.2%;
+  top: 73.4%;
+  width: 17.5%;
+  height: 23.8%;
+  z-index: 3;
+}

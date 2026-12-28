@@ -1,0 +1,51 @@
+.msh-skel-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+  padding: 8rpx 0;
+}
+
+.msh-skel-bar {
+  border-radius: 10rpx;
+  background: linear-gradient(
+    90deg,
+    var(--msh-surface-subtle) 25%,
+    var(--msh-border) 50%,
+    var(--msh-surface-subtle) 75%
+  );
+  background-size: 200% 100%;
+  animation: msh-skel-shimmer 1.3s ease-in-out infinite;
+}
+
+.h-lg {
+  height: 40rpx;
+}
+
+.h-md {
+  height: 28rpx;
+}
+
+.w-45 {
+  width: 45%;
+}
+
+.w-65 {
+  width: 65%;
+}
+
+.w-85 {
+  width: 85%;
+}
+
+.w-100 {
+  width: 100%;
+}
+
+@keyframes msh-skel-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}

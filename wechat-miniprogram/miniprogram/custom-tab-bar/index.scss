@@ -1,0 +1,84 @@
+.ctb-root {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 900;
+  background: #ffffff;
+  border-top: 1rpx solid #e9ecef;
+  padding-bottom: env(safe-area-inset-bottom);
+  box-sizing: border-box;
+}
+
+.ctb-root.is-dark {
+  background: #1a1b1e;
+  border-top-color: #373a40;
+}
+
+.ctb-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 112rpx;
+  padding: 0 24rpx;
+  box-sizing: border-box;
+}
+
+.ctb-item {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4rpx;
+  color: #868e96;
+}
+
+.ctb-root.is-dark .ctb-item {
+  color: #909296;
+}
+
+.ctb-ico {
+  width: 44rpx;
+  height: 44rpx;
+  display: block;
+}
+
+.ctb-txt {
+  font-size: 22rpx;
+  line-height: 1.1;
+  font-weight: 500;
+}
+
+/* Exact per-tab active colors from origin/main AuthedLayout.tsx MobileBottomNav */
+.ctb-item.active-sync {
+  color: #1c7ed6;
+}
+.ctb-root.is-dark .ctb-item.active-sync {
+  color: #4dabf7;
+}
+.ctb-item.active-sync .ctb-txt {
+  font-weight: 700;
+}
+
+.ctb-item.active-scores {
+  color: #ae3ec9;
+}
+.ctb-root.is-dark .ctb-item.active-scores {
+  color: #da77f2;
+}
+.ctb-item.active-scores .ctb-txt {
+  font-weight: 700;
+}
+
+.ctb-item.active-settings {
+  color: #495057;
+}
+.ctb-root.is-dark .ctb-item.active-settings {
+  color: #e9ecef;
+}
+.ctb-item.active-settings .ctb-txt {
+  font-weight: 700;
+}

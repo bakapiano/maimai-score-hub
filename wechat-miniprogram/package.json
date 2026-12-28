@@ -1,0 +1,19 @@
+{
+  "name": "@maimai-score-hub/wechat-miniprogram",
+  "version": "0.2.0",
+  "private": true,
+  "description": "maimai Score Hub Mini Program (Dual-target WeChat + QQ, Native TS + SCSS + Mantine Tokens, Zero Third-Party UI)",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:wechat": "node scripts/build-targets.cjs wechat",
+    "build:qq": "node scripts/build-targets.cjs qq",
+    "build:all": "node scripts/build-targets.cjs all",
+    "verify:dual": "npm run typecheck && node scripts/build-targets.cjs all --verify && node scripts/verify-qq-runtime.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "miniprogram-api-typings": "^2.8.3-1",
+    "sass": "^1.109.0",
+    "typescript": "^5.7.3"
+  }
+}

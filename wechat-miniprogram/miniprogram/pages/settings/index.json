@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "网站设置",
+  "usingComponents": {
+    "msh-popup": "/components/msh-popup/index"
+  }
+}

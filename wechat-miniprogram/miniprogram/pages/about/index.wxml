@@ -1,0 +1,110 @@
+<view class="about-root {{themeClass}}">
+  <view class="page-wrap">
+    <!-- 品牌卡 -->
+    <view class="card">
+      <view class="brand-row">
+        <image class="brand-logo-img" src="/assets/brand-logo.png" mode="aspectFill" />
+        <view class="brand-info">
+          <text class="brand-title">maimai score hub</text>
+          <text class="brand-sub">舞萌 DX 成绩同步与查询 · Made by Bakapiano</text>
+        </view>
+      </view>
+
+      <view class="divider"></view>
+
+      <text class="sec-kicker">作者与联系</text>
+      <view class="contact-list">
+        <view class="contact-tile" data-label="GitHub 仓库" data-value="https://github.com/bakapiano/maimai-score-hub" bindtap="onCopy">
+          <view class="tile-left">
+            <view class="tile-icon icon-gray">
+              <image class="tile-svg" src="{{isDark ? icons.brandGithubDark : icons.brandGithub}}" mode="aspectFit" />
+            </view>
+            <view class="tile-copy">
+              <text class="tile-label">GitHub</text>
+              <text class="tile-val">bakapiano/maimai-score-hub</text>
+            </view>
+          </view>
+          <image class="copy-ico" src="{{icons.copy}}" mode="aspectFit" />
+        </view>
+
+        <view class="contact-tile" data-label="Bilibili UID" data-value="919174" bindtap="onCopy">
+          <view class="tile-left">
+            <view class="tile-icon icon-blue">
+              <image class="tile-svg" src="{{icons.brandBilibiliBlue}}" mode="aspectFit" />
+            </view>
+            <view class="tile-copy">
+              <text class="tile-label">Bilibili</text>
+              <text class="tile-val">UID 919174</text>
+            </view>
+          </view>
+          <image class="copy-ico" src="{{icons.copy}}" mode="aspectFit" />
+        </view>
+
+        <view class="contact-tile" data-label="作者 QQ" data-value="2514965141" bindtap="onCopy">
+          <view class="tile-left">
+            <view class="tile-icon icon-teal">
+              <image class="tile-svg" src="{{icons.brandQqCyan}}" mode="aspectFit" />
+            </view>
+            <view class="tile-copy">
+              <text class="tile-label">作者 QQ</text>
+              <text class="tile-val">2514965141</text>
+            </view>
+          </view>
+          <image class="copy-ico" src="{{icons.copy}}" mode="aspectFit" />
+        </view>
+      </view>
+    </view>
+
+    <!-- 交流群卡（真实 CDN 二维码） -->
+    <view class="card">
+      <view class="card-head">
+        <view class="head-icon">
+          <image class="head-svg" src="{{isDark ? icons.usersDark : icons.users}}" mode="aspectFit" />
+        </view>
+        <text class="head-title">交流群</text>
+      </view>
+
+      <view class="group-list">
+        <view class="group-tile">
+          <view class="group-head-row" data-label="用户交流群号" data-value="1098992498" bindtap="onCopy">
+            <view class="tile-left">
+              <view class="tile-icon icon-teal">
+                <image class="tile-svg" src="{{icons.brandQqCyan}}" mode="aspectFit" />
+              </view>
+              <view class="tile-copy">
+                <text class="tile-val">用户交流群</text>
+                <text class="tile-label">QQ 群 1098992498</text>
+              </view>
+            </view>
+            <image class="copy-ico" src="{{icons.copy}}" mode="aspectFit" />
+          </view>
+          <view class="qr-frame" data-url="{{userGroupQr}}" bindtap="onPreviewQr">
+            <image class="group-qr-img" src="{{userGroupQr}}" mode="widthFix" lazy-load />
+            <text class="qr-tip">点击预览原图</text>
+          </view>
+        </view>
+
+        <view class="group-tile">
+          <view class="group-head-row" data-label="开发交流群号" data-value="850526534" bindtap="onCopy">
+            <view class="tile-left">
+              <view class="tile-icon icon-orange">
+                <image class="tile-svg" src="{{icons.brandQqOrange}}" mode="aspectFit" />
+              </view>
+              <view class="tile-copy">
+                <text class="tile-val">开发交流群</text>
+                <text class="tile-label">QQ 群 850526534</text>
+              </view>
+            </view>
+            <image class="copy-ico" src="{{icons.copy}}" mode="aspectFit" />
+          </view>
+          <view class="qr-frame" data-url="{{devGroupQr}}" bindtap="onPreviewQr">
+            <image class="group-qr-img" src="{{devGroupQr}}" mode="widthFix" lazy-load />
+            <text class="qr-tip">点击预览原图</text>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <view class="about-foot">maimai score hub · 微信小程序端（对齐 origin/main）</view>
+  </view>
+</view>

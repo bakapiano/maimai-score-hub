@@ -1,0 +1,998 @@
+<view class="scores-root {{themeClass}}">
+  <!-- 顶部主站同款贴地底线 5 Sub-Tabs：B50 | 等级 | 版本 | 历史 | 全部 -->
+  <view class="top-tabs-sticky">
+    <view class="mantine-line-tabs">
+      <view class="line-tab {{activeTab === 'best' ? 'active' : ''}}" data-tab="best" bindtap="onTapScoreTab">B50</view>
+      <view class="line-tab {{activeTab === 'levels' ? 'active' : ''}}" data-tab="levels" bindtap="onTapScoreTab">等级</view>
+      <view class="line-tab {{activeTab === 'versions' ? 'active' : ''}}" data-tab="versions" bindtap="onTapScoreTab">版本</view>
+      <view class="line-tab {{activeTab === 'history' ? 'active' : ''}}" data-tab="history" bindtap="onTapScoreTab">历史</view>
+      <view class="line-tab {{activeTab === 'all' ? 'active' : ''}}" data-tab="all" bindtap="onTapScoreTab">全部</view>
+    </view>
+  </view>
+
+  <view class="page-wrap">
+    <!-- 已导出图片预览条 -->
+    <view wx:if="{{exportedImagePath}}" class="card preview-card">
+      <view class="preview-head">
+        <text class="preview-title">已导出 {{exportedLabel}}</text>
+        <view class="preview-acts">
+          <text class="act-link" bindtap="previewExportedImage">全屏</text>
+          <text class="act-link primary" bindtap="saveExportedToAlbum">保存相册</text>
+        </view>
+      </view>
+      <image class="preview-img" src="{{exportedImagePath}}" mode="widthFix" bindtap="previewExportedImage" />
+    </view>
+
+    <!-- 加载骨架 -->
+    <view wx:if="{{loading}}" class="card">
+      <msh-skeleton loading="{{true}}" />
+    </view>
+
+    <!-- ==================== TAB 1: B50 (1:1 origin/main Best50Tab.tsx) ==================== -->
+    <block wx:elif="{{activeTab === 'best'}}">
+      <view class="sub-topbar">
+        <text class="sub-title">Best 50</text>
+        <view class="sub-controls">
+          <view class="mantine-seg">
+            <view
+              class="mantine-seg-item {{b50ViewMode === 'export' ? 'active' : ''}}"
+              data-mode="export"
+              bindtap="onSwitchB50Mode"
+            >
+              <image class="seg-ico" src="{{isDark ? icons.rectangleDark : icons.rectangle}}" mode="aspectFit" />
+              <text>卡片</text>
+            </view>
+            <view
+              class="mantine-seg-item {{b50ViewMode === 'cards' ? 'active' : ''}}"
+              data-mode="cards"
+              bindtap="onSwitchB50Mode"
+            >
+              <image class="seg-ico" src="{{isDark ? icons.layoutGridDark : icons.layoutGrid}}" mode="aspectFit" />
+              <text>单图</text>
+            </view>
+          </view>
+          <button
+            class="btn-default sm-btn"
+            loading="{{exporting}}"
+            disabled="{{exporting}}"
+            bindtap="handleExportImage"
+          >
+            <image class="btn-ico" src="{{isDark ? icons.downloadDark : icons.download}}" mode="aspectFit" />
+            <text>导出图片</text>
+          </button>
+        </view>
+      </view>
+
+      <!-- 主站 origin/main 1:1 Best50RatingCard (蓝->紫渐变数字, 无多余副标题, radius=sm 徽章, max ~ min) -->
+      <view class="card rating-card">
+        <view class="rating-row">
+          <view class="rating-left">
+            <view class="rating-kicker-row">
+              <image class="rating-trophy-ico" src="{{icons.trophyDimmed}}" mode="aspectFit" />
+              <text class="rating-kicker">RATING</text>
+            </view>
+            <text class="rating-total">{{displayRating}}</text>
+          </view>
+          <view class="rating-right">
+            <view class="rating-col">
+              <text class="rating-col-lbl">B35</text>
+              <view class="rt-badge rt-blue">{{oldSum}}</view>
+              <text class="rating-range">{{oldRangeText}}</text>
+            </view>
+            <view class="rating-col">
+              <text class="rating-col-lbl">B15</text>
+              <view class="rt-badge rt-teal">{{newSum}}</view>
+              <text class="rating-range">{{newRangeText}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 卡片模式 (Best50ExportStyleView) -->
+      <block wx:if="{{b50ViewMode === 'export'}}">
+        <view class="b50-sec">
+          <view class="b50-sec-head">
+            <text class="b50-sec-title">现版本 Best 15</text>
+            <text class="b50-sec-rt">Rating: {{newSum}}</text>
+          </view>
+          <view wx:if="{{newTop.length === 0}}" class="empty-sub">暂无新曲成绩</view>
+          <view wx:else class="export-list">
+            <msh-export-score-card wx:for="{{newTop}}" wx:key="key" item="{{item}}" dark="{{isDark}}" bind:select="onSelectScore" />
+          </view>
+        </view>
+
+        <view class="b50-sec">
+          <view class="b50-sec-head">
+            <text class="b50-sec-title">旧版本 Best 35</text>
+            <text class="b50-sec-rt">Rating: {{oldSum}}</text>
+          </view>
+          <view wx:if="{{oldTop.length === 0}}" class="empty-sub">暂无旧曲成绩</view>
+          <view wx:else class="export-list">
+            <msh-export-score-card wx:for="{{oldTop}}" wx:key="key" item="{{item}}" dark="{{isDark}}" bind:select="onSelectScore" />
+          </view>
+        </view>
+      </block>
+
+      <!-- 单图模式 (CompactMusicScoreCard) -->
+      <block wx:else>
+        <view class="b50-sec">
+          <view class="b50-sec-head">
+            <text class="b50-sec-title">现版本 Best 15</text>
+          </view>
+          <view class="compact-grid">
+            <view wx:for="{{newTop}}" wx:key="key" class="compact-cell">
+              <msh-compact-score-card item="{{item}}" bind:select="onSelectScore" />
+            </view>
+          </view>
+        </view>
+
+        <view class="sec-divider"></view>
+
+        <view class="b50-sec">
+          <view class="b50-sec-head">
+            <text class="b50-sec-title">旧版本 Best 35</text>
+          </view>
+          <view class="compact-grid">
+            <view wx:for="{{oldTop}}" wx:key="key" class="compact-cell">
+              <msh-compact-score-card item="{{item}}" bind:select="onSelectScore" />
+            </view>
+          </view>
+        </view>
+      </block>
+    </block>
+
+    <!-- ==================== TAB 2: 等级 (1:1 origin/main LevelScoresTab.tsx) ==================== -->
+    <block wx:elif="{{activeTab === 'levels'}}">
+      <view class="sub-topbar">
+        <text class="sub-title">按定数查看</text>
+        <view class="sub-controls">
+          <button
+            class="btn-default sm-btn btn-outline-filter"
+            bindtap="openLevelFilter"
+          >
+            <image class="btn-ico" src="{{icons.filterBlue}}" mode="aspectFit" />
+            <text>筛选</text>
+          </button>
+          <button class="btn-default sm-btn" loading="{{exporting}}" bindtap="handleExportImage">
+            <image class="btn-ico" src="{{isDark ? icons.downloadDark : icons.download}}" mode="aspectFit" />
+            <text>导出图片</text>
+          </button>
+        </view>
+      </view>
+
+      <!-- 主站 1:1 左 < + 灰轨连续 SegmentedControl（蓝字/蓝块白字）+ 右 > -->
+      <view wx:if="{{levelKeys.length > 0}}" class="level-selector-row">
+        <view
+          class="lvl-step-btn {{canLevelLeft ? '' : 'disabled'}}"
+          bindtap="onStepLevelLeft"
+        >
+          <image class="lvl-step-ico" src="{{icons.chevronLeftBlue}}" mode="aspectFit" />
+        </view>
+        <scroll-view
+          class="level-seg-scroller"
+          scroll-x
+          enable-flex
+          show-scrollbar="{{false}}"
+          scroll-with-animation
+          scroll-into-view="{{levelScrollTarget}}"
+        >
+          <view class="level-seg-track">
+            <view
+              wx:for="{{levelKeys}}"
+              wx:key="*this"
+              id="lvl-{{index}}"
+              class="level-seg-item {{selectedLevel === item ? 'active' : ''}}"
+              data-level="{{item}}"
+              bindtap="onSelectLevel"
+            >{{item}}</view>
+          </view>
+        </scroll-view>
+        <view
+          class="lvl-step-btn {{canLevelRight ? '' : 'disabled'}}"
+          bindtap="onStepLevelRight"
+        >
+          <image class="lvl-step-ico" src="{{icons.chevronRightBlue}}" mode="aspectFit" />
+        </view>
+      </view>
+
+      <!-- 主站 1:1 ScoreSummaryCard (真实评级/FC/FS图 + count/total + 蓝圆+/− + 均分) -->
+      <msh-score-summary
+        wx:if="{{levelSummary}}"
+        mode="card"
+        summary="{{levelSummary}}"
+        filter="{{levelPageFilter}}"
+        bind:filterchange="onLevelPageFilterChange"
+      />
+
+      <view wx:if="{{levelSections.length === 0}}" class="empty-sub">暂无数据</view>
+      <view wx:for="{{levelSections}}" wx:key="key" class="tile-section">
+        <!-- 主站 1:1 ScoreSectionSummary (14.9 (12) + 紧凑统计块 + 蓝圆+/−) -->
+        <msh-score-summary
+          mode="section"
+          title="{{item.title}}"
+          summary="{{item.summary}}"
+          filter="{{item.filter}}"
+          data-section="{{item.key}}"
+          bind:filterchange="onLevelSectionFilterChange"
+        />
+        <!-- 主站 1:1 MinimalMusicScoreCard (居中描边评级图 / 黑半透金字分数 + FC/FS图标及白圈空槽) -->
+        <view class="minimal-grid">
+          <view
+            wx:for="{{item.items}}"
+            wx:for-item="tile"
+            wx:key="key"
+            class="minimal-tile"
+            style="border-color: {{tile.levelColor}}; background-color: {{tile.levelColor}};"
+            data-item="{{tile.detailItem}}"
+            bindtap="onTapTile"
+          >
+            <view class="minimal-inner">
+              <image class="minimal-cover" src="{{tile.coverUrl}}" mode="aspectFill" lazy-load />
+              <view class="minimal-overlay">
+                <block wx:if="{{levelShowScore}}">
+                  <view wx:if="{{levelDisplayMode === 'rank'}}" class="min-rank-box">
+                    <image wx:if="{{tile.rankAsset}}" class="min-rank-img" src="{{tile.rankAsset}}" mode="aspectFit" />
+                  </view>
+                  <text wx:else class="min-score-gold">{{tile.scoreShort}}</text>
+                </block>
+                <view wx:if="{{levelShowFc || levelShowFs}}" class="min-status-row">
+                  <view wx:if="{{levelShowFc}}" class="min-st-slot">
+                    <image wx:if="{{tile.fcAsset}}" class="min-st-img" src="{{tile.fcAsset}}" mode="aspectFit" />
+                    <view wx:else class="min-empty-dot"></view>
+                  </view>
+                  <view wx:if="{{levelShowFs}}" class="min-st-slot">
+                    <image wx:if="{{tile.fsAsset}}" class="min-st-img" src="{{tile.fsAsset}}" mode="aspectFit" />
+                    <view wx:else class="min-empty-dot"></view>
+                  </view>
+                </view>
+              </view>
+            </view>
+          </view>
+        </view>
+        <view wx:if="{{index < levelSections.length - 1}}" class="dashed-divider"></view>
+      </view>
+    </block>
+
+    <!-- ==================== TAB 3: 版本 (1:1 origin/main PlateSummaryCard + PlateGridView) ==================== -->
+    <block wx:elif="{{activeTab === 'versions'}}">
+      <view class="sub-topbar">
+        <text class="sub-title">按版本查看</text>
+        <view class="sub-controls">
+          <button
+            class="btn-default sm-btn btn-outline-filter"
+            bindtap="openVersionFilter"
+          >
+            <image class="btn-ico" src="{{icons.filterBlue}}" mode="aspectFit" />
+            <text>筛选</text>
+          </button>
+          <button
+            class="btn-default sm-btn"
+            loading="{{exporting}}"
+            disabled="{{platePlan === 'bazhe'}}"
+            bindtap="handleExportImage"
+          >
+            <image class="btn-ico" src="{{isDark ? icons.downloadDark : icons.download}}" mode="aspectFit" />
+            <text>导出图片</text>
+          </button>
+        </view>
+      </view>
+
+      <!-- 主站 1:1 PlateSummaryCard (官方版本 Logo + 代数 Badge + 牌种图标切换 + 官方牌子横幅) -->
+      <view wx:if="{{currentVersionMeta}}" class="plate-sheet {{plateEarned ? 'earned' : ''}}">
+        <view class="plate-top">
+          <view class="plate-switch-btn" bindtap="openVersionModal">
+            <view wx:if="{{currentVersionMeta.logoUrl}}" class="plate-logo-box">
+              <image class="plate-logo-img" src="{{currentVersionMeta.logoUrl}}" mode="aspectFit" />
+            </view>
+            <view wx:else class="plate-logo-fallback" style="background: {{currentVersionMeta.badgeGradient}};">
+              <text>{{currentVersionMeta.legacyLabel}}</text>
+            </view>
+            <text class="plate-ver-title">{{currentVersionMeta.title}}</text>
+            <text wx:if="{{currentVersionMeta.eraTag}}" class="plate-era-badge">{{currentVersionMeta.eraTag}}</text>
+            <image class="plate-chevron" src="{{icons.chevronDown}}" mode="aspectFit" />
+          </view>
+
+          <view class="plate-plans" style="grid-template-columns: repeat({{planButtons.length}}, minmax(0, 1fr));">
+            <view
+              wx:for="{{planButtons}}"
+              wx:key="plan"
+              class="plate-plan-btn {{item.active ? 'active' : ''}}"
+              data-plan="{{item.plan}}"
+              bindtap="onSelectPlatePlan"
+            >
+              <view class="plate-plan-top">
+                <image class="plate-plan-ico" src="{{item.iconAsset}}" mode="aspectFit" />
+                <text class="plate-plan-name">{{item.title}}</text>
+              </view>
+              <text class="plate-plan-pct {{item.achieved ? 'done' : ''}}">{{item.percentText}}</text>
+              <view wx:if="{{item.active}}" class="plate-plan-bar"></view>
+            </view>
+          </view>
+        </view>
+
+        <view class="plate-body">
+          <view wx:if="{{activePlates.length > 0}}" class="plate-art-list">
+            <view wx:for="{{activePlates}}" wx:key="id" class="plate-art-box">
+              <image
+                class="plate-art-img"
+                src="{{item.imageUrl}}"
+                mode="aspectFill"
+              />
+            </view>
+          </view>
+          <view class="plate-stats">
+            <view class="plate-summary-line">
+              <view class="plate-remain">
+                <text wx:if="{{plateEarned}}" class="plate-done-txt">✓ 已达成</text>
+                <block wx:else>
+                  <text>还差 </text>
+                  <text class="plate-remain-num">{{plateRemainCount}}</text>
+                  <text> 谱</text>
+                </block>
+              </view>
+              <text class="plate-figures">{{plateCompletedCount}} / {{plateTotalCount}}</text>
+            </view>
+            <view class="plate-total-track">
+              <view class="plate-total-fill {{plateEarned ? 'done' : ''}}" style="width: {{plateProgressPct}}%;"></view>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 主站 1:1 PlateGridView -->
+      <view wx:if="{{versionSections.length === 0}}" class="empty-sub">当前版本与筛选下暂无谱面</view>
+      <view wx:for="{{versionSections}}" wx:key="key" class="plate-lvl-sec">
+        <view class="plate-lvl-head">
+          <text class="plate-lvl-title">{{item.levelKey}}</text>
+          <text class="plate-lvl-cnt">({{item.count}})</text>
+        </view>
+        <view class="plate-grid">
+          <view
+            wx:for="{{item.items}}"
+            wx:for-item="tile"
+            wx:key="key"
+            class="plate-tile"
+            style="border-color: {{tile.levelColor}};"
+            data-item="{{tile.detailItem}}"
+            bindtap="onTapTile"
+          >
+            <image
+              class="plate-tile-cover {{tile.completed ? 'completed' : ''}}"
+              src="{{tile.coverUrl}}"
+              mode="aspectFill"
+              lazy-load
+            />
+            <!-- 已达成：暗化封面 + 居中评级/FC/AP/FDX 真实徽章 -->
+            <view wx:if="{{tile.completed && tile.plateBadgeAsset}}" class="plate-tile-badge-wrap">
+              <image
+                class="plate-tile-badge {{tile.plateBadgeIsRank ? 'is-rank' : ''}} {{tile.plateBadgeExceeded ? 'exceeded' : ''}}"
+                src="{{tile.plateBadgeAsset}}"
+                mode="aspectFit"
+              />
+            </view>
+            <!-- 未达成：将/覇者底部金色分数条 或 极/神/舞舞右下深色圆标 -->
+            <view wx:elif="{{!tile.completed && tile.todoStatusAsset}}" class="plate-todo-status">
+              <image class="plate-todo-ico" src="{{tile.todoStatusAsset}}" mode="aspectFit" />
+            </view>
+            <view wx:elif="{{!tile.completed && tile.todoScoreLabel}}" class="plate-todo-score-bar">
+              <text class="plate-todo-score">{{tile.todoScoreLabel}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{hiddenLowLevelCount > 0}}" class="load-all-levels-btn" bindtap="onExpandAllVersionLevels">
+        <text>加载全部等级</text>
+        <image class="load-all-ico" src="{{icons.chevronDownBlue}}" mode="aspectFit" />
+      </view>
+    </block>
+
+    <!-- ==================== TAB 4: 历史 (1:1 origin/main ScoreHistoryTab.tsx) ==================== -->
+    <block wx:elif="{{activeTab === 'history'}}">
+      <view class="sub-topbar">
+        <view class="date-trigger-btn" bindtap="openHistoryCalendar">
+          <image class="btn-ico" src="{{isDark ? icons.calendarDark : icons.calendar}}" mode="aspectFit" />
+          <text class="date-trigger-txt">{{historyDateLabel}}</text>
+          <image class="date-trigger-chev" src="{{icons.chevronDown}}" mode="aspectFit" />
+        </view>
+
+        <view class="sub-controls">
+          <button
+            class="btn-default sm-btn {{historyKeyOnly ? 'btn-active-filter' : ''}}"
+            bindtap="openHistoryFilter"
+          >
+            <image class="btn-ico" src="{{isDark ? icons.settingsDark : icons.settings}}" mode="aspectFit" />
+            <text>设置</text>
+          </button>
+          <button
+            class="btn-default sm-btn"
+            loading="{{exporting}}"
+            disabled="{{!selectedHistoryDay || historyCards.length === 0}}"
+            bindtap="handleExportImage"
+          >
+            <image class="btn-ico" src="{{isDark ? icons.downloadDark : icons.download}}" mode="aspectFit" />
+            <text>导出图片</text>
+          </button>
+        </view>
+      </view>
+
+      <msh-heatmap
+        wx:if="{{historyDays.length > 0}}"
+        days="{{historyDays}}"
+        selectedDay="{{selectedHistoryDay}}"
+        dayStartHour="{{historyDayStartHour}}"
+        weeksCount="{{22}}"
+        hideFooter="{{false}}"
+        bind:selectday="onHeatmapSelectDay"
+      />
+
+      <view wx:if="{{historyLoading}}" class="empty-sub">正在加载当日推分记录...</view>
+      <view wx:elif="{{historyError}}" class="empty-sub err-txt">{{historyError}}</view>
+      <view wx:elif="{{historyCards.length === 0}}" class="empty-sub">当日暂无成绩变化记录</view>
+
+      <view wx:else class="history-list">
+        <view
+          wx:for="{{historyCards}}"
+          wx:key="id"
+          class="hist-split-card"
+          data-item="{{item.detailItem}}"
+          bindtap="onTapTile"
+        >
+          <view
+            class="hist-hero-colored"
+            style="background: linear-gradient(135deg, rgba(255,255,255,0.12), transparent 55%), {{item.levelColor}};"
+          >
+            <image class="hist-cover-sq" src="{{item.coverUrl}}" mode="aspectFill" lazy-load />
+            <view class="hist-main">
+              <view class="hist-title-bar">
+                <text class="hist-title-stroke">{{item.title}}</text>
+              </view>
+              <view class="hist-metric-row">
+                <text class="hist-score-stroke">{{item.afterScore}}</text>
+                <text wx:if="{{item.scoreDeltaText}}" class="hist-delta-yellow">({{item.scoreDeltaText}})</text>
+                <view wx:if="{{item.rankAsset}}" class="hist-status-grp hist-rank-grp">
+                  <block wx:if="{{item.rankChanged}}">
+                    <image class="hist-rank-img" src="{{item.beforeRankAsset}}" mode="aspectFit" />
+                    <text class="hist-arrow">→</text>
+                  </block>
+                  <image class="hist-rank-img" src="{{item.rankAsset}}" mode="aspectFit" />
+                </view>
+              </view>
+              <view class="hist-metric-row hist-dx-row">
+                <text class="hist-dx-stroke">{{item.afterDx}}</text>
+                <text wx:if="{{item.dxDeltaText}}" class="hist-delta-yellow">({{item.dxDeltaText}})</text>
+                <view wx:if="{{item.dxStarAsset}}" class="hist-status-grp">
+                  <block wx:if="{{item.dxStarChanged}}">
+                    <image class="hist-star-img" src="{{item.beforeDxStarAsset}}" mode="aspectFit" />
+                    <text class="hist-arrow">→</text>
+                  </block>
+                  <image class="hist-star-img" src="{{item.dxStarAsset}}" mode="aspectFit" />
+                </view>
+                <view wx:if="{{item.fcAsset || item.fsAsset}}" class="hist-cur-statuses">
+                  <view wx:if="{{item.fcAsset}}" class="hist-st-change">
+                    <block wx:if="{{item.fcChanged}}">
+                      <image wx:if="{{item.beforeFcAsset}}" class="hist-st-ico" src="{{item.beforeFcAsset}}" mode="aspectFit" />
+                      <view wx:else class="hist-empty-dot"></view>
+                      <text class="hist-arrow">→</text>
+                    </block>
+                    <image class="hist-st-ico" src="{{item.fcAsset}}" mode="aspectFit" />
+                  </view>
+                  <view wx:if="{{item.fsAsset}}" class="hist-st-change">
+                    <block wx:if="{{item.fsChanged}}">
+                      <image wx:if="{{item.beforeFsAsset}}" class="hist-st-ico" src="{{item.beforeFsAsset}}" mode="aspectFit" />
+                      <view wx:else class="hist-empty-dot"></view>
+                      <text class="hist-arrow">→</text>
+                    </block>
+                    <image class="hist-st-ico" src="{{item.fsAsset}}" mode="aspectFit" />
+                  </view>
+                </view>
+              </view>
+            </view>
+          </view>
+
+          <view class="hist-foot-bar">
+            <view class="hist-foot-left">
+              <image class="hist-type-ico" src="{{item.typeAsset}}" mode="aspectFit" />
+              <text class="hist-id-outline" style="color: {{item.idColor}}; border-color: {{item.idColor}};">#{{item.musicId}}</text>
+              <text class="hist-rt-dark">{{item.levelText}} → {{item.afterRating}}{{item.ratingDeltaText ? ' (' + item.ratingDeltaText + ')' : ''}}</text>
+            </view>
+            <view class="hist-foot-right">
+              <text wx:if="{{item.isNew}}" class="hist-new-pill">NEW</text>
+              <text class="hist-time">{{item.timeText}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- ==================== TAB 5: 全部 (1:1 origin/main AllScoresTab.tsx) ==================== -->
+    <block wx:else>
+      <!-- 顶部工具条：左侧可点视图切换 + 右侧 [卡片|表格] + 导出图片 -->
+      <view class="sub-topbar">
+        <view class="view-switcher-btn" bindtap="openAllViewMenu">
+          <text class="view-switcher-title">{{allActiveViewName}}</text>
+          <view class="view-switcher-chev {{allViewMenuVisible ? 'open' : ''}}">
+            <image class="chev-xs" src="{{allViewMenuVisible ? icons.chevronDownBlue : icons.chevronDown}}" mode="aspectFit" />
+          </view>
+        </view>
+        <view class="sub-controls">
+          <view class="mantine-seg">
+            <view
+              class="mantine-seg-item {{allDisplayMode === 'cards' ? 'active' : ''}}"
+              data-mode="cards"
+              bindtap="onSwitchAllDisplayMode"
+            >
+              <image class="seg-ico" src="{{isDark ? icons.rectangleDark : icons.rectangle}}" mode="aspectFit" />
+              <text>卡片</text>
+            </view>
+            <view
+              class="mantine-seg-item {{allDisplayMode === 'table' ? 'active' : ''}}"
+              data-mode="table"
+              bindtap="onSwitchAllDisplayMode"
+            >
+              <image class="seg-ico" src="{{isDark ? icons.tableDark : icons.table}}" mode="aspectFit" />
+              <text>表格</text>
+            </view>
+          </view>
+          <button
+            class="btn-default sm-btn"
+            disabled="{{allTotalCount === 0}}"
+            bindtap="handleExportImage"
+          >
+            <image class="btn-ico" src="{{isDark ? icons.downloadDark : icons.download}}" mode="aspectFit" />
+            <text>导出</text>
+          </button>
+        </view>
+      </view>
+
+      <!-- 主站 1:1 Compact AppCard AI Command Bar -->
+      <view class="card card-compact ai-bar-card">
+        <view class="ai-bar-row">
+          <view class="ai-input-shell">
+            <image class="ai-spark-ico" src="{{icons.sparklesBlue}}" mode="aspectFit" />
+            <input
+              class="ai-text-input"
+              placeholder="搜歌名/别名或自然语言筛选..."
+              value="{{allQueryDraft}}"
+              confirm-type="search"
+              bindinput="onAllQueryInput"
+              bindfocus="onAllQueryFocus"
+              bindblur="onAllQueryBlur"
+              bindconfirm="onSubmitAllQuery"
+            />
+            <view wx:if="{{allQueryDraft}}" class="ai-clear-btn" bindtap="onClearAllFilters">
+              <image class="ai-clear-ico" src="{{icons.x}}" mode="aspectFit" />
+            </view>
+            <view class="ai-submit-btn" bindtap="onSubmitAllQuery">
+              <image class="ai-submit-ico" src="{{icons.cornerDownLeftBlue}}" mode="aspectFit" />
+            </view>
+          </view>
+          <view
+            class="all-adv-btn {{allFilterOpen || allChips.length > 0 ? 'active' : ''}}"
+            bindtap="onToggleAllFilterPanel"
+          >
+            <image class="btn-ico" src="{{(allFilterOpen || allChips.length > 0) ? icons.filterBlue : (isDark ? icons.filterDark : icons.filter)}}" mode="aspectFit" />
+            <text wx:if="{{allChips.length > 0}}" class="adv-cnt-badge">{{allChips.length}}</text>
+          </view>
+        </view>
+
+        <view wx:if="{{allParseMeta}}" class="parse-meta-line">{{allParseMeta}}</view>
+        <view wx:if="{{allParseError}}" class="parse-meta-line err-txt">{{allParseError}}</view>
+
+        <!-- 聚焦示例词 -->
+        <view wx:if="{{allShowSuggestions && allChips.length === 0}}" class="suggest-strip">
+          <text class="suggest-lbl">示例：</text>
+          <view
+            wx:for="{{allFocusSuggestions}}"
+            wx:key="*this"
+            class="suggest-chip"
+            data-query="{{item}}"
+            bindtap="onTapSuggestion"
+          >{{item}}</view>
+        </view>
+
+        <!-- 已激活条件 Chips -->
+        <view wx:if="{{allChips.length > 0}}" class="active-chips-block">
+          <scroll-view class="chips-scroll" scroll-x show-scrollbar="{{false}}">
+            <view class="chips-inner">
+              <view
+                wx:for="{{allChips}}"
+                wx:key="key"
+                class="cond-chip {{item.isExclude ? 'exc' : ''}}"
+              >
+                <text>{{item.label}}</text>
+                <image class="chip-x-ico" src="{{item.isExclude ? icons.xRed : icons.x}}" data-key="{{item.key}}" bindtap="onRemoveAllChip" mode="aspectFit" />
+              </view>
+            </view>
+          </scroll-view>
+          <view class="chips-action-row">
+            <view class="chips-left-meta">
+              <text class="chips-total">{{allTotalCount}} 张</text>
+              <view class="chips-clear-btn" bindtap="onClearAllFilters">
+                <image class="mini-ico" src="{{icons.trashRed}}" mode="aspectFit" />
+                <text>清空</text>
+              </view>
+            </view>
+            <view class="chips-right-acts">
+              <view class="mini-def-btn" bindtap="onShareAllView">
+                <image class="mini-ico" src="{{icons.share}}" mode="aspectFit" />
+                <text>分享</text>
+              </view>
+              <view class="mini-def-btn" bindtap="openSaveViewModal">
+                <image class="mini-ico" src="{{icons.bookmark}}" mode="aspectFit" />
+                <text>保存视图</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- 主站 1:1 5-Tab 高级筛选面板 (AllScoresFilterPanel) -->
+        <msh-all-filter-panel
+          id="all-filter-panel"
+          wx:if="{{allFilterOpen}}"
+          filter="{{allFilter}}"
+          filterJson="{{allFilterJson}}"
+          availableCategories="{{allAvailableCategories}}"
+          availableVersions="{{allAvailableVersions}}"
+          availableArtists="{{allAvailableArtists}}"
+          availableCharters="{{allAvailableCharters}}"
+          totalMatchedBeforeLimit="{{allTotalBeforeLimit}}"
+          filteredCount="{{allTotalCount}}"
+          columns="{{allColumns}}"
+          isDark="{{isDark}}"
+          bind:change="onAllFilterChange"
+          bind:togglecolumn="onToggleAllColumnEvent"
+          bind:reset="onClearAllFilters"
+          bind:close="onToggleAllFilterPanel"
+        />
+      </view>
+
+      <!-- 主站 1:1 ScoreSummaryCard -->
+      <msh-score-summary wx:if="{{allSummary}}" mode="card" summary="{{allSummary}}" />
+
+      <view wx:if="{{allPageItems.length === 0}}" class="empty-sub">暂无成绩数据。</view>
+
+      <!-- 视图 A：主站 1:1 横向滚动难度染色表格 (AllScoresTableSection) -->
+      <block wx:elif="{{allDisplayMode === 'table'}}">
+        <scroll-view class="mantine-table-scroll" scroll-x enable-flex show-scrollbar="{{true}}">
+          <view class="msh-table">
+            <view class="msh-tr msh-thead">
+              <view wx:if="{{allColumns.cover}}" class="msh-th col-cover">封面</view>
+              <view wx:if="{{allColumns.title}}" class="msh-th col-title sortable" data-sort="title" bindtap="onSortAllHeader">
+                <text>曲名</text>
+                <image class="sort-ico" src="{{allSortBy === 'title' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.category}}" class="msh-th col-sm">分类</view>
+              <view wx:if="{{allColumns.chartType}}" class="msh-th col-xs">类型</view>
+              <view wx:if="{{allColumns.version}}" class="msh-th col-md">谱面版本</view>
+              <view wx:if="{{allColumns.difficulty}}" class="msh-th col-diff sortable" data-sort="detailLevel" bindtap="onSortAllHeader">
+                <text>难度</text>
+                <image class="sort-ico" src="{{allSortBy === 'detailLevel' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.detailLevel}}" class="msh-th col-lvl sortable" data-sort="detailLevel" bindtap="onSortAllHeader">
+                <text>定数</text>
+                <image class="sort-ico" src="{{allSortBy === 'detailLevel' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.charter}}" class="msh-th col-sm">谱师</view>
+              <view wx:if="{{allColumns.score}}" class="msh-th col-score sortable" data-sort="score" bindtap="onSortAllHeader">
+                <text>达成率</text>
+                <image class="sort-ico" src="{{allSortBy === 'score' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.rank}}" class="msh-th col-rank sortable" data-sort="score" bindtap="onSortAllHeader">
+                <text>评级</text>
+                <image class="sort-ico" src="{{allSortBy === 'score' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.fc}}" class="msh-th col-st">FC</view>
+              <view wx:if="{{allColumns.fs}}" class="msh-th col-st">FS</view>
+              <view wx:if="{{allColumns.dxScore}}" class="msh-th col-dx sortable" data-sort="dxScore" bindtap="onSortAllHeader">
+                <text>DX分数</text>
+                <image class="sort-ico" src="{{allSortBy === 'dxScore' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.rating}}" class="msh-th col-rt sortable" data-sort="rating" bindtap="onSortAllHeader">
+                <text>Rating</text>
+                <image class="sort-ico" src="{{allSortBy === 'rating' ? (allSortAsc ? icons.arrowUpBlue : icons.arrowDownBlue) : icons.selector}}" mode="aspectFit" />
+              </view>
+            </view>
+
+            <view
+              wx:for="{{allPageItems}}"
+              wx:key="key"
+              class="msh-tr msh-tbody-row {{item.played ? '' : 'unplayed'}}"
+              style="background-color: {{item.rowTintBg}};"
+              data-item="{{item}}"
+              bindtap="onTapTile"
+            >
+              <view wx:if="{{allColumns.cover}}" class="msh-td col-cover">
+                <image class="tbl-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load />
+              </view>
+              <view wx:if="{{allColumns.title}}" class="msh-td col-title">
+                <text class="tbl-song-title">{{item.title}}</text>
+                <text wx:if="{{item.artist}}" class="tbl-song-artist">{{item.artist}}</text>
+              </view>
+              <view wx:if="{{allColumns.category}}" class="msh-td col-sm">
+                <text class="tbl-xs-txt">{{item.category || '-'}}</text>
+              </view>
+              <view wx:if="{{allColumns.chartType}}" class="msh-td col-xs">
+                <text class="tbl-xs-bold">{{item.typeLabel}}</text>
+              </view>
+              <view wx:if="{{allColumns.version}}" class="msh-td col-md">
+                <text class="tbl-xs-txt">{{item.version || '-'}}</text>
+              </view>
+              <view wx:if="{{allColumns.difficulty}}" class="msh-td col-diff">
+                <text class="tbl-diff-badge" style="background-color: {{item.levelColor}};">{{item.diffName}}</text>
+              </view>
+              <view wx:if="{{allColumns.detailLevel}}" class="msh-td col-lvl">
+                <text class="tbl-lvl-main">{{item.level}}</text>
+                <text class="tbl-lvl-sub">({{item.detailLevelText}})</text>
+              </view>
+              <view wx:if="{{allColumns.charter}}" class="msh-td col-sm">
+                <text class="tbl-xs-txt">{{item.charter || '-'}}</text>
+              </view>
+              <view wx:if="{{allColumns.score}}" class="msh-td col-score">
+                <text wx:if="{{item.played}}" class="tbl-score-txt">{{item.scoreText}}</text>
+                <text wx:else class="tbl-unplayed-badge">未游玩</text>
+              </view>
+              <view wx:if="{{allColumns.rank}}" class="msh-td col-rank">
+                <image wx:if="{{item.played && item.rankAsset}}" class="tbl-rank-img" src="{{item.rankAsset}}" mode="aspectFit" />
+              </view>
+              <view wx:if="{{allColumns.fc}}" class="msh-td col-st">
+                <image wx:if="{{item.played && item.fcAsset}}" class="tbl-st-img" src="{{item.fcAsset}}" mode="aspectFit" />
+                <view wx:else class="tbl-empty-dot"></view>
+              </view>
+              <view wx:if="{{allColumns.fs}}" class="msh-td col-st">
+                <image wx:if="{{item.played && item.fsAsset}}" class="tbl-st-img" src="{{item.fsAsset}}" mode="aspectFit" />
+                <view wx:else class="tbl-empty-dot"></view>
+              </view>
+              <view wx:if="{{allColumns.dxScore}}" class="msh-td col-dx">
+                <text class="tbl-dx-txt">{{item.played ? (item.dxScore || '-') : '-'}}</text>
+              </view>
+              <view wx:if="{{allColumns.rating}}" class="msh-td col-rt">
+                <text class="tbl-rt-txt">{{item.played ? item.rating : '-'}}</text>
+              </view>
+            </view>
+          </view>
+        </scroll-view>
+      </block>
+
+      <!-- 视图 B：B50 样式横版成绩卡片 (AllScoresCardSection) -->
+      <view wx:else class="export-list">
+        <msh-export-score-card wx:for="{{allPageItems}}" wx:key="key" item="{{item}}" dark="{{isDark}}" bind:select="onSelectScore" />
+      </view>
+
+      <!-- 主站 1:1 分页脚栏 -->
+      <view wx:if="{{allTotalCount > 0}}" class="all-pager-footer">
+        <text class="pager-range">{{allRangeStart}} - {{allRangeEnd}} / {{allTotalCount}}</text>
+        <view class="pager-right">
+          <view class="pager-btn {{allPage <= 1 ? 'disabled' : ''}}" bindtap="onPrevPage">
+            <image class="pager-ico" src="{{icons.chevronLeft}}" mode="aspectFit" />
+          </view>
+          <text class="pager-info">{{allPage}} / {{allTotalPages}}</text>
+          <view class="pager-btn {{allPage >= allTotalPages ? 'disabled' : ''}}" bindtap="onNextPage">
+            <image class="pager-ico" src="{{icons.chevronRight}}" mode="aspectFit" />
+          </view>
+          <picker mode="selector" range="{{allPageSizeOptions}}" value="{{allPageSizeIndex}}" bindchange="onPageSizePickerChange">
+            <view class="pager-size-box">
+              <text>每页 {{allPageSize}}</text>
+              <image class="chev-xs" src="{{icons.chevronDown}}" mode="aspectFit" />
+            </view>
+          </picker>
+        </view>
+      </view>
+    </block>
+  </view>
+
+  <!-- ==================== Popups ==================== -->
+
+  <!-- 1. 定数表显示与筛选 (ScoreDisplayFilter 1:1) -->
+  <msh-popup visible="{{levelFilterVisible}}" placement="bottom" bind:visible-change="closeLevelFilter">
+    <view class="filter-sheet {{themeClass}}">
+      <view class="sheet-head">
+        <text class="sheet-title">显示与筛选</text>
+        <text class="sheet-close" bindtap="closeLevelFilter">完成</text>
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">FC 图标</text>
+        <switch checked="{{levelShowFc}}" color="#228be6" bindchange="onToggleLevelFc" />
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">FDX 图标</text>
+        <switch checked="{{levelShowFs}}" color="#228be6" bindchange="onToggleLevelFs" />
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">显示分数</text>
+        <switch checked="{{levelShowScore}}" color="#228be6" bindchange="onToggleLevelScore" />
+      </view>
+      <view wx:if="{{levelShowScore}}" class="sheet-block">
+        <view class="mantine-seg full-seg">
+          <view class="mantine-seg-item {{levelDisplayMode === 'rank' ? 'active' : ''}}" data-mode="rank" bindtap="onSwitchLevelDisplayMode">评级 (SSS+)</view>
+          <view class="mantine-seg-item {{levelDisplayMode === 'score' ? 'active' : ''}}" data-mode="score" bindtap="onSwitchLevelDisplayMode">分数 (100.5%)</view>
+        </view>
+      </view>
+      <view wx:if="{{levelShowScore && levelDisplayMode === 'score'}}" class="sheet-row">
+        <text class="sheet-lbl">小数位数</text>
+        <view class="stepper">
+          <view class="step-btn" data-delta="-1" bindtap="onLevelDecimalStep">−</view>
+          <text class="step-val">{{levelScoreDecimals}}</text>
+          <view class="step-btn" data-delta="1" bindtap="onLevelDecimalStep">+</view>
+        </view>
+      </view>
+      <view class="sheet-block">
+        <text class="sheet-lbl">分数范围</text>
+        <view class="ds-range-row mt-8">
+          <input class="ds-input" type="digit" placeholder="下限 0" value="{{levelScoreMin}}" bindinput="onLevelScoreMinInput" />
+          <text class="ds-sep">~</text>
+          <input class="ds-input" type="digit" placeholder="上限 101" value="{{levelScoreMax}}" bindinput="onLevelScoreMaxInput" />
+        </view>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 2. 版本网格筛选 -->
+  <msh-popup visible="{{versionFilterVisible}}" placement="bottom" bind:visible-change="closeVersionFilter">
+    <view class="filter-sheet {{themeClass}}">
+      <view class="sheet-head">
+        <text class="sheet-title">网格筛选</text>
+        <text class="sheet-close" bindtap="closeVersionFilter">完成</text>
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">显示全部等级</text>
+        <switch checked="{{showAllLevels}}" color="#228be6" bindchange="onToggleShowAllLevels" />
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">隐藏已达成谱面</text>
+        <switch checked="{{hideCompleted}}" color="#228be6" bindchange="onToggleHideCompleted" />
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 3. 主站 1:1 选择版本弹窗 (VersionPlateModal 带全部官方版本 Logo & 牌种进度) -->
+  <msh-popup visible="{{versionModalVisible}}" placement="bottom" bind:visible-change="closeVersionModal">
+    <view class="full-modal-sheet {{themeClass}}">
+      <view class="full-modal-head">
+        <text class="full-modal-title">选择版本</text>
+        <view class="modal-x-btn" bindtap="closeVersionModal">
+          <image class="modal-x-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
+        </view>
+      </view>
+      <scroll-view class="full-modal-scroll" scroll-y show-scrollbar="{{false}}">
+        <view class="ver-modal-list">
+          <view
+            wx:for="{{versionModalOptions}}"
+            wx:key="versionKey"
+            class="ver-modal-card {{item.selected ? 'selected' : ''}}"
+            data-version="{{item.versionKey}}"
+            bindtap="onPickVersionFromModal"
+          >
+            <view class="ver-emblem-box">
+              <image wx:if="{{item.logoUrl}}" class="ver-emblem-img" src="{{item.logoUrl}}" mode="aspectFit" />
+              <view wx:else class="ver-emblem-fallback" style="background: {{item.badgeGradient}};">
+                <text>{{item.legacyLabel}}</text>
+              </view>
+            </view>
+            <view class="ver-card-info">
+              <view class="ver-card-title-row">
+                <text class="ver-card-title">{{item.title}}</text>
+                <text wx:if="{{item.eraTag}}" class="plate-era-badge">{{item.eraTag}}</text>
+              </view>
+              <view class="ver-plan-inline">
+                <text
+                  wx:for="{{item.summaries}}"
+                  wx:for-item="ps"
+                  wx:key="plan"
+                  class="ver-plan-txt {{ps.achieved ? 'done' : ''}}"
+                >{{ps.shortLabel}} {{ps.text}}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+  </msh-popup>
+
+  <!-- 4. 历史日历选择器 (ScoreHistoryDateSelector 1:1) -->
+  <msh-popup visible="{{historyCalVisible}}" placement="bottom" bind:visible-change="closeHistoryCalendar">
+    <view class="filter-sheet {{themeClass}}">
+      <view class="cal-head">
+        <view class="cal-nav-btn" bindtap="onPrevCalMonth">
+          <image class="pager-ico" src="{{icons.chevronLeft}}" mode="aspectFit" />
+        </view>
+        <view class="cal-title-wrap">
+          <text class="cal-title-txt">{{historyCalYear}}年{{historyCalMonth + 1}}月</text>
+          <text class="cal-sub-txt">出勤 {{historyCalMonthPlayDays}} 天</text>
+        </view>
+        <view class="cal-nav-btn" bindtap="onNextCalMonth">
+          <image class="pager-ico" src="{{icons.chevronRight}}" mode="aspectFit" />
+        </view>
+      </view>
+      <view class="cal-weekdays">
+        <text>一</text><text>二</text><text>三</text><text>四</text><text>五</text><text>六</text><text>日</text>
+      </view>
+      <view class="cal-grid">
+        <block wx:for="{{historyCalCells}}" wx:key="index">
+          <view wx:if="{{!item}}" class="cal-cell empty"></view>
+          <view
+            wx:else
+            class="cal-cell heat-{{item.heat}} {{item.selected ? 'selected' : ''}}"
+            data-day="{{item.key}}"
+            bindtap="onPickCalDay"
+          >{{item.date}}</view>
+        </block>
+      </view>
+      <view wx:if="{{historyQuickDays.length > 0}}" class="cal-quick-row">
+        <view
+          wx:for="{{historyQuickDays}}"
+          wx:key="day"
+          class="cal-quick-pill {{item.active ? 'active' : ''}}"
+          data-day="{{item.day}}"
+          bindtap="onPickCalDay"
+        >{{item.label}}</view>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 5. 成绩历史设置 -->
+  <msh-popup visible="{{historyFilterVisible}}" placement="bottom" bind:visible-change="closeHistoryFilter">
+    <view class="filter-sheet {{themeClass}}">
+      <view class="sheet-head">
+        <text class="sheet-title">成绩历史设置</text>
+        <text class="sheet-close" bindtap="closeHistoryFilter">完成</text>
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">合并当日同谱面多次推分</text>
+        <switch checked="{{historyMergeSame}}" color="#228be6" bindchange="onToggleHistoryMerge" />
+      </view>
+      <view class="sheet-row">
+        <text class="sheet-lbl">仅显示关键变化（评级/FC/FS提升）</text>
+        <switch checked="{{historyKeyOnly}}" color="#228be6" bindchange="onToggleHistoryKeyOnly" />
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 6. 切换视图弹窗 (AllScoresTab viewMenuOpen) -->
+  <msh-popup visible="{{allViewMenuVisible}}" placement="bottom" bind:visible-change="closeAllViewMenu">
+    <view class="filter-sheet {{themeClass}}">
+      <view class="sheet-head">
+        <text class="sheet-title">切换视图</text>
+        <text class="sheet-close" bindtap="closeAllViewMenu">完成</text>
+      </view>
+      <view class="view-menu-item {{allChips.length === 0 ? 'active' : ''}}" bindtap="onClearAllFilters">
+        <view>
+          <text class="vm-title">全部成绩</text>
+          <text class="vm-sub">不套用筛选条件</text>
+        </view>
+        <image wx:if="{{allChips.length === 0}}" class="mini-ico" src="{{icons.checkBlue}}" mode="aspectFit" />
+      </view>
+      <view
+        wx:for="{{allSavedViews}}"
+        wx:key="id"
+        class="view-menu-item {{allActiveViewId === item.id ? 'active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="onPickSavedView"
+      >
+        <view>
+          <text class="vm-title">{{item.name}}</text>
+          <text wx:if="{{item.queryText}}" class="vm-sub">{{item.queryText}}</text>
+        </view>
+        <image class="mini-ico" src="{{icons.trashRed}}" data-id="{{item.id}}" catchtap="onDeleteSavedView" mode="aspectFit" />
+      </view>
+      <view wx:if="{{allChips.length > 0 && !allActiveViewId}}" class="btn-secondary save-new-view-btn" bindtap="openSaveViewModal">
+        将当前筛选保存为新视图
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 7. 保存自定义视图 -->
+  <msh-popup visible="{{allSaveModalVisible}}" placement="center" bind:visible-change="closeSaveViewModal">
+    <view class="center-modal {{themeClass}}">
+      <text class="sheet-title">保存自定义视图</text>
+      <input class="ds-input mt-12" placeholder="如 辉代 14+ 未鸟" value="{{allSaveNameDraft}}" bindinput="onSaveNameInput" />
+      <view class="center-modal-btns">
+        <button class="btn-default sm-btn" bindtap="closeSaveViewModal">取消</button>
+        <button class="btn-primary sm-pri-btn" loading="{{allSavingView}}" disabled="{{!allSaveNameDraft}}" bindtap="onConfirmSaveView">保存</button>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 成绩详情全屏弹窗 -->
+  <msh-score-detail-popup id="score-detail-popup" visible="{{detailVisible}}" item="{{selectedScore}}" isDark="{{isDark}}" bind:close="onCloseDetail" />
+</view>

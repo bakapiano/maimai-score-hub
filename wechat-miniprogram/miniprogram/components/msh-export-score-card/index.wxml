@@ -1,0 +1,27 @@
+<view class="export-card {{item.played === false ? 'unplayed' : ''}} {{dark ? 'dark' : ''}}" bindtap="onTap">
+  <view
+    wx:if="{{dark}}"
+    class="export-card-bg"
+    style="background: linear-gradient(180deg, {{item.levelColor}} 0%, {{item.levelColor}} 70.6%, #1a1b1e 70.6%, #25262b 88%, #1a1b1e 100%);"
+  ></view>
+  <view
+    wx:else
+    class="export-card-bg"
+    style="background: linear-gradient(180deg, {{item.levelColor}} 0%, {{item.levelColor}} 70.6%, #ffffff 70.6%, #fafafa 88%, #ffffff 100%);"
+  ></view>
+  <view class="export-divider"></view>
+  <view class="export-cover-fallback"></view>
+  <image class="export-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load />
+
+  <text class="export-text export-title">{{item.title}}</text>
+  <text class="export-text export-score">{{item.played === false ? '未游玩' : item.scoreText}}</text>
+  <text class="export-text export-detail">{{item.detailLevelText}} → {{item.played === false ? '-' : item.rating}}</text>
+  <text wx:if="{{item.dxScore && item.played !== false}}" class="export-dx-score">{{item.dxScore}}</text>
+
+  <view class="export-music-id {{dark ? 'dark' : ''}}" style="color: {{item.idColor}}; border-color: {{item.idColor}};">#{{item.musicId}}</view>
+  <image class="export-type-badge" src="{{item.typeAsset}}" mode="aspectFit" />
+  <image wx:if="{{item.rankAsset && item.played !== false}}" class="export-rank-badge" src="{{item.rankAsset}}" mode="aspectFit" />
+  <image wx:if="{{item.fcAsset && item.played !== false}}" class="export-fc-badge" src="{{item.fcAsset}}" mode="aspectFit" />
+  <image wx:if="{{item.fsAsset && item.played !== false}}" class="export-fs-badge" src="{{item.fsAsset}}" mode="aspectFit" />
+  <image wx:if="{{item.dxStarAsset && item.played !== false}}" class="export-dx-star" src="{{item.dxStarAsset}}" mode="aspectFit" />
+</view>

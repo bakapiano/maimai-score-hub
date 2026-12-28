@@ -1,0 +1,139 @@
+.compact-card {
+  width: 100%;
+  border-radius: 16rpx;
+  border: 6rpx solid transparent;
+  padding: 10rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+  box-sizing: border-box;
+}
+
+.compact-cover-box {
+  position: relative;
+  width: 100%;
+  height: 306rpx;
+  border-radius: 12rpx;
+  overflow: hidden;
+  border: 4rpx solid #ffffff;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.compact-cover {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.compact-diff-pill {
+  position: absolute;
+  top: 10rpx;
+  left: 10rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+  color: #ffffff;
+  font-size: 20rpx;
+  font-weight: 700;
+  box-shadow: 0 2rpx 6rpx rgba(0, 0, 0, 0.25);
+}
+
+.compact-dx-pill {
+  position: absolute;
+  top: 10rpx;
+  right: 10rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+  background: #fd7e14;
+  color: #ffffff;
+  font-size: 20rpx;
+  font-weight: 800;
+}
+
+.compact-rt-pill {
+  position: absolute;
+  bottom: 10rpx;
+  left: 10rpx;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+  background: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  font-size: 20rpx;
+  font-weight: 700;
+}
+
+.compact-status-icons {
+  position: absolute;
+  bottom: 6rpx;
+  right: 6rpx;
+  display: flex;
+  align-items: center;
+}
+
+.compact-status-slot {
+  width: 48rpx;
+  height: 48rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.compact-status-img {
+  width: 46rpx;
+  height: 46rpx;
+}
+
+.empty-status-dot {
+  width: 38rpx;
+  height: 38rpx;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.62);
+  border: 2rpx solid rgba(204, 204, 204, 0.62);
+}
+
+.compact-footer {
+  padding: 2rpx 4rpx 2rpx;
+}
+
+.compact-title {
+  display: block;
+  text-align: center;
+  font-size: 24rpx;
+  font-weight: 800;
+  color: #ffffff;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 2rpx 6rpx rgba(0, 0, 0, 0.48);
+}
+
+.compact-center-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2rpx;
+  pointer-events: none;
+}
+
+.compact-score {
+  font-size: 32rpx;
+  font-weight: 900;
+  color: #ffd43b;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.05;
+  text-shadow:
+    -2rpx -2rpx 0 #2b1800,
+    2rpx -2rpx 0 #2b1800,
+    -2rpx 2rpx 0 #2b1800,
+    2rpx 2rpx 0 #2b1800,
+    0 3rpx 6rpx rgba(0, 0, 0, 0.65);
+}
+
+.compact-rank-img {
+  width: 132rpx;
+  height: 58rpx;
+  display: block;
+  filter: drop-shadow(0 0 2rpx #111) drop-shadow(0 2rpx 6rpx rgba(0, 0, 0, 0.85));
+}

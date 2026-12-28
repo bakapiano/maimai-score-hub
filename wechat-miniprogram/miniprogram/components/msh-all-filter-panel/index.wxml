@@ -1,0 +1,438 @@
+<view class="afp-root {{isDark ? 'theme-dark' : ''}}">
+  <!-- Top Sub-Tab Bar + Explicit Include / Exclude Mode Switch -->
+  <view class="afp-topbar">
+    <scroll-view class="afp-tabs-scroll" scroll-x enable-flex show-scrollbar="{{false}}">
+      <view class="afp-tabs-inner">
+        <view
+          wx:for="{{subTabs}}"
+          wx:key="key"
+          class="afp-tab {{activeTab === item.key ? 'active' : ''}}"
+          data-tab="{{item.key}}"
+          bindtap="onSelectTab"
+        >
+          <text>{{item.label}}</text>
+          <text wx:if="{{item.count > 0}}" class="afp-tab-badge">{{item.count}}</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <view wx:if="{{showModeSwitch}}" class="afp-mode-row">
+      <text class="afp-mini-lbl">点选模式</text>
+      <view class="afp-seg afp-mode-seg">
+        <view
+          class="afp-seg-item {{clickMode === 'include' ? 'active-blue' : ''}}"
+          data-mode="include"
+          bindtap="onSelectClickMode"
+        >包含</view>
+        <view
+          class="afp-seg-item {{clickMode === 'exclude' ? 'active-red' : ''}}"
+          data-mode="exclude"
+          bindtap="onSelectClickMode"
+        >排除</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- Active Sub-Tab Body -->
+  <view class="afp-body">
+    <!-- Tab 1: 常用条件 -->
+    <block wx:if="{{activeTab === 'common'}}">
+      <view class="afp-row">
+        <text class="afp-row-lbl">难度</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-pill-wrap">
+            <view
+              wx:for="{{diffPills}}"
+              wx:key="id"
+              class="f-pill {{item.state}}"
+              data-id="{{item.id}}"
+              bindtap="onTapDiff"
+            >
+              <view class="f-dot" style="background-color: {{item.color}};"></view>
+              <text>{{item.label}}</text>
+            </view>
+          </view>
+          <view class="afp-seg mt-8">
+            <view class="afp-seg-item {{chartTypeMode === 'all' ? 'active' : ''}}" data-val="all" bindtap="onSelectChartType">全谱型</view>
+            <view class="afp-seg-item {{chartTypeMode === 'DX' ? 'active' : ''}}" data-val="DX" bindtap="onSelectChartType">仅 DX</view>
+            <view class="afp-seg-item {{chartTypeMode === 'STANDARD' ? 'active' : ''}}" data-val="STANDARD" bindtap="onSelectChartType">仅标准</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row">
+        <text class="afp-row-lbl">等级 / 定数</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-pill-wrap">
+            <view
+              wx:for="{{hotLevelPills}}"
+              wx:key="lv"
+              class="f-pill {{item.active ? 'included' : 'idle'}}"
+              data-lv="{{item.lv}}"
+              bindtap="onTapHotLevel"
+            >{{item.lv}}</view>
+            <picker mode="selector" range="{{otherLevelOptions}}" value="{{otherLevelIndex}}" bindchange="onPickOtherLevel">
+              <view class="f-pill picker-pill">
+                <text>1~8+</text>
+                <image class="picker-chev" src="{{icons.chevronDown}}" mode="aspectFit" />
+              </view>
+            </picker>
+          </view>
+          <view class="afp-inline-range mt-8">
+            <text class="afp-mini-lbl">定数</text>
+            <input
+              class="afp-num-input"
+              type="digit"
+              placeholder="下限 13.6"
+              value="{{detailMinDraft}}"
+              bindinput="onDetailMinInput"
+              bindblur="onDetailMinBlur"
+              bindconfirm="onDetailMinBlur"
+            />
+            <text class="afp-mini-lbl">~</text>
+            <input
+              class="afp-num-input"
+              type="digit"
+              placeholder="上限 14.9"
+              value="{{detailMaxDraft}}"
+              bindinput="onDetailMaxInput"
+              bindblur="onDetailMaxBlur"
+              bindconfirm="onDetailMaxBlur"
+            />
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row">
+        <text class="afp-row-lbl">达成率</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-pill-wrap">
+            <view
+              wx:for="{{scorePresetPills}}"
+              wx:key="id"
+              class="f-pill {{item.active ? 'included' : 'idle'}}"
+              data-id="{{item.id}}"
+              bindtap="onTapScorePreset"
+            >{{item.label}}</view>
+          </view>
+          <view class="afp-inline-range mt-8">
+            <input
+              class="afp-num-input"
+              type="digit"
+              placeholder="≥ %"
+              value="{{scoreMinDraft}}"
+              bindinput="onScoreMinInput"
+              bindblur="onScoreMinBlur"
+              bindconfirm="onScoreMinBlur"
+            />
+            <text class="afp-mini-lbl">~</text>
+            <input
+              class="afp-num-input"
+              type="digit"
+              placeholder="< %"
+              value="{{scoreMaxExDraft}}"
+              bindinput="onScoreMaxExInput"
+              bindblur="onScoreMaxExBlur"
+              bindconfirm="onScoreMaxExBlur"
+            />
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row no-border">
+        <text class="afp-row-lbl">FC / DX星</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-pill-wrap">
+            <view
+              wx:for="{{fcPills}}"
+              wx:key="value"
+              class="f-pill {{item.state}}"
+              data-val="{{item.value}}"
+              bindtap="onTapFc"
+            >{{item.label}}</view>
+          </view>
+          <view class="afp-star-row mt-8">
+            <text class="afp-mini-lbl">DX星 ≥</text>
+            <view class="afp-pill-wrap">
+              <view
+                wx:for="{{dxStarPills}}"
+                wx:key="star"
+                class="f-pill {{item.active ? 'included' : 'idle'}}"
+                data-star="{{item.star}}"
+                bindtap="onTapDxStar"
+              >{{item.label}}</view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- Tab 2: 版本与分类 -->
+    <block wx:elif="{{activeTab === 'meta'}}">
+      <view class="afp-row">
+        <text class="afp-row-lbl">歌曲分类</text>
+        <view class="afp-pill-wrap">
+          <view
+            wx:for="{{categoryPills}}"
+            wx:key="value"
+            class="f-pill {{item.state}}"
+            data-val="{{item.value}}"
+            bindtap="onTapCategory"
+          >{{item.label}}</view>
+        </view>
+      </view>
+
+      <view class="afp-row">
+        <text class="afp-row-lbl">谱面版本</text>
+        <view class="afp-pill-wrap">
+          <view
+            wx:for="{{versionPills}}"
+            wx:key="value"
+            class="f-pill {{item.state}}"
+            data-val="{{item.value}}"
+            bindtap="onTapVersion"
+          >{{item.label}}</view>
+        </view>
+      </view>
+
+      <view class="afp-row no-border">
+        <text class="afp-row-lbl">FS 状态</text>
+        <view class="afp-pill-wrap">
+          <view
+            wx:for="{{fsPills}}"
+            wx:key="value"
+            class="f-pill {{item.state}}"
+            data-val="{{item.value}}"
+            bindtap="onTapFs"
+          >{{item.label}}</view>
+        </view>
+      </view>
+    </block>
+
+    <!-- Tab 3: 牌子与曲群 -->
+    <block wx:elif="{{activeTab === 'plate'}}">
+      <view class="afp-row">
+        <text class="afp-row-lbl">牌子进度</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-plate-pick-row">
+            <picker class="afp-plate-picker" mode="selector" range="{{platePresets}}" value="{{platePickerIndex}}" bindchange="onPickPlate">
+              <view class="afp-select-box">
+                <text class="afp-select-txt {{plateName ? '' : 'placeholder'}}">{{plateName || '选择牌子（如 辉将确认 / 舞神 / 霸者）'}}</text>
+                <image class="picker-chev" src="{{icons.chevronDown}}" mode="aspectFit" />
+              </view>
+            </picker>
+            <view wx:if="{{plateName}}" class="afp-clear-icon-btn" bindtap="onClearPlate">
+              <image class="mini-ico" src="{{icons.x}}" mode="aspectFit" />
+            </view>
+          </view>
+          <view class="afp-seg mt-8 {{plateName ? '' : 'seg-disabled'}}">
+            <view class="afp-seg-item {{plateScopeMode === 'remaining' ? 'active' : ''}}" data-val="remaining" bindtap="onSelectPlateScope">仅剩余未完成</view>
+            <view class="afp-seg-item {{plateScopeMode === 'done' ? 'active' : ''}}" data-val="done" bindtap="onSelectPlateScope">仅已完成</view>
+            <view class="afp-seg-item {{plateScopeMode === 'all' ? 'active' : ''}}" data-val="all" bindtap="onSelectPlateScope">全部范围</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row no-border">
+        <text class="afp-row-lbl">固定曲群</text>
+        <view class="afp-pill-wrap">
+          <view
+            wx:for="{{collectionPills}}"
+            wx:key="id"
+            class="f-pill {{item.active ? 'included' : 'idle'}}"
+            data-id="{{item.id}}"
+            bindtap="onTapCollection"
+          >{{item.name}}</view>
+        </view>
+      </view>
+    </block>
+
+    <!-- Tab 4: 曲师·谱师·物量 -->
+    <block wx:elif="{{activeTab === 'creator'}}">
+      <view class="afp-row">
+        <text class="afp-row-lbl">曲师</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-search-wrap">
+            <view class="afp-search-box">
+              <image class="search-ico" src="{{icons.search}}" mode="aspectFit" />
+              <input
+                class="afp-search-input"
+                placeholder="搜曲师/外号或自由输入…"
+                value="{{artistDraft}}"
+                bindfocus="onArtistFocus"
+                bindinput="onArtistInput"
+                bindblur="onArtistBlur"
+              />
+              <view wx:if="{{artistDraft}}" class="search-clear" bindtap="onClearArtist">
+                <image class="mini-ico" src="{{icons.x}}" mode="aspectFit" />
+              </view>
+            </view>
+            <view wx:if="{{artistOpen && artistMatches.length > 0}}" class="afp-suggest-drop">
+              <view
+                wx:for="{{artistMatches}}"
+                wx:key="value"
+                class="afp-suggest-item"
+                data-val="{{item.value}}"
+                bindtap="onPickArtistMatch"
+              >{{item.label}}</view>
+            </view>
+          </view>
+          <view class="afp-pill-wrap mt-8">
+            <view
+              wx:for="{{hotArtistPills}}"
+              wx:key="value"
+              class="f-pill {{item.active ? 'included' : 'idle'}}"
+              data-val="{{item.value}}"
+              bindtap="onTapHotArtist"
+            >{{item.label}}</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row">
+        <text class="afp-row-lbl">谱师</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-search-wrap">
+            <view class="afp-search-box">
+              <image class="search-ico" src="{{icons.search}}" mode="aspectFit" />
+              <input
+                class="afp-search-input"
+                placeholder="搜全曲库谱师/外号，回车添加…"
+                value="{{charterDraft}}"
+                confirm-type="done"
+                bindfocus="onCharterFocus"
+                bindinput="onCharterInput"
+                bindblur="onCharterBlur"
+                bindconfirm="onCharterConfirm"
+              />
+            </view>
+            <view wx:if="{{charterOpen && charterMatches.length > 0}}" class="afp-suggest-drop">
+              <view
+                wx:for="{{charterMatches}}"
+                wx:key="value"
+                class="afp-suggest-item"
+                data-val="{{item.value}}"
+                bindtap="onPickCharterMatch"
+              >{{item.label}}</view>
+            </view>
+          </view>
+          <view class="afp-pill-wrap mt-8">
+            <view
+              wx:for="{{charterPills}}"
+              wx:key="value"
+              class="f-pill {{item.state}}"
+              data-val="{{item.value}}"
+              bindtap="onTapCharter"
+            >{{item.label}}</view>
+          </view>
+          <view class="afp-seg mt-8">
+            <view class="afp-seg-item {{collabMode === 'all' ? 'active' : ''}}" data-val="all" bindtap="onSelectCollabMode">全部</view>
+            <view class="afp-seg-item {{collabMode === 'solo' ? 'active' : ''}}" data-val="solo" bindtap="onSelectCollabMode">仅独写</view>
+            <view class="afp-seg-item {{collabMode === 'collab' ? 'active' : ''}}" data-val="collab" bindtap="onSelectCollabMode">仅合作</view>
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row no-border">
+        <text class="afp-row-lbl">物量 / BPM</text>
+        <view class="afp-metrics-grid">
+          <view class="afp-metric-item">
+            <text class="afp-mini-lbl">总物量 ≥</text>
+            <input class="afp-num-input sm" type="number" placeholder="1000" value="{{notesMinDraft}}" bindinput="onNotesMinInput" bindblur="onNotesMinBlur" bindconfirm="onNotesMinBlur" />
+          </view>
+          <view class="afp-metric-item">
+            <text class="afp-mini-lbl">星星 ≥</text>
+            <input class="afp-num-input sm" type="number" placeholder="100" value="{{slideMinDraft}}" bindinput="onSlideMinInput" bindblur="onSlideMinBlur" bindconfirm="onSlideMinBlur" />
+          </view>
+          <view class="afp-metric-item">
+            <text class="afp-mini-lbl">绝赞 ≥</text>
+            <input class="afp-num-input sm" type="number" placeholder="80" value="{{breakMinDraft}}" bindinput="onBreakMinInput" bindblur="onBreakMinBlur" bindconfirm="onBreakMinBlur" />
+          </view>
+          <view class="afp-metric-item">
+            <text class="afp-mini-lbl">BPM ≥</text>
+            <input class="afp-num-input sm" type="digit" placeholder="180" value="{{bpmMinDraft}}" bindinput="onBpmMinInput" bindblur="onBpmMinBlur" bindconfirm="onBpmMinBlur" />
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <!-- Tab 5: 显示列与截断 -->
+    <block wx:else>
+      <view class="afp-row">
+        <text class="afp-row-lbl">截断数量</text>
+        <view class="afp-row-ctrl">
+          <view class="afp-pill-wrap">
+            <view class="f-pill {{limitAllActive ? 'included' : 'idle'}}" bindtap="onTapLimitAll">
+              全部 ({{totalMatchedBeforeLimit}})
+            </view>
+            <view
+              wx:for="{{limitPresetPills}}"
+              wx:key="n"
+              class="f-pill {{item.active ? 'included' : 'idle'}}"
+              data-n="{{item.n}}"
+              bindtap="onTapLimitPreset"
+            >{{item.label}}</view>
+          </view>
+          <view class="afp-inline-range mt-8">
+            <text class="afp-mini-lbl">自定义 Top</text>
+            <input
+              class="afp-num-input sm"
+              type="number"
+              placeholder="1~500"
+              value="{{limitDraft}}"
+              bindinput="onLimitInput"
+              bindblur="onLimitBlur"
+              bindconfirm="onLimitBlur"
+            />
+          </view>
+        </view>
+      </view>
+
+      <view class="afp-row no-border">
+        <text class="afp-row-lbl">显示列</text>
+        <view class="afp-pill-wrap">
+          <view
+            wx:for="{{columnPills}}"
+            wx:key="key"
+            class="col-pill {{item.checked ? 'checked' : ''}} {{item.disabled ? 'disabled' : ''}}"
+            data-col="{{item.key}}"
+            bindtap="onTapColumn"
+          >
+            <image wx:if="{{item.checked}}" class="chk-ico" src="{{icons.check}}" mode="aspectFit" />
+            <text>{{item.label}}</text>
+          </view>
+        </view>
+      </view>
+    </block>
+  </view>
+
+  <!-- Unified Bottom Action Strip -->
+  <view class="afp-footer">
+    <view class="afp-foot-segs">
+      <view class="afp-foot-seg-item">
+        <text class="afp-mini-lbl">游玩</text>
+        <view class="afp-seg">
+          <view class="afp-seg-item {{playedMode === 'all' ? 'active' : ''}}" data-val="all" bindtap="onSelectPlayedMode">含未游玩</view>
+          <view class="afp-seg-item {{playedMode === 'played' ? 'active' : ''}}" data-val="played" bindtap="onSelectPlayedMode">仅已游玩</view>
+          <view class="afp-seg-item {{playedMode === 'unplayed' ? 'active' : ''}}" data-val="unplayed" bindtap="onSelectPlayedMode">仅未游玩</view>
+        </view>
+      </view>
+      <view class="afp-foot-seg-item">
+        <text class="afp-mini-lbl">新旧歌</text>
+        <view class="afp-seg">
+          <view class="afp-seg-item {{isNewMode === 'all' ? 'active' : ''}}" data-val="all" bindtap="onSelectIsNewMode">全部</view>
+          <view class="afp-seg-item {{isNewMode === 'new' ? 'active' : ''}}" data-val="new" bindtap="onSelectIsNewMode">B15 新歌</view>
+          <view class="afp-seg-item {{isNewMode === 'old' ? 'active' : ''}}" data-val="old" bindtap="onSelectIsNewMode">B35 旧歌</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="afp-foot-actions">
+      <view class="afp-reset-btn" bindtap="onReset">
+        <image class="mini-ico" src="{{icons.trashRed}}" mode="aspectFit" />
+        <text>清空条件</text>
+      </view>
+      <view class="afp-done-btn" bindtap="onClose">完成并收起（{{filteredCount}} 条）</view>
+    </view>
+  </view>
+</view>

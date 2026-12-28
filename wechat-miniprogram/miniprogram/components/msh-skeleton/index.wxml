@@ -1,0 +1,6 @@
+<view wx:if="{{loading}}" class="msh-skel-wrap">
+  <view class="msh-skel-bar w-45 h-lg"></view>
+  <view class="msh-skel-bar w-100 h-md"></view>
+  <view class="msh-skel-bar w-85 h-md"></view>
+  <view class="msh-skel-bar w-65 h-md"></view>
+</view>

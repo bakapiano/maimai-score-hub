@@ -1,0 +1,305 @@
+<!-- 1:1 port of origin/main ScoreDetailModal.tsx & ScoreDetailSummary.tsx -->
+<msh-popup visible="{{visible}}" placement="bottom" bind:visible-change="onVisibleChange">
+  <view wx:if="{{item && item.musicId}}" class="detail-modal {{isDark ? 'theme-dark' : ''}}">
+    <!-- Sticky Modal.Header -->
+    <view class="modal-header">
+      <text class="modal-title">成绩详情</text>
+      <view class="modal-close-btn" bindtap="onClose">
+        <image class="modal-close-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
+      </view>
+    </view>
+
+    <scroll-view scroll-y class="modal-body" enhanced show-scrollbar="{{false}}">
+      <!-- 1. Summary Section -->
+      <view class="summary-sec">
+        <!-- SummaryHeader -->
+        <view class="summary-header">
+          <view class="cover-frame">
+            <image class="cover-img" src="{{item.coverUrl}}" mode="aspectFill" />
+          </view>
+          <view class="song-info">
+            <view class="badge-row">
+              <text class="m-badge {{item.isDx ? 'orange-filled' : 'blue-filled'}}">{{item.isDx ? 'DX' : '标准'}}</text>
+              <text wx:if="{{item.isNew}}" class="m-badge teal-light">B15</text>
+              <view class="m-badge gray-light">
+                <image class="hash-ico" src="{{icons.hash}}" mode="aspectFit" />
+                <text>{{item.musicId}}</text>
+              </view>
+            </view>
+            <view class="title-block" bindtap="onCopyTitle">
+              <text class="song-title">{{item.title}}</text>
+              <text wx:if="{{item.artist}}" class="song-artist">{{item.artist}}</text>
+            </view>
+            <view class="badge-row">
+              <text class="m-badge diff-badge" style="background-color: {{item.levelColor}};">{{item.diffName}}</text>
+              <text class="m-badge default-outline">{{levelDisplay}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- AchievementRow -->
+        <view class="achievement-row">
+          <view class="ach-main">
+            <image wx:if="{{item.rankAsset}}" class="rank-img" src="{{item.rankAsset}}" mode="aspectFit" />
+            <text class="ach-text">{{item.scoreText}}</text>
+          </view>
+          <view class="status-group">
+            <view class="status-slot {{item.fcAsset ? '' : 'empty'}}">
+              <image wx:if="{{item.fcAsset}}" class="status-img" src="{{item.fcAsset}}" mode="aspectFit" />
+            </view>
+            <view class="status-slot {{item.fsAsset ? '' : 'empty'}}">
+              <image wx:if="{{item.fsAsset}}" class="status-img" src="{{item.fsAsset}}" mode="aspectFit" />
+            </view>
+          </view>
+          <view wx:if="{{item.playCount > 0}}" class="play-count-box">
+            <text class="pc-lbl">游玩</text>
+            <text class="pc-val">{{item.playCount}}</text>
+            <text class="pc-lbl">次</text>
+          </view>
+        </view>
+
+        <!-- 2-Column StatsGrid -->
+        <view class="stats-grid">
+          <view class="stat-tile">
+            <view class="stat-head">
+              <text class="stat-lbl">DX Rating</text>
+            </view>
+            <text class="stat-val">{{item.played === false ? '-' : item.rating}}</text>
+          </view>
+          <view class="stat-tile">
+            <view class="stat-head">
+              <text class="stat-lbl">DX 分数</text>
+              <image wx:if="{{item.dxStarAsset}}" class="stat-star-ico" src="{{item.dxStarAsset}}" mode="aspectFit" />
+            </view>
+            <view class="stat-val">
+              <text wx:if="{{dxGotText}}">{{dxGotText}}</text>
+              <text wx:else>N/A</text>
+              <text wx:if="{{dxGotText && dxMaxText}}" class="dx-max-dim"> / {{dxMaxText}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 2x2 MetadataGrid -->
+        <view class="meta-grid">
+          <view wx:if="{{item.charter && item.charter !== '-'}}" class="meta-item">
+            <view class="meta-icon-box"><image class="meta-ico" src="{{icons.user}}" mode="aspectFit" /></view>
+            <view class="meta-copy">
+              <text class="meta-lbl">谱师</text>
+              <text class="meta-val">{{item.charter}}</text>
+            </view>
+          </view>
+          <view wx:if="{{item.bpm && item.bpm !== '-'}}" class="meta-item">
+            <view class="meta-icon-box"><image class="meta-ico" src="{{icons.clock}}" mode="aspectFit" /></view>
+            <view class="meta-copy">
+              <text class="meta-lbl">BPM</text>
+              <text class="meta-val">{{item.bpm}}</text>
+            </view>
+          </view>
+          <view wx:if="{{item.category}}" class="meta-item">
+            <view class="meta-icon-box"><image class="meta-ico" src="{{icons.category}}" mode="aspectFit" /></view>
+            <view class="meta-copy">
+              <text class="meta-lbl">分类</text>
+              <text class="meta-val">{{item.category}}</text>
+            </view>
+          </view>
+          <view wx:if="{{item.version}}" class="meta-item">
+            <view class="meta-icon-box"><image class="meta-ico" src="{{icons.versions}}" mode="aspectFit" /></view>
+            <view class="meta-copy">
+              <text class="meta-lbl">版本</text>
+              <text class="meta-val">{{item.version}}</text>
+            </view>
+          </view>
+        </view>
+
+        <!-- 曲目别名 -->
+        <view wx:if="{{aliases.length > 0}}" class="alias-sec">
+          <view class="alias-head">
+            <view class="meta-icon-box"><image class="meta-ico" src="{{icons.tags}}" mode="aspectFit" /></view>
+            <text class="meta-lbl">曲目别名</text>
+          </view>
+          <view class="alias-list">
+            <text wx:for="{{aliases}}" wx:key="*this" class="alias-badge">{{item}}</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 2. 谱面确认 -->
+      <view class="divider-sec verif-row">
+        <text class="sec-bold-title">谱面确认</text>
+        <view class="verif-actions">
+          <view class="brand-btn bili" data-platform="Bilibili" bindtap="onCopySearch">
+            <image class="brand-ico" src="{{icons.brandBilibiliWhite}}" mode="aspectFit" />
+          </view>
+          <view class="brand-btn ytb" data-platform="YouTube" bindtap="onCopySearch">
+            <image class="brand-ico" src="{{icons.brandYoutubeWhite}}" mode="aspectFit" />
+          </view>
+        </view>
+      </view>
+
+      <!-- 3. Rating 计算器 -->
+      <view class="divider-sec">
+        <view class="acc-head" bindtap="onToggleRatingCalc">
+          <view class="acc-left">
+            <text class="sec-bold-title">Rating 计算器</text>
+            <text wx:if="{{item.detailLevel > 0}}" class="gray-pill">定数 {{item.detailLevelText}}</text>
+          </view>
+          <image class="chev-ico" src="{{ratingCalcOpen ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
+        </view>
+        <view wx:if="{{ratingCalcOpen}}" class="acc-body">
+          <view wx:if="{{ratingThresholds.length === 0}}" class="acc-empty">该谱面暂无定数数据。</view>
+          <view wx:else class="rt-table">
+            <view class="rt-tr rt-thead">
+              <text class="rt-th-left">最低达成率</text>
+              <text class="rt-th-right">Rating（相对地板）</text>
+            </view>
+            <view wx:for="{{ratingThresholds}}" wx:key="achievementText" class="rt-tr {{item.reached ? 'reached' : ''}}">
+              <view class="rt-td-left">
+                <image wx:if="{{item.rankAsset}}" class="rt-rank-ico" src="{{item.rankAsset}}" mode="aspectFit" />
+                <text class="rt-ach">{{item.achievementText}}</text>
+              </view>
+              <text class="rt-val-pill {{item.gain > 0 ? 'gain' : ''}}">{{item.rating}} (+{{item.gain}})</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 4. 谱面详细（旧表格 0+/100-/101- 与 目标容错 双模式 1:1） -->
+      <view class="divider-sec">
+        <view class="acc-head" bindtap="onToggleChartDetail">
+          <view class="acc-left">
+            <text class="sec-bold-title">谱面详细</text>
+            <text wx:if="{{totalNotes > 0}}" class="gray-pill">总物量 {{totalNotes}}</text>
+          </view>
+          <image class="chev-ico" src="{{chartDetailOpen ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
+        </view>
+        <view wx:if="{{chartDetailOpen}}" class="acc-body">
+          <view class="calc-controls">
+            <view class="calc-switch-row">
+              <switch checked="{{calcTableMode === 'budget'}}" color="#228be6" bindchange="onSwitchCalcTableMode" />
+              <text class="calc-switch-lbl">{{calcTableMode === 'budget' ? '目标容错' : '旧表格'}}</text>
+            </view>
+            <picker wx:if="{{calcTableMode === 'legacy'}}" mode="selector" range="{{legacyModes}}" value="{{legacyModeIndex}}" bindchange="onSelectLegacyMode">
+              <view class="mode-select-box">
+                <text>{{legacyMode}}</text>
+                <image class="chev-xs" src="{{icons.chevronDown}}" mode="aspectFit" />
+              </view>
+            </picker>
+            <text wx:if="{{calcTableMode === 'legacy'}}" class="calc-hint">{{legacyMode === '0+' ? '绝对达成率' : (legacyMode === '100-' ? '距离 100% 的损失' : '距离 101% 的损失')}}</text>
+          </view>
+
+          <view wx:if="{{!hasNoteData}}" class="acc-empty">该谱面暂无物量数据。</view>
+
+          <!-- 模式 A：旧表格 6 列 -->
+          <view wx:elif="{{calcTableMode === 'legacy'}}" class="leg-table-wrap">
+            <view class="leg-table">
+              <view class="leg-tr leg-thead">
+                <text class="leg-c-note">Note</text>
+                <text class="leg-c-cnt">物量</text>
+                <text class="leg-c-j j-perf">PERFECT</text>
+                <text class="leg-c-j j-great">GREAT</text>
+                <text class="leg-c-j j-good">GOOD</text>
+                <text class="leg-c-j j-miss">MISS</text>
+              </view>
+              <view wx:for="{{legacyRows}}" wx:key="key" class="leg-tr">
+                <view class="leg-c-note">
+                  <text class="leg-note-badge" style="color: {{item.color}}; background: {{item.bg}};">{{item.label}}</text>
+                </view>
+                <text class="leg-c-cnt">{{item.countText}}</text>
+                <view class="leg-c-j">
+                  <text wx:for="{{item.perfect}}" wx:for-item="ln" wx:key="index" class="leg-ln {{ln.highlight ? 'hl' : ''}}">{{ln.text}}</text>
+                </view>
+                <view class="leg-c-j">
+                  <text wx:for="{{item.great}}" wx:for-item="ln" wx:key="index" class="leg-ln">{{ln.text}}</text>
+                </view>
+                <view class="leg-c-j">
+                  <text wx:for="{{item.good}}" wx:for-item="ln" wx:key="index" class="leg-ln">{{ln.text}}</text>
+                </view>
+                <view class="leg-c-j">
+                  <text wx:for="{{item.miss}}" wx:for-item="ln" wx:key="index" class="leg-ln">{{ln.text}}</text>
+                </view>
+              </view>
+            </view>
+          </view>
+
+          <!-- 模式 B：目标容错 -->
+          <block wx:else>
+            <view class="target-pills">
+              <view wx:for="{{targetOptions}}" wx:key="value" class="target-pill {{targetAchievement === item.value ? 'active' : ''}}" data-val="{{item.value}}" bindtap="onSelectTarget">{{item.label}}</view>
+            </view>
+            <view class="budget-metrics">
+              <view class="bm-box"><text class="bm-lbl">目标预算</text><text class="bm-val">{{budgetView.targetBudgetText}}</text></view>
+              <view class="bm-box"><text class="bm-lbl">TAP 粉损失</text><text class="bm-val">{{budgetView.tapGreatLossText}}</text></view>
+              <view class="bm-box"><text class="bm-lbl">最多 TAP 粉</text><text class="bm-val accent">{{budgetView.maxTapGreat}}</text></view>
+            </view>
+            <view class="eq-table">
+              <view class="eq-tr eq-thead">
+                <text class="eq-c1">Note</text><text class="eq-c2">物量</text><text class="eq-c3 j-great">Great</text><text class="eq-c4 j-good">Good</text><text class="eq-c5 j-miss">Miss</text>
+              </view>
+              <view wx:for="{{budgetView.rows}}" wx:key="label" class="eq-tr">
+                <text class="eq-c1 eq-note-lbl" style="color: {{item.color}};">{{item.label}}</text>
+                <text class="eq-c2">{{item.count}}</text>
+                <text class="eq-c3 j-great">{{item.greatEq}}</text>
+                <text class="eq-c4 j-good">{{item.goodEq}}</text>
+                <text class="eq-c5 j-miss">{{item.missEq}}</text>
+              </view>
+            </view>
+            <view wx:if="{{budgetView.breakCount > 0}}" class="break-panel">
+              <view class="break-head"><text class="break-title">BREAK</text><text class="break-cnt">{{budgetView.breakCount}} 个（等效 TAP 粉）</text></view>
+              <view wx:for="{{budgetView.breakRows}}" wx:key="judgement" class="break-row">
+                <text class="break-j j-{{item.tone}}">{{item.judgement}}</text>
+                <view class="break-items">
+                  <view wx:for="{{item.items}}" wx:for-item="bi" wx:key="scoreLabel" class="break-chip">
+                    <text class="break-sc">{{bi.scoreLabel}}</text>
+                    <text class="break-eq j-{{item.tone}}">{{bi.eq}}</text>
+                  </view>
+                </view>
+              </view>
+            </view>
+          </block>
+
+          <view class="dx-max-line">
+            <text class="default-pill">DX 上限</text>
+            <text class="dx-max-val">{{maxDxScore > 0 ? maxDxScore : '-'}}</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- 5. 成绩历史 -->
+      <view class="divider-sec">
+        <view class="acc-head" bindtap="onToggleHistory">
+          <view class="acc-left">
+            <text class="sec-bold-title">成绩历史</text>
+            <text wx:if="{{historyRows.length > 0}}" class="gray-pill">{{historyRows.length}} 条</text>
+          </view>
+          <image class="chev-ico" src="{{historyOpen ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
+        </view>
+        <view wx:if="{{historyOpen}}" class="acc-body">
+          <view wx:if="{{historyLoading}}" class="acc-empty">加载成绩变化记录中...</view>
+          <view wx:elif="{{historyError}}" class="acc-empty err">{{historyError}}</view>
+          <view wx:elif="{{historyRows.length === 0}}" class="acc-empty">暂无成绩变化记录（仅记录功能上线后的更新）。</view>
+          <view wx:else class="ch-list">
+            <view wx:for="{{historyRows}}" wx:key="id" class="ch-row">
+              <view class="ch-head">
+                <text class="ch-time">{{item.timeText}}</text>
+                <text wx:if="{{item.isNew}}" class="ch-new-pill">首次记录</text>
+              </view>
+              <view wx:if="{{item.scoreText}}" class="ch-kv">
+                <text class="ch-k">达成率</text>
+                <view class="ch-trans">
+                  <image wx:if="{{item.beforeRankAsset}}" class="ch-rank-mini" src="{{item.beforeRankAsset}}" mode="aspectFit" />
+                  <text class="ch-v">{{item.scoreText}}</text>
+                  <image wx:if="{{item.afterRankAsset}}" class="ch-rank-mini" src="{{item.afterRankAsset}}" mode="aspectFit" />
+                </view>
+              </view>
+              <view wx:if="{{item.dxText}}" class="ch-kv"><text class="ch-k">DX 分</text><text class="ch-v">{{item.dxText}}</text></view>
+              <view wx:if="{{item.fcText}}" class="ch-kv"><text class="ch-k">FC</text><text class="ch-v">{{item.fcText}}</text></view>
+              <view wx:if="{{item.fsText}}" class="ch-kv"><text class="ch-k">FS</text><text class="ch-v">{{item.fsText}}</text></view>
+            </view>
+            <view wx:if="{{historyNextCursor}}" class="ch-more" bindtap="onLoadMoreHistory">{{loadingMoreHistory ? '加载中...' : '加载更多记录'}}</view>
+          </view>
+        </view>
+      </view>
+      <view class="safe-bottom"></view>
+    </scroll-view>
+  </view>
+</msh-popup>

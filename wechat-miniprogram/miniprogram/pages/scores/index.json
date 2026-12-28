@@ -1,0 +1,14 @@
+{
+  "navigationBarTitleText": "乐曲成绩",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "msh-popup": "/components/msh-popup/index",
+    "msh-skeleton": "/components/msh-skeleton/index",
+    "msh-export-score-card": "/components/msh-export-score-card/index",
+    "msh-compact-score-card": "/components/msh-compact-score-card/index",
+    "msh-score-summary": "/components/msh-score-summary/index",
+    "msh-score-detail-popup": "/components/msh-score-detail-popup/index",
+    "msh-heatmap": "/components/msh-heatmap/index",
+    "msh-all-filter-panel": "/components/msh-all-filter-panel/index"
+  }
+}

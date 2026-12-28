@@ -1,0 +1,252 @@
+<view class="settings-root {{themeClass}}">
+  <view class="page-wrap">
+    <!-- 1. 通用与应用 AppCard -->
+    <view class="card">
+      <view class="sec-head">
+        <view class="sec-icon"><image class="sec-ico-img" src="{{isDark ? icons.settingsDark : icons.settings}}" mode="aspectFit" /></view>
+        <text class="sec-title">通用与应用</text>
+      </view>
+
+      <!-- 外观主题 -->
+      <view class="setting-block">
+        <text class="row-title">外观主题</text>
+        <view class="seg-control mt-12">
+          <view
+            class="seg-item {{themePref === 'light' ? 'active' : ''}}"
+            data-pref="light"
+            bindtap="onChangeTheme"
+          >
+            <image class="seg-mini-ico" src="{{themePref === 'light' ? icons.sunAmber : icons.sun}}" mode="aspectFit" />
+            <text>浅色</text>
+          </view>
+          <view
+            class="seg-item {{themePref === 'dark' ? 'active' : ''}}"
+            data-pref="dark"
+            bindtap="onChangeTheme"
+          >
+            <image class="seg-mini-ico" src="{{themePref === 'dark' ? icons.moonBlue : icons.moon}}" mode="aspectFit" />
+            <text>深色</text>
+          </view>
+          <view
+            class="seg-item {{themePref === 'auto' ? 'active' : ''}}"
+            data-pref="auto"
+            bindtap="onChangeTheme"
+          >
+            <image class="seg-mini-ico" src="{{themePref === 'auto' ? icons.deviceDesktopBlue : icons.deviceDesktop}}" mode="aspectFit" />
+            <text>跟随系统</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 舞萌名片外链（主站手机端精简单行样式） -->
+      <view class="setting-row">
+        <text class="row-title">舞萌名片外链</text>
+        <button class="btn-default row-btn" bindtap="openStatsCardModal">管理外链</button>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 本地缓存 -->
+      <view class="setting-row">
+        <text class="row-title">本地缓存</text>
+        <button
+          class="btn-default row-btn"
+          loading="{{clearingCache}}"
+          bindtap="handleClearCache"
+        >清除缓存</button>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 关于网站 -->
+      <view class="setting-row">
+        <text class="row-title">关于网站</text>
+        <button class="btn-default row-btn" bindtap="openAboutPage">查看详情</button>
+      </view>
+    </view>
+
+    <!-- 2. 账号与安全 AppCard -->
+    <view class="card">
+      <view class="sec-head-between">
+        <view class="sec-head no-mb">
+          <view class="sec-icon"><image class="sec-ico-img" src="{{isDark ? icons.userCogDark : icons.userCog}}" mode="aspectFit" /></view>
+          <text class="sec-title">账号与安全</text>
+        </view>
+        <button
+          class="btn-default row-btn"
+          loading="{{savingPassword}}"
+          bindtap="handleSavePassword"
+        >保存登录设置</button>
+      </view>
+
+      <!-- 用户名与密码设置 -->
+      <view class="pwd-form">
+        <view class="input-group">
+          <text class="input-label">自定义用户名</text>
+          <input
+            class="form-input"
+            placeholder="可选，用于密码登录"
+            value="{{accountUsername}}"
+            bindinput="onUsernameInput"
+          />
+        </view>
+        <view wx:if="{{hasPassword}}" class="input-group">
+          <text class="input-label">当前密码</text>
+          <input
+            class="form-input"
+            password
+            placeholder="修改用户名或密码时必填"
+            value="{{currentPassword}}"
+            bindinput="onCurrentPwdInput"
+          />
+        </view>
+        <view class="input-group">
+          <text class="input-label">{{hasPassword ? '新密码' : '设置密码'}}</text>
+          <input
+            class="form-input"
+            password
+            placeholder="{{hasPassword ? '不修改密码可留空' : '至少 8 位'}}"
+            value="{{newPassword}}"
+            bindinput="onNewPwdInput"
+          />
+        </view>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 登录设备 SessionManagementSection -->
+      <view class="session-head">
+        <text class="sub-sec-title">登录设备</text>
+        <text wx:if="{{otherSessionCount > 0}}" class="revoke-others-link" bindtap="handleRevokeOtherSessions">{{revokingOthers ? '处理中...' : '下线其他设备'}}</text>
+      </view>
+
+      <view wx:if="{{loadingSessions}}" class="dim-tip">加载设备列表中...</view>
+      <view wx:elif="{{sessions.length === 0}}" class="dim-tip">暂无可管理的设备会话</view>
+      <view wx:else class="session-list">
+        <view wx:for="{{visibleSessions}}" wx:key="id" class="session-card">
+          <view class="session-left">
+            <view class="session-icon {{item.current ? 'current' : ''}}">
+              <image class="dev-ico" src="{{item.isMobile ? (item.current ? icons.deviceMobileBlue : icons.deviceMobile) : (item.current ? icons.deviceDesktopBlue : icons.deviceDesktop)}}" mode="aspectFit" />
+            </view>
+            <view class="session-copy">
+              <view class="session-name-row">
+                <text class="session-name">{{item.deviceLabel}}</text>
+                <text wx:if="{{item.current}}" class="current-pill">当前设备</text>
+              </view>
+              <text class="session-meta">最近活跃 {{item.activeText}} · 登录于 {{item.createdText}}</text>
+            </view>
+          </view>
+          <text
+            wx:if="{{!item.current}}"
+            class="session-revoke"
+            data-id="{{item.id}}"
+            bindtap="handleRevokeSession"
+          >{{revokingId === item.id ? '...' : '下线'}}</text>
+        </view>
+        <view wx:if="{{sessions.length > 3}}" class="session-expand-btn" bindtap="toggleSessionsExpand">
+          <text>{{sessionsExpanded ? '收起设备列表 ▴' : '展开全部 ' + sessions.length + ' 台设备 ▾'}}</text>
+        </view>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 快速登录链接 -->
+      <view class="setting-row">
+        <text class="row-title">快速登录链接</text>
+        <button class="btn-default row-btn" bindtap="copyQuickLoginLink">复制链接</button>
+      </view>
+
+      <view class="divider"></view>
+
+      <!-- 退出当前账号 -->
+      <view class="setting-row">
+        <text class="row-title">退出当前账号</text>
+        <button class="btn-outline-red row-btn" bindtap="handleLogout">退出登录</button>
+      </view>
+    </view>
+
+    <!-- 3. 危险操作 DangerZoneCard（默认折叠） -->
+    <view class="card danger-card {{dangerExpanded ? 'expanded' : ''}}">
+      <view class="danger-head" bindtap="toggleDangerZone">
+        <view class="sec-head no-mb">
+          <view class="sec-icon {{dangerExpanded ? 'danger-icon' : ''}}">
+            <image class="sec-ico-img" src="{{dangerExpanded ? icons.alertTriangleRed : icons.alertTriangle}}" mode="aspectFit" />
+          </view>
+          <text class="sec-title {{dangerExpanded ? 'danger-txt' : ''}}">危险操作</text>
+        </view>
+        <image class="seg-mini-ico" src="{{dangerExpanded ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
+      </view>
+
+      <block wx:if="{{dangerExpanded}}">
+        <view class="divider"></view>
+        <view class="setting-row">
+          <view class="row-copy">
+            <text class="row-title">删除我的账号</text>
+            <text class="row-desc">永久删除账号、全部成绩同步记录与变化历史，操作不可撤销</text>
+          </view>
+          <button
+            class="btn-outline-red row-btn"
+            loading="{{deletingAccount}}"
+            bindtap="handleDeleteAccount"
+          >删除账号</button>
+        </view>
+      </block>
+    </view>
+  </view>
+
+  <!-- 舞萌名片外链跨端原生 Popup -->
+  <msh-popup visible="{{statsPopupVisible}}" placement="bottom" bind:visible-change="closeStatsCardModal">
+    <view class="popup-sheet {{themeClass}}">
+      <view class="popup-handle"></view>
+      <view class="popup-head">
+        <text class="popup-title">舞萌名片外链</text>
+        <image class="seg-mini-ico" src="{{isDark ? icons.xDark : icons.x}}" bindtap="closeStatsCardModal" mode="aspectFit" />
+      </view>
+
+      <view wx:if="{{statsLoading}}" class="dim-tip">加载中...</view>
+      <block wx:elif="{{statsCard && statsCard.enabled}}">
+        <image wx:if="{{statsCardUrl}}" class="stats-svg-preview" src="{{statsCardUrl}}" mode="widthFix" />
+        <view class="seg-control mb-18">
+          <view
+            class="seg-item {{statsTheme === 'light' ? 'active' : ''}}"
+            data-theme="light"
+            bindtap="onSwitchStatsTheme"
+          >浅色主题</view>
+          <view
+            class="seg-item {{statsTheme === 'dark' ? 'active' : ''}}"
+            data-theme="dark"
+            bindtap="onSwitchStatsTheme"
+          >深色主题</view>
+        </view>
+
+        <view class="url-box" bindtap="copyStatsCardUrl">
+          <text class="url-text">{{statsCardUrl}}</text>
+        </view>
+
+        <view class="popup-actions">
+          <button class="btn-primary pop-btn btn-with-ico" bindtap="copyStatsCardUrl">
+            <image class="pop-btn-ico" src="{{icons.copyWhite}}" mode="aspectFit" />
+            <text>复制链接</text>
+          </button>
+          <button class="btn-default pop-btn btn-with-ico" data-action="rotate" bindtap="handleStatsCardAction">
+            <image class="pop-btn-ico" src="{{icons.refreshGray}}" mode="aspectFit" />
+            <text>重置链接</text>
+          </button>
+          <button class="btn-outline-red pop-btn btn-with-ico" data-action="disable" bindtap="handleStatsCardAction">
+            <image class="pop-btn-ico" src="{{icons.worldOffRed}}" mode="aspectFit" />
+            <text>关闭分享</text>
+          </button>
+        </view>
+      </block>
+      <block wx:else>
+        <text class="row-desc mb-18">开启后将生成一条只读 SVG 名片链接，随时可重置或关闭。</text>
+        <button class="btn-primary full-pop-btn btn-with-ico" data-action="enable" bindtap="handleStatsCardAction">
+          <image class="pop-btn-ico" src="{{icons.linkWhite}}" mode="aspectFit" />
+          <text>开启名片外链</text>
+        </button>
+      </block>
+    </view>
+  </msh-popup>
+</view>

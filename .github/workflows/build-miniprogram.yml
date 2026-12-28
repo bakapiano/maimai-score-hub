@@ -1,0 +1,35 @@
+name: build miniprogram
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "wechat-miniprogram/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "wechat-miniprogram/**"
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  verify-dual:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wechat-miniprogram
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: wechat-miniprogram/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify dual-platform build (WeChat + QQ)
+        run: npm run verify:dual
