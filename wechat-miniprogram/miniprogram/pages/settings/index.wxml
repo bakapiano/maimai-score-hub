@@ -40,13 +40,15 @@
 
       <view class="divider"></view>
 
-      <!-- 舞萌名片外链（主站手机端精简单行样式） -->
-      <view class="setting-row">
-        <text class="row-title">舞萌名片外链</text>
-        <button class="btn-default row-btn" bindtap="openStatsCardModal">管理外链</button>
-      </view>
+      <!-- 舞萌名片外链（小程序端暂隐藏，保留能力便于后续按需开启） -->
+      <block wx:if="{{showStatsCard}}">
+        <view class="setting-row">
+          <text class="row-title">舞萌名片外链</text>
+          <button class="btn-default row-btn" bindtap="openStatsCardModal">管理外链</button>
+        </view>
 
-      <view class="divider"></view>
+        <view class="divider"></view>
+      </block>
 
       <!-- 本地缓存 -->
       <view class="setting-row">
@@ -197,7 +199,7 @@
   </view>
 
   <!-- 舞萌名片外链跨端原生 Popup -->
-  <msh-popup visible="{{statsPopupVisible}}" placement="bottom" bind:visible-change="closeStatsCardModal">
+  <msh-popup wx:if="{{showStatsCard}}" visible="{{statsPopupVisible}}" placement="bottom" bind:visible-change="closeStatsCardModal">
     <view class="popup-sheet {{themeClass}}">
       <view class="popup-handle"></view>
       <view class="popup-head">

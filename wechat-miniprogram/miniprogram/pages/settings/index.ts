@@ -74,6 +74,7 @@ Page({
     otherSessionCount: 0,
 
     // Stats Card popup
+    showStatsCard: false,
     statsPopupVisible: false,
     statsCard: null as StatsCardState | null,
     statsLoading: false,
