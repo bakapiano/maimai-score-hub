@@ -1,7 +1,6 @@
 import {
   createFriendLoginRequest,
   getAccessToken,
-  isDemoMode,
   loginWithPassword,
   loginWithQrCode,
   loginWithQrImage,
@@ -9,7 +8,6 @@ import {
   pollFriendLoginRequest,
   pollQrLoginAttempt,
   saveAuthTokens,
-  setDemoMode,
   verifyFriendLoginRequest,
 } from '../../utils/api'
 import { STORAGE_KEYS } from '../../utils/config'
@@ -143,7 +141,7 @@ Page({
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
-    if (getAccessToken() || isDemoMode()) {
+    if (getAccessToken()) {
       wx.switchTab({ url: '/pages/sync/index' })
       return
     }
@@ -537,14 +535,5 @@ Page({
       current: cur.image,
       urls: this.data.guideSteps.map((s) => s.image),
     })
-  },
-
-  enterDemoMode() {
-    this.stopPoll()
-    setDemoMode(true)
-    invalidateDataCache()
-    getApp<IAppOption>().globalData.needRefresh = true
-    wx.showToast({ title: '已进入演示模式', icon: 'none' })
-    wx.switchTab({ url: '/pages/sync/index' })
   },
 })

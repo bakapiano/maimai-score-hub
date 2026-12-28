@@ -255,11 +255,6 @@
         <image class="guide-chev-ico" src="{{icons.chevronRight}}" mode="aspectFit" />
       </view>
     </block>
-
-    <!-- 底部轻量演示模式入口 -->
-    <view class="demo-link-row">
-      <text class="demo-link-txt" bindtap="enterDemoMode">暂不登录，体验演示模式 ›</text>
-    </view>
   </view>
 
   <!-- 主站 1:1 RegisterSteps.tsx 移动端全屏步骤教程弹窗 -->

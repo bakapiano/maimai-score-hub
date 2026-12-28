@@ -1,4 +1,4 @@
-import { fetchScoreChangeHistory, isDemoMode } from '../../utils/api'
+import { fetchScoreChangeHistory, getAccessToken } from '../../utils/api'
 import { computeRankBadge, parseScoreNumber } from '../../utils/b50'
 import { ICONS } from '../../utils/icons'
 import {
@@ -289,23 +289,11 @@ Component({
     ) {
       const item = this.properties.item as EnrichedScoreItem | null
       if (!item?.musicId) return
-      if (isDemoMode()) {
+      if (!getAccessToken()) {
         this.setData({
           historyLoaded: true,
           historyLoading: false,
-          historyRows: [
-            {
-              id: 'demo-row-1',
-              timeText: '2026/12/27 19:20',
-              isNew: false,
-              scoreText: `100.3210% → ${item.scoreText}`,
-              beforeRankAsset: '/assets/mai/UI_TTR_Rank_SSS.png',
-              afterRankAsset: item.rankAsset || '',
-              dxText: item.dxScore ? `2760 → ${item.dxScore}` : '',
-              fcText: item.fcLabel ? `FC → ${item.fcLabel}` : '',
-              fsText: '',
-            },
-          ],
+          historyRows: [],
         })
         return
       }

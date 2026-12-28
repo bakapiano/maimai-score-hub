@@ -1,6 +1,5 @@
 import {
   changeStatsCardState,
-  clearAuthState,
   clearNonSessionCache,
   deleteMyAccount,
   getStatsCardState,
@@ -52,7 +51,6 @@ Page({
     icons: ICONS,
     themePref: 'auto' as ThemePref,
     isAuthenticated: false,
-    isDemo: false,
     friendCode: '',
 
     // Account password & username
@@ -109,7 +107,6 @@ Page({
     if (!snap.isAuthenticated) {
       this.setData({
         isAuthenticated: false,
-        isDemo: false,
         friendCode: '',
         hasPassword: false,
         initialUsername: '',
@@ -125,46 +122,11 @@ Page({
     const uname = p?.username || ''
     this.setData({
       isAuthenticated: true,
-      isDemo: snap.isDemo,
       friendCode: p?.friendCode || String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || ''),
       hasPassword: Boolean(p?.hasPassword),
       initialUsername: uname,
       accountUsername: uname,
     })
-
-    if (snap.isDemo) {
-      const now = new Date().toISOString()
-      const yesterday = new Date(Date.now() - 86400 * 1000).toISOString()
-      const demoSessions: SessionView[] = [
-        {
-          id: 'sess-1',
-          deviceLabel: '微信小程序 · iPhone',
-          createdAt: now,
-          lastUsedAt: now,
-          current: true,
-          activeText: '刚刚',
-          createdText: formatShortDate(now),
-          isMobile: true,
-        },
-        {
-          id: 'sess-2',
-          deviceLabel: 'Chrome · Windows Desktop',
-          createdAt: yesterday,
-          lastUsedAt: yesterday,
-          current: false,
-          activeText: '1天前',
-          createdText: formatShortDate(yesterday),
-          isMobile: false,
-        },
-      ]
-      this.setData({
-        sessions: demoSessions,
-        visibleSessions: demoSessions.slice(0, 3),
-        otherSessionCount: 1,
-        loadingSessions: false,
-      })
-      return
-    }
 
     void this.fetchSessions()
   },
@@ -208,15 +170,6 @@ Page({
 
   async openStatsCardModal() {
     this.setData({ statsPopupVisible: true, statsLoading: true })
-    if (this.data.isDemo) {
-      const code = 'demo1234'
-      this.setData({
-        statsCard: { enabled: true, code },
-        statsCardUrl: `${DEFAULT_WEB_ORIGIN}/stats/${code}/card.svg?theme=${this.data.statsTheme}`,
-        statsLoading: false,
-      })
-      return
-    }
     try {
       const st = await getStatsCardState()
       this.setData({
@@ -254,18 +207,6 @@ Page({
 
   async handleStatsCardAction(e: WechatMiniprogram.BaseEvent) {
     const action = e.currentTarget.dataset.action as 'enable' | 'rotate' | 'disable'
-    if (this.data.isDemo) {
-      const enabled = action !== 'disable'
-      const code = action === 'rotate' ? 'demo9876' : 'demo1234'
-      this.setData({
-        statsCard: { enabled, code: enabled ? code : null },
-        statsCardUrl: enabled
-          ? `${DEFAULT_WEB_ORIGIN}/stats/${code}/card.svg?theme=${this.data.statsTheme}`
-          : '',
-      })
-      wx.showToast({ title: enabled ? '演示：已更新外链' : '演示：已关闭外链', icon: 'none' })
-      return
-    }
     this.setData({ statsLoading: true })
     try {
       const st = await changeStatsCardState(action)
@@ -341,18 +282,6 @@ Page({
       return
     }
 
-    if (this.data.isDemo) {
-      this.setData({
-        initialUsername: normalized,
-        accountUsername: normalized,
-        hasPassword: true,
-        currentPassword: '',
-        newPassword: '',
-      })
-      wx.showToast({ title: '演示：已保存登录设置', icon: 'success' })
-      return
-    }
-
     this.setData({ savingPassword: true })
     try {
       const body: { username?: string; currentPassword?: string; newPassword?: string } = {}
@@ -390,16 +319,6 @@ Page({
   async handleRevokeSession(e: WechatMiniprogram.BaseEvent) {
     const id = e.currentTarget.dataset.id as string
     if (!id) return
-    if (this.data.isDemo) {
-      const next = this.data.sessions.filter((s) => s.id !== id)
-      this.setData({
-        sessions: next,
-        visibleSessions: this.data.sessionsExpanded ? next : next.slice(0, 3),
-        otherSessionCount: next.filter((s) => !s.current).length,
-      })
-      wx.showToast({ title: '演示：已下线该设备', icon: 'none' })
-      return
-    }
     this.setData({ revokingId: id })
     try {
       await revokeMySession(id)
@@ -418,16 +337,6 @@ Page({
   },
 
   async handleRevokeOtherSessions() {
-    if (this.data.isDemo) {
-      const next = this.data.sessions.filter((s) => s.current)
-      this.setData({
-        sessions: next,
-        visibleSessions: next,
-        otherSessionCount: 0,
-      })
-      wx.showToast({ title: '演示：已下线其他设备', icon: 'none' })
-      return
-    }
     this.setData({ revokingOthers: true })
     try {
       await revokeOtherMySessions()
@@ -459,11 +368,7 @@ Page({
       content: '退出后需重新登录以同步最新成绩，确定继续？',
       success: async (res) => {
         if (!res.confirm) return
-        if (this.data.isDemo) {
-          clearAuthState()
-        } else {
-          await logoutSession()
-        }
+        await logoutSession()
         invalidateDataCache()
         getApp<IAppOption>().globalData.needRefresh = true
         wx.reLaunch({ url: '/pages/sync/index' })
@@ -477,10 +382,6 @@ Page({
   },
 
   handleDeleteAccount() {
-    if (this.data.isDemo) {
-      wx.showToast({ title: '演示模式不支持删除账号', icon: 'none' })
-      return
-    }
     wx.showModal({
       title: '删除我的账号',
       content: '确定要永久删除你的账号和所有相关成绩同步、变化历史数据吗？此操作不可撤销。',

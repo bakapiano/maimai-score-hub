@@ -1,5 +1,4 @@
 import {
-  clearAuthState,
   createSavedScoreView,
   deleteSavedScoreView,
   downloadScoreExportImage,
@@ -14,7 +13,6 @@ import { computeRankBadge, parseScoreNumber } from '../../utils/b50'
 import { getCoverUrl } from '../../utils/config'
 import {
   businessDayRange,
-  createDemoHistoryData,
   currentBusinessDayKey,
   initialCalendarRange,
 } from '../../utils/history'
@@ -402,8 +400,6 @@ let scoreByKey: Record<string, EnrichedScoreItem> = {}
 let musicCatalog: Record<string, MusicRow> = {}
 let aliasCatalog: Record<string, string[]> = {}
 let historyDayCache: Record<string, ScoreChangeItem[]> = {}
-let demoHistoryBundle: { days: ScoreHistoryDayOption[]; byDay: Record<string, ScoreChangeItem[]> } | null =
-  null
 let levelSectionFilters: Record<string, BadgeFilter | null> = {}
 
 Page({
@@ -411,7 +407,6 @@ Page({
     themeClass: '',
     isDark: false,
     loading: true,
-    isDemo: false,
     activeTab: 'best' as ScoreTabKey,
     icons: ICONS,
 
@@ -646,7 +641,6 @@ Page({
       this.setData({
         loading: false,
         isAuthenticated: snap.isAuthenticated,
-        isDemo: snap.isDemo,
         allSavedViews: snap.isAuthenticated ? this.data.allSavedViews : [],
         displayRating,
         allAvailableCategories,
@@ -667,7 +661,7 @@ Page({
       this.initVersionOptions()
       this.refreshCurrentSubTab()
 
-      if (snap.isAuthenticated && !snap.isDemo) {
+      if (snap.isAuthenticated) {
         void listSavedScoreViews()
           .then((views) => this.setData({ allSavedViews: views }))
           .catch(() => {})
@@ -690,13 +684,6 @@ Page({
     else if (tab === 'versions') this.rebuildVersionView()
     else if (tab === 'history') void this.ensureHistoryLoaded()
     else if (tab === 'all') this.rebuildAllScoresView(true)
-  },
-
-  exitDemoMode() {
-    clearAuthState()
-    invalidateDataCache()
-    getApp<IAppOption>().globalData.needRefresh = true
-    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   /* ==================== Tab 1: B50 ==================== */
@@ -1205,22 +1192,6 @@ Page({
     }
     this.setData({ historyLoading: true, historyError: '' })
     try {
-      if (this.data.isDemo) {
-        if (!demoHistoryBundle) {
-          demoHistoryBundle = createDemoHistoryData(this.data.historyDayStartHour)
-        }
-        const days = demoHistoryBundle.days
-        const selected = days[0]?.day || ''
-        this.setData({
-          historyDays: days,
-          selectedHistoryDay: selected,
-          historyDateLabel: formatDateTrigger(selected),
-          historyLoading: false,
-        })
-        if (selected) this.renderHistoryItems(demoHistoryBundle.byDay[selected] || [])
-        return
-      }
-
       const range = initialCalendarRange(this.data.historyDayStartHour)
       const cal = await fetchScoreHistoryCalendar({
         from: range.from,
@@ -1322,10 +1293,6 @@ Page({
 
   async loadHistoryDay(day: string) {
     if (!day) return
-    if (this.data.isDemo) {
-      this.renderHistoryItems(demoHistoryBundle?.byDay[day] || [])
-      return
-    }
     const cacheKey = `${this.data.historyDayStartHour}:${day}`
     if (historyDayCache[cacheKey]) {
       this.renderHistoryItems(historyDayCache[cacheKey])
@@ -1619,7 +1586,7 @@ Page({
       return
     }
 
-    if (!this.data.isDemo && getAccessToken()) {
+    if (getAccessToken()) {
       this.setData({ allParsing: true })
       try {
         const res = await parseScoreViewNaturalLanguage(q)
@@ -1833,7 +1800,7 @@ Page({
       return
     }
     const id = e.currentTarget.dataset.id as string
-    if (!id || this.data.isDemo) return
+    if (!id) return
     try {
       await deleteSavedScoreView(id)
       this.setData({
@@ -1864,11 +1831,6 @@ Page({
     }
     const name = this.data.allSaveNameDraft.trim()
     if (!name) return
-    if (this.data.isDemo) {
-      wx.showToast({ title: '演示模式暂不支持云端保存', icon: 'none' })
-      this.setData({ allSaveModalVisible: false })
-      return
-    }
     this.setData({ allSavingView: true })
     try {
       const payload = {
@@ -1906,14 +1868,6 @@ Page({
   async handleExportImage() {
     if (!this.data.isAuthenticated) {
       this.navigateToLogin()
-      return
-    }
-    if (this.data.isDemo) {
-      wx.showModal({
-        title: '演示模式提示',
-        content: '登录真实账号后可直接调用服务端渲染高清 B50 / 定数 / 牌子 / 历史图片并保存到相册。',
-        showCancel: false,
-      })
       return
     }
     const tab = this.data.activeTab

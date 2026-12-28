@@ -10,7 +10,6 @@ export const STORAGE_KEYS = {
   MUSIC_CATALOG: 'msh_music_catalog_v3',
   MUSIC_CATALOG_AT: 'msh_music_catalog_at_v3',
   MUSIC_ALIASES: 'msh_music_aliases_v1',
-  DEMO_MODE: 'msh_demo_mode',
   API_BASE_URL: 'msh_api_base_url',
   LAST_FRIEND_CODE: 'msh_last_friend_code',
   LAST_USERNAME: 'msh_last_username',

@@ -1,10 +1,5 @@
 <view class="sync-root {{themeClass}}">
 <view class="page-wrap">
-  <view wx:if="{{isDemo}}" class="demo-bar">
-    <text class="demo-bar-text">演示模式 · 可随时切换真实账号</text>
-    <text class="demo-bar-link" bindtap="exitDemoMode">前往登录 ›</text>
-  </view>
-
   <msh-brand-loader
     wx:if="{{loading}}"
     centered="{{true}}"

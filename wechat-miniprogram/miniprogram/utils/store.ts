@@ -4,13 +4,10 @@ import {
   fetchMusicCatalogMap,
   fetchMyProfile,
   getAccessToken,
-  isDemoMode,
 } from './api'
 import {
   buildB50Summary,
-  buildDemoSyncFromCatalog,
   B50Summary,
-  createDemoBundle,
   enrichScores,
 } from './b50'
 import { STORAGE_KEYS } from './config'
@@ -18,7 +15,6 @@ import { EnrichedScoreItem, LatestSyncData, MusicRow, UserProfile } from './type
 
 export interface AppDataSnapshot {
   isAuthenticated: boolean
-  isDemo: boolean
   profile: UserProfile | null
   sync: LatestSyncData | null
   musicMap: Record<string, MusicRow>
@@ -42,39 +38,6 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
     return cachedSnapshot
   }
 
-  if (isDemoMode()) {
-    const demo = createDemoBundle()
-    const [realCatalog, realAliases] = await Promise.all([
-      fetchMusicCatalogMap(false).catch(() => ({} as Record<string, MusicRow>)),
-      fetchMusicAliasesMap().catch(() => ({} as Record<string, string[]>)),
-    ])
-    const musicMap = Object.keys(realCatalog).length > 50 ? realCatalog : demo.musicMap
-    const sync =
-      Object.keys(realCatalog).length > 50
-        ? buildDemoSyncFromCatalog(realCatalog)
-        : demo.sync
-    const enrichedScores = enrichScores(sync.scores || [], musicMap)
-    const b50 = buildB50Summary(enrichedScores)
-    const profile: UserProfile = {
-      ...demo.profile,
-      profile: {
-        ...demo.profile.profile,
-        rating: b50.totalSum > 0 ? b50.totalSum : demo.profile.profile?.rating ?? 15642,
-      },
-    }
-    cachedSnapshot = {
-      isAuthenticated: true,
-      isDemo: true,
-      profile,
-      sync,
-      musicMap,
-      aliasMap: realAliases,
-      enrichedScores,
-      b50,
-    }
-    return cachedSnapshot
-  }
-
   const token = getAccessToken()
   if (!token) {
     const [musicMap, aliasMap] = await Promise.all([
@@ -83,7 +46,6 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
     ])
     cachedSnapshot = {
       isAuthenticated: false,
-      isDemo: false,
       profile: null,
       sync: null,
       musicMap,
@@ -120,7 +82,6 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
   const enrichedScores = enrichScores(sync?.scores || [], musicMap)
   cachedSnapshot = {
     isAuthenticated: !!profile || !!sync,
-    isDemo: false,
     profile,
     sync,
     musicMap,

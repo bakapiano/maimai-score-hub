@@ -10,7 +10,7 @@ function main() {
     throw new Error('dist/qq does not exist; run npm run build:qq first')
   }
 
-  const storage = new Map([['msh_demo_mode', '1']])
+  const storage = new Map()
   const calls = []
   let appInstance = null
   const registeredPages = []

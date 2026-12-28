@@ -40,24 +40,11 @@ export function getRefreshToken(): string {
   return typeof token === 'string' ? token : ''
 }
 
-export function isDemoMode(): boolean {
-  return wx.getStorageSync(STORAGE_KEYS.DEMO_MODE) === true
-}
-
-export function setDemoMode(enabled: boolean): void {
-  if (enabled) {
-    wx.setStorageSync(STORAGE_KEYS.DEMO_MODE, true)
-  } else {
-    wx.removeStorageSync(STORAGE_KEYS.DEMO_MODE)
-  }
-}
-
 export function saveAuthTokens(token: string, refreshToken?: string | null): void {
   wx.setStorageSync(STORAGE_KEYS.ACCESS_TOKEN, token)
   if (refreshToken) {
     wx.setStorageSync(STORAGE_KEYS.REFRESH_TOKEN, refreshToken)
   }
-  wx.removeStorageSync(STORAGE_KEYS.DEMO_MODE)
 }
 
 export function persistLastAccount(user?: { friendCode?: string | null; username?: string | null }): void {
@@ -74,7 +61,6 @@ export function clearAuthState(): void {
   wx.removeStorageSync(STORAGE_KEYS.REFRESH_TOKEN)
   wx.removeStorageSync(STORAGE_KEYS.USER_PROFILE)
   wx.removeStorageSync(STORAGE_KEYS.LATEST_SYNC)
-  wx.removeStorageSync(STORAGE_KEYS.DEMO_MODE)
 }
 
 export function clearNonSessionCache(): void {

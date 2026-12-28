@@ -1,6 +1,5 @@
 import {
   bindCabinetByText,
-  clearAuthState,
   createCabinetScoreJobByImage,
   createCabinetScoreJobByText,
   createDxnetFriendshipJob,
@@ -24,7 +23,7 @@ import {
   formatFriendRequestSentAt,
   formatUserFacingError,
 } from '../../utils/errorMessages'
-import { createDemoHistoryData, initialCalendarRange } from '../../utils/history'
+import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
 import { chooseSingleImage } from '../../utils/platform'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
@@ -129,7 +128,6 @@ Page({
     icons: ICONS,
     loading: true,
     isAuthenticated: false,
-    isDemo: false,
     attendanceDays: [] as ScoreHistoryDayOption[],
     ocrBusy: false,
 
@@ -268,7 +266,6 @@ Page({
         this.setData({
           loading: false,
           isAuthenticated: false,
-          isDemo: false,
           playerName: '未登录',
           friendCode: '',
           avatarUrl: '',
@@ -329,7 +326,6 @@ Page({
       this.setData({
         loading: false,
         isAuthenticated: true,
-        isDemo: snap.isDemo,
         playerName,
         friendCode: p?.friendCode || '',
         avatarUrl: normalizeMaimaiImgUrl(rawProfile?.avatarUrl as string | null),
@@ -357,15 +353,10 @@ Page({
         lxnsExportTone: lxTone,
       })
 
-      if (snap.isDemo) {
-        const demoHist = createDemoHistoryData(6)
-        this.setData({ attendanceDays: demoHist.days })
-      } else {
-        void this.restoreActiveJobs()
-        void this.loadAttendanceHeatmap()
-        if (this.data.syncMethod === 'dxnet_bot') {
-          void this.loadDxnetStats()
-        }
+      void this.restoreActiveJobs()
+      void this.loadAttendanceHeatmap()
+      if (this.data.syncMethod === 'dxnet_bot') {
+        void this.loadDxnetStats()
       }
       this.recomputeStatusView()
     } catch {
@@ -412,13 +403,6 @@ Page({
   onOpenHistoryTab() {
     getApp<IAppOption>().globalData.pendingScoreTab = 'history'
     wx.switchTab({ url: '/pages/scores/index' })
-  },
-
-  exitDemoMode() {
-    clearAuthState()
-    invalidateDataCache()
-    getApp<IAppOption>().globalData.needRefresh = true
-    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   async restoreActiveJobs() {
@@ -733,7 +717,7 @@ Page({
       syncError: '',
       qrText: value === 'cabinet_qr' ? this.data.qrText : '',
     })
-    if (value === 'dxnet_bot' && this.data.isAuthenticated && !this.data.isDemo) {
+    if (value === 'dxnet_bot' && this.data.isAuthenticated) {
       void this.loadDxnetStats()
     }
     this.recomputeStatusView()
@@ -762,10 +746,6 @@ Page({
 
   async handleManualFriendFallback() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      wx.showToast({ title: '演示：已发起手动加好友任务', icon: 'none' })
-      return
-    }
     this.setData({ dxnetSyncing: true, syncError: '', dxnetFriendLimitAlert: false })
     this.recomputeStatusView()
     try {
@@ -787,10 +767,6 @@ Page({
     if (!this.requireAuth()) return
     const jobId = this.data.dxnetJob?.id
     if (!jobId || this.data.verifyLoading || this.data.verifyCooldownSec > 0) return
-    if (this.data.isDemo) {
-      wx.showToast({ title: '演示：已触发好友检查', icon: 'none' })
-      return
-    }
     this.setData({ verifyLoading: true, verifyCooldownSec: VERIFY_COOLDOWN_SECONDS })
     const tickCd = () => {
       const next = Math.max(0, this.data.verifyCooldownSec - 1)
@@ -872,54 +848,8 @@ Page({
     pollTimer = setTimeout(() => void tick(), 1500) as unknown as number
   },
 
-  simulateDemoCabinetSync() {
-    const stages: CabinetScoreJob['stage'][] = ['qr_auth', 'login', 'get_music', 'logout', 'persist']
-    let idx = 0
-    const now = new Date().toISOString()
-    const pushStage = (
-      stage: CabinetScoreJob['stage'],
-      status: CabinetScoreJob['status'],
-      fetched: number,
-    ) => {
-      this.setData({
-        cabinetJob: {
-          id: 'demo-job',
-          method: 'cabinet_qr',
-          status,
-          stage,
-          cleanupStatus: status === 'completed' ? 'succeeded' : 'pending',
-          progress: { detailsFetched: fetched },
-          syncId: status === 'completed' ? 'demo-sync-002' : null,
-          scoreCount: status === 'completed' ? 428 : null,
-          error: null,
-          createdAt: now,
-          updatedAt: new Date().toISOString(),
-        },
-        cabinetSyncing: status === 'processing',
-      })
-      this.recomputeStatusView()
-    }
-
-    pushStage('queued', 'processing', 0)
-    const next = () => {
-      if (idx >= stages.length) {
-        pushStage('persist', 'completed', 428)
-        wx.showToast({ title: '演示同步完成', icon: 'success' })
-        return
-      }
-      const st = stages[idx++]
-      pushStage(st, 'processing', idx * 85)
-      pollTimer = setTimeout(next, 650) as unknown as number
-    }
-    pollTimer = setTimeout(next, 500) as unknown as number
-  },
-
   handleScanQr() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      this.simulateDemoCabinetSync()
-      return
-    }
     wx.scanCode({
       scanType: ['qrCode'],
       success: (res) => {
@@ -934,10 +864,6 @@ Page({
 
   async handleChooseQrImage() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      this.simulateDemoCabinetSync()
-      return
-    }
     const path = await chooseSingleImage(['album', 'camera'])
     if (!path) return
     this.setData({ cabinetSyncing: true, syncError: '' })
@@ -976,30 +902,12 @@ Page({
   async handleStartSync() {
     if (!this.requireAuth()) return
     if (this.data.syncMethod === 'cabinet_qr') {
-      if (this.data.isDemo) {
-        this.simulateDemoCabinetSync()
-        return
-      }
       if (!this.data.qrText.trim()) return
       await this.submitCabinetText(this.data.qrText.trim())
       return
     }
 
     if (this.data.syncMethod === 'dxnet_bot') {
-      if (this.data.isDemo) {
-        this.setData({
-          dxnetJob: {
-            id: 'demo-dx',
-            status: 'completed',
-            stage: 'update_score',
-            scoreProgress: { completedDiffs: [3, 4], totalDiffs: 2 },
-          },
-          dxnetSyncing: false,
-        })
-        this.recomputeStatusView()
-        wx.showToast({ title: '演示：DX Net 已更新', icon: 'success' })
-        return
-      }
       this.setData({ dxnetSyncing: true, syncError: '' })
       this.recomputeStatusView()
       try {
@@ -1023,14 +931,6 @@ Page({
     if (!this.requireAuth()) return
     const path = await chooseSingleImage(['album', 'camera'])
     if (!path) return
-    if (this.data.isDemo) {
-      wx.showModal({
-        title: '成绩图 OCR（演示）',
-        content: '已选中结算图！登录真实账号后将自动上传至 GPU OCR 识别并导入成绩。',
-        showCancel: false,
-      })
-      return
-    }
     this.setData({ ocrBusy: true, syncError: '' })
     try {
       const result = (await recognizeScoreOcrImage(path)) as { items?: unknown[] }
@@ -1065,11 +965,6 @@ Page({
 
   async handleSubmitBindQr() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      this.setData({ hasCabinetUserId: true, bindQrText: '' })
-      wx.showToast({ title: '演示：已绑定', icon: 'success' })
-      return
-    }
     const text = this.data.bindQrText.trim()
     if (!text) return
     this.setData({ bindingBusy: 'bind' })
@@ -1105,11 +1000,6 @@ Page({
       content: '确定要解绑当前账号的二维码吗？解绑后自动更新会一并关闭。',
       success: async (res) => {
         if (!res.confirm) return
-        if (this.data.isDemo) {
-          this.setData({ hasCabinetUserId: false, autoUpdate: false })
-          this.recomputeStatusView()
-          return
-        }
         this.setData({ bindingBusy: 'unbind' })
         try {
           await unbindCabinet()
@@ -1133,11 +1023,6 @@ Page({
   async handleToggleAutoUpdate(e: WechatMiniprogram.SwitchChange) {
     if (!this.requireAuth()) return
     const next = Boolean(e.detail.value)
-    if (this.data.isDemo) {
-      this.setData({ autoUpdate: next })
-      wx.showToast({ title: next ? '自动更新已开启' : '自动更新已关闭', icon: 'none' })
-      return
-    }
     this.setData({ bindingBusy: 'toggle' })
     try {
       const updated = await updateMyProfile({ autoUpdate: next })
@@ -1180,10 +1065,6 @@ Page({
   async handleExportProber(e: WechatMiniprogram.BaseEvent) {
     if (!this.requireAuth()) return
     const target = e.currentTarget.dataset.target as 'diving-fish' | 'lxns'
-    if (this.data.isDemo) {
-      wx.showToast({ title: '演示：已加入导出队列', icon: 'success' })
-      return
-    }
     this.setData({ exportingTarget: target })
     try {
       await triggerProberExport(target)
@@ -1201,11 +1082,6 @@ Page({
 
   async handleSaveAndExportDf() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      this.setData({ hasDivingFish: true, editingDf: false, dfTokenInput: '' })
-      wx.showToast({ title: '演示：已保存并更新', icon: 'success' })
-      return
-    }
     this.setData({ exportingTarget: 'diving-fish' })
     try {
       await updateMyProfile({ divingFishImportToken: this.data.dfTokenInput.trim() })
@@ -1226,11 +1102,6 @@ Page({
 
   async handleSaveAndExportLxns() {
     if (!this.requireAuth()) return
-    if (this.data.isDemo) {
-      this.setData({ hasLxns: true, editingLxns: false, lxnsTokenInput: '' })
-      wx.showToast({ title: '演示：已保存并更新', icon: 'success' })
-      return
-    }
     this.setData({ exportingTarget: 'lxns' })
     try {
       await updateMyProfile({ lxnsImportToken: this.data.lxnsTokenInput.trim() })

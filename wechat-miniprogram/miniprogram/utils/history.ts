@@ -1,4 +1,4 @@
-import { ScoreHistoryDayOption, ScoreChangeItem } from './types'
+import { ScoreHistoryDayOption } from './types'
 
 export interface ScoreHistorySettings {
   dayStartHour: number
@@ -160,72 +160,3 @@ export function buildHeatmapGrid(
   }
 }
 
-export function createDemoHistoryData(dayStartHour = 6): {
-  days: ScoreHistoryDayOption[]
-  byDay: Record<string, ScoreChangeItem[]>
-} {
-  const todayKey = currentBusinessDayKey(dayStartHour)
-  const parts = todayKey.split('-').map(Number)
-  const base = new Date(parts[0], parts[1] - 1, parts[2], 12)
-  const offsets = [0, 2, 5, 8, 12, 16, 21, 27, 33, 41, 49, 58, 67, 79, 92, 108]
-  const counts = [6, 12, 4, 18, 8, 25, 5, 11, 32, 7, 15, 9, 19, 6, 14, 10]
-  const days: ScoreHistoryDayOption[] = []
-
-  for (let i = 0; i < offsets.length; i++) {
-    const d = new Date(base)
-    d.setDate(d.getDate() - offsets[i])
-    days.push({ day: formatLocalKey(d), count: counts[i] })
-  }
-
-  const todayIso1 = new Date(Date.now() - 25 * 60 * 1000).toISOString()
-  const todayIso2 = new Date(Date.now() - 48 * 60 * 1000).toISOString()
-  const todayIso3 = new Date(Date.now() - 75 * 60 * 1000).toISOString()
-
-  const sampleChanges: ScoreChangeItem[] = [
-    {
-      id: 'demo-ch-1',
-      musicId: '11820',
-      chartIndex: 3,
-      type: 'dx',
-      observedAt: todayIso1,
-      before: { score: '100.3210%', dxScore: '2760', fc: 'fc', fs: null, rating: 320 },
-      after: { score: '100.6421%', dxScore: '2842', fc: 'fcp', fs: 'fs', rating: 335 },
-      changedFields: ['score', 'dxScore', 'fc', 'fs', 'rating'],
-      achievementDelta: 0.3211,
-      dxScoreDelta: 82,
-      ratingDelta: 15,
-    },
-    {
-      id: 'demo-ch-2',
-      musicId: '11821',
-      chartIndex: 3,
-      type: 'dx',
-      observedAt: todayIso2,
-      before: { score: '100.5120%', dxScore: '2660', fc: null, fs: 'fs', rating: 330 },
-      after: { score: '100.7810%', dxScore: '2715', fc: 'ap', fs: 'fdx', rating: 330 },
-      changedFields: ['score', 'dxScore', 'fc', 'fs'],
-      achievementDelta: 0.269,
-      dxScoreDelta: 55,
-      ratingDelta: 0,
-    },
-    {
-      id: 'demo-ch-3',
-      musicId: '11814',
-      chartIndex: 3,
-      type: 'dx',
-      observedAt: todayIso3,
-      before: { score: null, dxScore: null, fc: null, fs: null, rating: null },
-      after: { score: '100.8235%', dxScore: '2492', fc: 'app', fs: 'fsp', rating: 324 },
-      changedFields: ['newChart', 'score', 'fc', 'fs', 'rating'],
-      achievementDelta: null,
-      dxScoreDelta: null,
-      ratingDelta: 324,
-    },
-  ]
-
-  const byDay: Record<string, ScoreChangeItem[]> = {}
-  days.forEach((d) => {
-    byDay[d.day] = sampleChanges
-  })
-  return { days, byDay }
-}
