@@ -5,18 +5,11 @@
     <text class="demo-bar-link" bindtap="exitDemoMode">前往登录 ›</text>
   </view>
 
-  <block wx:if="{{loading}}">
-    <view class="card sync-loading-card">
-      <view class="sync-loading-head">
-        <view class="css-spinner"></view>
-        <text class="sync-loading-txt">正在加载账号与成绩数据...</text>
-      </view>
-      <msh-skeleton loading="{{true}}" />
-    </view>
-    <view class="card">
-      <msh-skeleton loading="{{true}}" />
-    </view>
-  </block>
+  <msh-brand-loader
+    wx:if="{{loading}}"
+    centered="{{true}}"
+    minHeight="calc(100vh - 260rpx)"
+  />
 
   <view wx:elif="{{!isAuthenticated}}" class="card empty-state">
     <view class="empty-title">请先登录查看和同步成绩</view>
@@ -169,7 +162,7 @@
         <view class="status-summary-stack">
           <view class="status-left">
             <view class="status-icon-box tone-{{ocrBusy ? 'blue' : 'gray'}}">
-              <view wx:if="{{ocrBusy}}" class="css-spinner"></view>
+              <msh-brand-loader wx:if="{{ocrBusy}}" barsOnly="{{true}}" size="sm" />
               <image wx:else class="status-ico-img" src="{{icons.photo}}" mode="aspectFit" />
             </view>
             <view class="status-copy">
@@ -192,7 +185,7 @@
       <view wx:if="{{syncMethod !== 'image_ocr' && (syncMethod !== 'cabinet_qr' || hasCabinetUserId)}}" class="status-summary-stack">
         <view class="status-left">
           <view class="status-icon-box tone-{{statusColor}}">
-            <view wx:if="{{statusState === 'loading'}}" class="css-spinner tone-spin-{{statusColor}}"></view>
+            <msh-brand-loader wx:if="{{statusState === 'loading'}}" barsOnly="{{true}}" size="sm" color="{{statusColor}}" />
             <image
               wx:else
               class="status-ico-img"
@@ -314,7 +307,7 @@
     <view wx:if="{{showFriendAcceptanceAlert}}" class="card friend-accept-card">
       <block wx:if="{{!friendRequestSentAtText}}">
         <view class="friend-wait-row">
-          <view class="css-spinner"></view>
+          <msh-brand-loader barsOnly="{{true}}" size="sm" />
           <text class="dimmed-note no-mb">Bot 正在发送好友请求，请稍候...</text>
         </view>
       </block>

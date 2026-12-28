@@ -1,0 +1,24 @@
+<view
+  class="{{centered ? 'msh-loader-center' : 'msh-loader-inline'}}"
+  style="{{minHeight ? 'min-height: ' + minHeight + ';' : ''}}"
+>
+  <view wx:if="{{!barsOnly}}" class="msh-brand-loader">
+    <image
+      class="msh-brand-loader-logo {{compact ? 'compact' : ''}}"
+      src="/assets/brand-logo.png"
+      mode="aspectFill"
+    />
+    <view class="msh-rhythm-bars {{compact ? 'sz-compact' : 'sz-md'}}">
+      <view class="bar b1"></view>
+      <view class="bar b2"></view>
+      <view class="bar b3"></view>
+      <view class="bar b4"></view>
+    </view>
+  </view>
+  <view wx:else class="msh-rhythm-bars sz-{{size}} {{toneClass}}">
+    <view class="bar b1"></view>
+    <view class="bar b2"></view>
+    <view class="bar b3"></view>
+    <view class="bar b4"></view>
+  </view>
+</view>

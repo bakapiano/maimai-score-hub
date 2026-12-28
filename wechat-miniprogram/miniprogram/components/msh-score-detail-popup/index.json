@@ -1,6 +1,7 @@
 {
   "component": true,
   "usingComponents": {
-    "msh-popup": "../msh-popup/index"
+    "msh-popup": "../msh-popup/index",
+    "msh-brand-loader": "../msh-brand-loader/index"
   }
 }

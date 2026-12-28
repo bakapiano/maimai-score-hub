@@ -140,6 +140,7 @@ function main() {
     'components/msh-score-summary/index.js',
     'components/msh-score-detail-popup/index.js',
     'components/msh-all-filter-panel/index.js',
+    'components/msh-brand-loader/index.js',
   ]
   for (const cp of compPaths) {
     loadCjs(path.join(DIST_QQ, cp))

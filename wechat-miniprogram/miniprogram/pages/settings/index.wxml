@@ -122,7 +122,7 @@
         <text wx:if="{{otherSessionCount > 0}}" class="revoke-others-link" bindtap="handleRevokeOtherSessions">{{revokingOthers ? '处理中...' : '下线其他设备'}}</text>
       </view>
 
-      <view wx:if="{{loadingSessions}}" class="dim-tip">加载设备列表中...</view>
+      <msh-brand-loader wx:if="{{loadingSessions}}" barsOnly="{{true}}" size="sm" centered="{{true}}" minHeight="96rpx" />
       <view wx:elif="{{sessions.length === 0}}" class="dim-tip">暂无可管理的设备会话</view>
       <view wx:else class="session-list">
         <view wx:for="{{visibleSessions}}" wx:key="id" class="session-card">
@@ -205,7 +205,7 @@
         <image class="seg-mini-ico" src="{{isDark ? icons.xDark : icons.x}}" bindtap="closeStatsCardModal" mode="aspectFit" />
       </view>
 
-      <view wx:if="{{statsLoading}}" class="dim-tip">加载中...</view>
+      <msh-brand-loader wx:if="{{statsLoading}}" barsOnly="{{true}}" size="sm" centered="{{true}}" minHeight="140rpx" />
       <block wx:elif="{{statsCard && statsCard.enabled}}">
         <image wx:if="{{statsCardUrl}}" class="stats-svg-preview" src="{{statsCardUrl}}" mode="widthFix" />
         <view class="seg-control mb-18">

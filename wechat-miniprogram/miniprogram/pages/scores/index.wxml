@@ -23,10 +23,12 @@
       <image class="preview-img" src="{{exportedImagePath}}" mode="widthFix" bindtap="previewExportedImage" />
     </view>
 
-    <!-- 加载骨架 -->
-    <view wx:if="{{loading}}" class="card">
-      <msh-skeleton loading="{{true}}" />
-    </view>
+    <!-- 加载中（1:1 主站居中 BrandLoader） -->
+    <msh-brand-loader
+      wx:if="{{loading}}"
+      centered="{{true}}"
+      minHeight="calc(100vh - 300rpx)"
+    />
 
     <!-- ==================== TAB 1: B50 (1:1 origin/main Best50Tab.tsx) ==================== -->
     <block wx:elif="{{activeTab === 'best'}}">
@@ -426,7 +428,7 @@
         bind:selectday="onHeatmapSelectDay"
       />
 
-      <view wx:if="{{historyLoading}}" class="empty-sub">正在加载当日推分记录...</view>
+      <msh-brand-loader wx:if="{{historyLoading}}" compact="{{true}}" centered="{{true}}" minHeight="30vh" />
       <view wx:elif="{{historyError}}" class="empty-sub err-txt">{{historyError}}</view>
       <view wx:elif="{{historyCards.length === 0}}" class="empty-sub">当日暂无成绩变化记录</view>
 

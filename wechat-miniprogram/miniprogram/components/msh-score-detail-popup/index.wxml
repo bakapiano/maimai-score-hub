@@ -274,7 +274,7 @@
           <image class="chev-ico" src="{{historyOpen ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
         </view>
         <view wx:if="{{historyOpen}}" class="acc-body">
-          <view wx:if="{{historyLoading}}" class="acc-empty">加载成绩变化记录中...</view>
+          <msh-brand-loader wx:if="{{historyLoading}}" barsOnly="{{true}}" size="sm" centered="{{true}}" minHeight="80rpx" />
           <view wx:elif="{{historyError}}" class="acc-empty err">{{historyError}}</view>
           <view wx:elif="{{historyRows.length === 0}}" class="acc-empty">暂无成绩变化记录（仅记录功能上线后的更新）。</view>
           <view wx:else class="ch-list">

@@ -10,7 +10,7 @@ The mini program in `wechat-miniprogram/` uses a **single native source tree** (
 1. **Always edit `miniprogram/` only** — never hand-edit generated files inside `dist/wechat/` or `dist/qq/`.
 2. **Zero WeChat-only third-party UI libraries**:
    - Do **NOT** re-introduce `tdesign-miniprogram` or `.wxs`-dependent component packs.
-   - Use the native cross-platform components under `miniprogram/components/` (`msh-popup`, `msh-skeleton`, `msh-heatmap`, `msh-export-score-card`, `msh-compact-score-card`, `msh-score-summary`, `msh-score-detail-popup`, `msh-all-filter-panel`) and `custom-tab-bar/`.
+   - Use the native cross-platform components under `miniprogram/components/` (`msh-popup`, `msh-skeleton`, `msh-heatmap`, `msh-export-score-card`, `msh-compact-score-card`, `msh-score-summary`, `msh-score-detail-popup`, `msh-all-filter-panel`, `msh-brand-loader`) and `custom-tab-bar/`.
 3. **Platform API compatibility**:
    - Never call `wx.login` / `wx.getPhoneNumber` or other WeChat-only identity APIs (auth uses friend code / cabinet QR / password).
    - Never call `wx.chooseMedia` directly — always use `chooseSingleImage()` from `miniprogram/utils/platform.ts` (automatically falls back to `qq.chooseImage` on QQ Mini Program).
