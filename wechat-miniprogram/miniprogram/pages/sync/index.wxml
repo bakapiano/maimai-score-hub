@@ -17,21 +17,13 @@
             mode="aspectFill"
           />
         </view>
-        <view class="profile-summary">
+        <view class="profile-summary {{!isAuthenticated ? 'profile-summary-guest' : ''}}">
           <block wx:if="{{!isAuthenticated}}">
-            <view class="profile-meta-row">
-              <view class="title-badge guest-badge">
-                <text class="title-badge-text">游客模式</text>
-              </view>
-              <view class="rating-pill guest-rating-pill">Rating: --</view>
-            </view>
-            <view class="guest-login-row">
-              <text class="profile-username">点击登录账号</text>
-              <text class="guest-login-cta">去登录 ›</text>
-            </view>
+            <text class="profile-username">未登录账号</text>
             <view class="thin-divider"></view>
-            <view class="profile-bottom-row">
-              <text class="guest-hint-txt">登录后同步并查看你的舞萌 DX 成绩与出勤热力图</text>
+            <view class="guest-cta-row">
+              <text class="guest-cta-txt">登录后同步成绩</text>
+              <text class="guest-cta-arrow">›</text>
             </view>
           </block>
           <block wx:else>

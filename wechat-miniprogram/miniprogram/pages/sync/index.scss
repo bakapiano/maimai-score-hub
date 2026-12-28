@@ -1092,35 +1092,30 @@
   cursor: pointer;
 }
 
-.guest-badge {
-  flex: 0 0 auto;
-  background: var(--msh-surface-subtle);
-  color: var(--msh-dimmed);
+.profile-summary-guest {
+  justify-content: center;
+  gap: 16rpx;
 }
 
-.guest-rating-pill {
-  background: var(--msh-surface-subtle);
-  color: var(--msh-dimmed);
-}
-
-.guest-login-row {
+.guest-cta-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12rpx;
-}
-
-.guest-login-cta {
-  font-size: 25rpx;
-  font-weight: 700;
+  gap: 6rpx;
   color: var(--msh-blue);
-  flex-shrink: 0;
 }
 
-.guest-hint-txt {
-  font-size: 21rpx;
-  color: var(--msh-dimmed);
+.guest-cta-txt {
+  font-size: 25rpx;
+  font-weight: 600;
+  color: var(--msh-blue);
   line-height: 1.35;
+}
+
+.guest-cta-arrow {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--msh-blue);
+  line-height: 1;
 }
 
 .alert-blue-guest {
