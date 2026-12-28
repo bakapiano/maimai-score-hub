@@ -418,35 +418,3 @@
   display: block;
   flex-shrink: 0;
 }
-
-.guest-account-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 20rpx 12rpx 8rpx;
-  gap: 10rpx;
-}
-
-.guest-account-title {
-  font-size: 28rpx;
-  font-weight: 700;
-  color: var(--msh-text);
-}
-
-.guest-account-desc {
-  font-size: 23rpx;
-  color: var(--msh-dimmed);
-  line-height: 1.45;
-  margin-bottom: 10rpx;
-}
-
-.guest-login-btn {
-  width: 260rpx !important;
-  height: 70rpx !important;
-  line-height: 70rpx !important;
-  padding: 0 28rpx !important;
-  margin: 0 !important;
-  font-size: 26rpx !important;
-  border-radius: 14rpx !important;
-}

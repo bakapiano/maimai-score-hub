@@ -2,6 +2,7 @@
   "navigationBarTitleText": "网站设置",
   "usingComponents": {
     "msh-popup": "/components/msh-popup/index",
-    "msh-brand-loader": "/components/msh-brand-loader/index"
+    "msh-brand-loader": "/components/msh-brand-loader/index",
+    "msh-guest-prompt": "/components/msh-guest-prompt/index"
   }
 }

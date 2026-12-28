@@ -10,6 +10,7 @@
     "msh-score-detail-popup": "/components/msh-score-detail-popup/index",
     "msh-heatmap": "/components/msh-heatmap/index",
     "msh-all-filter-panel": "/components/msh-all-filter-panel/index",
-    "msh-brand-loader": "/components/msh-brand-loader/index"
+    "msh-brand-loader": "/components/msh-brand-loader/index",
+    "msh-guest-prompt": "/components/msh-guest-prompt/index"
   }
 }

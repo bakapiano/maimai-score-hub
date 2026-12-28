@@ -12,12 +12,10 @@
       <view class="profile-body">
         <view class="avatar-frame">
           <image
-            wx:if="{{isAuthenticated && avatarUrl}}"
             class="avatar-img"
-            src="{{avatarUrl}}"
+            src="{{(isAuthenticated && avatarUrl) ? avatarUrl : '/assets/avatar-placeholder.png'}}"
             mode="aspectFill"
           />
-          <view wx:else class="avatar-placeholder">M</view>
         </view>
         <view class="profile-summary">
           <block wx:if="{{!isAuthenticated}}">

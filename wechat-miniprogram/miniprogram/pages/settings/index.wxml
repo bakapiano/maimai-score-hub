@@ -76,11 +76,13 @@
         >保存登录设置</button>
       </view>
 
-      <view wx:if="{{!isAuthenticated}}" class="guest-account-box">
-        <text class="guest-account-title">当前未登录</text>
-        <text class="guest-account-desc">登录后可同步成绩、管理账号密码与登录设备</text>
-        <button class="btn-primary guest-login-btn" bindtap="navigateToLogin">前往登录</button>
-      </view>
+      <msh-guest-prompt
+        wx:if="{{!isAuthenticated}}"
+        icon="user"
+        text="登录账号以同步成绩"
+        isDark="{{isDark}}"
+        bind:login="navigateToLogin"
+      />
 
       <block wx:else>
 

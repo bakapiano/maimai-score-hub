@@ -165,6 +165,8 @@ const ICON_SPECS = [
   ['listBlue', 'IconList', '#228be6', 2],
 
   ['logoutRed', 'IconLogout', '#fa5252', 2],
+  ['lock', 'IconLock', '#868e96', 2],
+  ['lockDark', 'IconLock', '#909296', 2],
 ]
 
 function renderSvg(componentName, color, strokeWidth = 2) {
