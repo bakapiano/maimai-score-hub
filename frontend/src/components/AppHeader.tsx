@@ -180,7 +180,6 @@ export function AppHeader({
                     alt=""
                     width={32}
                     height={32}
-                    radius="sm"
                     fit="cover"
                   />
                 </Box>
