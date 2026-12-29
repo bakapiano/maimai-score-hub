@@ -1,3 +1,5 @@
+import type { UserProfile } from './types'
+
 export const LOGIN_TASK_CACHE_TTL_MS = 5 * 60_000
 
 const FRIEND_LOGIN_CACHE_KEY = 'pendingFriendCodeLogin'
@@ -18,6 +20,8 @@ export type PendingFriendLogin = {
   method: 'bot_sends_request' | 'user_sends_request'
   stage: string
   status: string
+  friendRequestSentAt?: string
+  profile?: UserProfile['profile'] | null
   expiresAt: number
 }
 
@@ -109,6 +113,9 @@ export function readPendingFriendLogin(now = Date.now()): PendingFriendLogin | n
     method: v.method === 'user_sends_request' ? 'user_sends_request' : 'bot_sends_request',
     stage: typeof v.stage === 'string' ? v.stage : '',
     status: typeof v.status === 'string' ? v.status : 'queued',
+    friendRequestSentAt:
+      typeof v.friendRequestSentAt === 'string' ? v.friendRequestSentAt : '',
+    profile: v.profile ?? null,
     expiresAt: envelope.expiresAt,
   }
 }
@@ -124,7 +131,12 @@ export function persistPendingFriendLogin(
 
 export function updatePendingFriendLogin(
   jobId: string,
-  patch: Partial<Pick<PendingFriendLogin, 'botFriendCode' | 'stage' | 'status'>>,
+  patch: Partial<
+    Pick<
+      PendingFriendLogin,
+      'botFriendCode' | 'stage' | 'status' | 'friendRequestSentAt' | 'profile'
+    >
+  >,
   now = Date.now(),
 ): void {
   const current = readPendingFriendLogin(now)
@@ -137,6 +149,11 @@ export function updatePendingFriendLogin(
     method: current.method,
     stage: patch.stage !== undefined ? patch.stage : current.stage,
     status: patch.status !== undefined ? patch.status : current.status,
+    friendRequestSentAt:
+      patch.friendRequestSentAt !== undefined
+        ? patch.friendRequestSentAt
+        : current.friendRequestSentAt,
+    profile: patch.profile !== undefined ? patch.profile : current.profile,
   }
   writeEnvelope(FRIEND_LOGIN_CACHE_KEY, next, current.expiresAt, now)
 }

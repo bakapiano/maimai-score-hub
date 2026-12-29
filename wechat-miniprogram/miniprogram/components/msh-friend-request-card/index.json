@@ -1,0 +1,6 @@
+{
+  "component": true,
+  "usingComponents": {
+    "msh-brand-loader": "../msh-brand-loader/index"
+  }
+}

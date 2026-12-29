@@ -8,27 +8,26 @@
   </view>
 
   <view class="page-wrap">
-    <!-- 好友码等待确认状态卡 -->
-    <view wx:if="{{friendPolling && (friendStage === 'wait_acceptance' || friendStage === 'wait_user_request' || friendStage === 'accept_request')}}" class="card alert-card">
-      <text class="alert-title">{{friendStage === 'wait_acceptance' ? '请通过 Bot 的好友申请' : '请向 Bot 发送好友申请'}}</text>
-      <text class="alert-desc">{{friendStage === 'wait_acceptance' ? '请打开微信「舞萌丨中二」→ 好友 → 同意 Bot 发来的好友申请，完成后点击下方按钮加速确认。' : '请打开「舞萌丨中二」→ 好友 → 添加好友，向下方 Bot 好友码发送申请：'}}</text>
-
-      <view wx:if="{{assignedBotCode}}" class="bot-code-box">
-        <text class="bot-code-val">{{assignedBotCode}}</text>
-        <button class="btn-outline-blue copy-bot-btn" bindtap="handleCopyBotCode">复制</button>
-      </view>
-
-      <view class="alert-btn-row">
-        <button
-          class="btn-primary half-btn"
-          loading="{{verifyingFriend}}"
-          bindtap="handleVerifyFriendRequest"
-        >
-          {{friendStage === 'wait_acceptance' ? '我已同意申请' : '我已发送请求'}}
-        </button>
-        <button class="btn-default half-btn" bindtap="handleCancelFriendLogin">取消</button>
-      </view>
-      <text class="alert-hint">后台正在自动轮询检查，通常几秒内完成登录</text>
+    <!-- 好友码等待确认状态（1:1 复刻 Web ProfileCard + FriendRequestVerification） -->
+    <view wx:if="{{friendPolling && (friendStage === 'wait_acceptance' || friendStage === 'wait_user_request' || friendStage === 'accept_request')}}" class="friend-wait-stack">
+      <msh-profile-preview
+        wx:if="{{friendProfile}}"
+        profile="{{friendProfile}}"
+        themeClass="{{themeClass}}"
+      ></msh-profile-preview>
+      <msh-friend-request-card
+        mode="{{friendStage === 'wait_acceptance' ? 'bot_sends_request' : 'user_sends_request'}}"
+        stage="{{friendStage}}"
+        friendRequestSentAt="{{friendRequestSentAt}}"
+        createdAt="{{friendCreatedAt}}"
+        botFriendCode="{{assignedBotCode}}"
+        disabled="{{!friendJobId}}"
+        verifying="{{verifyingFriend}}"
+        showCancel="{{true}}"
+        themeClass="{{themeClass}}"
+        bind:verify="handleVerifyFriendRequest"
+        bind:cancel="handleCancelFriendLogin"
+      ></msh-friend-request-card>
     </view>
 
     <!-- 主登录区：主站同款无边框底线 Tabs（好友码 | 二维码 | 账号密码） -->

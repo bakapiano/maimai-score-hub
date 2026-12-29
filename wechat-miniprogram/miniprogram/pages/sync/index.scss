@@ -900,70 +900,7 @@
   color: var(--msh-text-secondary);
 }
 
-.friend-accept-card {
-  border: 2rpx solid var(--msh-blue);
-  display: flex;
-  flex-direction: column;
-  gap: 14rpx;
-}
-
-.friend-wait-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14rpx;
-}
-
-.no-mb {
-  margin-bottom: 0 !important;
-}
-
-.friend-accept-title {
-  font-size: 28rpx;
-  font-weight: 700;
-  color: var(--msh-blue);
-}
-
-.friend-accept-desc {
-  font-size: 25rpx;
-  color: var(--msh-text);
-}
-
-.friend-accept-warn {
-  font-size: 25rpx;
-  font-weight: 700;
-  color: var(--msh-red);
-}
-
-.friend-progress-track {
-  height: 34rpx;
-  border-radius: 999rpx;
-  background: var(--msh-border);
-  overflow: hidden;
-  margin-top: 4rpx;
-}
-
-.friend-progress-bar {
-  height: 100%;
-  background: var(--msh-blue);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 150rpx;
-  border-radius: 999rpx;
-}
-
-.friend-progress-lbl {
-  font-size: 20rpx;
-  font-weight: 700;
-  color: #ffffff;
-  white-space: nowrap;
-}
-
-.friend-verify-btn {
-  width: 100% !important;
-  margin: 4rpx 0 0 !important;
-}
+/* FriendRequestAcceptanceAlert styles moved to components/msh-friend-request-card */
 
 .alert-orange {
   background: var(--msh-orange-light);
