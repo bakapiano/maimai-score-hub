@@ -157,7 +157,7 @@ Page({
   onOtherMpSheet() {
     dismissLaunchBoundPrompt()
     this.setData({ mpSheetVisible: false })
-    wx.navigateTo({ url: '/pages/login/index?skipPrompt=1' })
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   onMpSheetSuccess() {

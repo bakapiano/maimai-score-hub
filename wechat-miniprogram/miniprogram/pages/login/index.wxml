@@ -346,18 +346,4 @@
       </view>
     </view>
   </msh-popup>
-
-  <!-- 方案 1：微信原生风底部半屏已绑定账号确认弹窗 -->
-  <msh-mp-login-sheet
-    visible="{{mpSheetVisible}}"
-    themeClass="{{themeClass}}"
-    isDark="{{isDark}}"
-    accountLabel="{{mpBoundLabel}}"
-    friendCode="{{mpBoundFriendCode}}"
-    loginTicket="{{mpLoginTicket}}"
-    bind:close="closeMpSheet"
-    bind:other="closeMpSheet"
-    bind:success="onMpSheetSuccess"
-    bind:unbound="onMpSheetUnbound"
-  />
 </view>
