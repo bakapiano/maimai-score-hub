@@ -1,3 +1,5 @@
+import { probeMiniProgramBoundOnLaunch } from './utils/mpAuth'
+
 App<IAppOption>({
   globalData: {
     needRefresh: false,
@@ -6,6 +8,7 @@ App<IAppOption>({
     mpSilentChecked: false,
   },
   onLaunch() {
-    // Minimal bootstrap; pages enforce RequireAuth and load data lazily on show
+    // Probe bound mini program OpenID silently on launch; shows bottom sheet only if bound.
+    void probeMiniProgramBoundOnLaunch()
   },
 })

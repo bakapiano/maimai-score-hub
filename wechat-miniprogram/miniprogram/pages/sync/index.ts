@@ -26,7 +26,10 @@ import {
 } from '../../utils/errorMessages'
 import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
-import { trySilentMiniProgramLogin } from '../../utils/mpAuth'
+import {
+  dismissLaunchBoundPrompt,
+  getPendingLaunchBoundPrompt,
+} from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
@@ -93,6 +96,7 @@ function readStoredAllDiffs(): boolean {
 
 let friendWaitTimer: number | null = null
 let verifyCooldownTimer: number | null = null
+let syncPageActive = false
 
 function getRatingGradient(rating: number): string {
   if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
@@ -212,9 +216,16 @@ Page({
     editingLxns: false,
     lxnsTokenInput: '',
     exportingTarget: '',
+
+    // Launch-time bound account bottom sheet
+    mpSheetVisible: false,
+    mpBoundLabel: '',
+    mpBoundFriendCode: '',
+    mpLoginTicket: '',
   },
 
   onShow() {
+    syncPageActive = true
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
@@ -227,6 +238,36 @@ Page({
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
     void this.loadState(force)
+    if (!getAccessToken()) {
+      void this.checkLaunchMpPrompt()
+    }
+  },
+
+  async checkLaunchMpPrompt() {
+    const prompt = await getPendingLaunchBoundPrompt()
+    if (!prompt || !syncPageActive || getAccessToken()) return
+    this.setData({
+      mpSheetVisible: true,
+      mpBoundLabel: prompt.label,
+      mpBoundFriendCode: prompt.friendCode,
+      mpLoginTicket: prompt.loginTicket,
+    })
+  },
+
+  onCloseMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+  },
+
+  onOtherMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+    wx.navigateTo({ url: '/pages/login/index?skipPrompt=1' })
+  },
+
+  onMpSheetSuccess() {
+    this.setData({ mpSheetVisible: false })
+    void this.loadState(true)
   },
 
   navigateToLogin() {
@@ -246,11 +287,13 @@ Page({
   },
 
   onHide() {
+    syncPageActive = false
     this.stopPolling()
     this.stopFriendWaitTimer()
   },
 
   onUnload() {
+    syncPageActive = false
     this.stopPolling()
     this.stopFriendWaitTimer()
   },
@@ -263,12 +306,7 @@ Page({
 
   async loadState(force: boolean) {
     try {
-      let effectiveForce = force
-      if (!getAccessToken() && !getApp<IAppOption>().globalData.mpSilentChecked) {
-        const loggedIn = await trySilentMiniProgramLogin()
-        if (loggedIn) effectiveForce = true
-      }
-      const snap = await loadAppData(effectiveForce)
+      const snap = await loadAppData(force)
       if (!snap.isAuthenticated) {
         this.setData({
           loading: false,

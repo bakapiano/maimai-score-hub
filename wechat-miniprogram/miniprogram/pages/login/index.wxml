@@ -348,52 +348,16 @@
   </msh-popup>
 
   <!-- 方案 1：微信原生风底部半屏已绑定账号确认弹窗 -->
-  <msh-popup visible="{{mpSheetVisible}}" placement="bottom" bind:visible-change="closeMpSheet">
-    <view class="mp-sheet {{themeClass}}">
-      <view class="mp-sheet-handle"></view>
-
-      <view class="mp-sheet-brand-row">
-        <view class="mp-sheet-brand-left">
-          <image class="mp-sheet-logo" src="/assets/brand-logo.png" mode="aspectFill" />
-          <text class="mp-sheet-brand-name">maimai score hub</text>
-        </view>
-        <view class="mp-sheet-close" bindtap="closeMpSheet">
-          <image class="mp-sheet-close-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
-        </view>
-      </view>
-
-      <view class="mp-sheet-title-wrap">
-        <text class="mp-sheet-title">登录已绑定账号</text>
-        <text class="mp-sheet-sub">检测到当前{{mpProviderLabel}}已关联以下主站账号</text>
-      </view>
-
-      <view class="mp-sheet-account">
-        <view class="mp-sheet-avatar {{mpProvider === 'qq' ? 'qq' : 'wechat'}}">
-          <image
-            class="mp-sheet-avatar-ico"
-            src="{{mpProvider === 'qq' ? icons.brandQqCyan : icons.brandWechatGreen}}"
-            mode="aspectFit"
-          />
-        </view>
-        <view class="mp-sheet-account-info">
-          <text class="mp-sheet-account-name">{{mpBoundLabel}}</text>
-          <text wx:if="{{mpBoundFriendCode}}" class="mp-sheet-account-fc">好友码 {{mpBoundFriendCode}}</text>
-        </view>
-        <view class="mp-sheet-pill {{mpProvider === 'qq' ? 'qq' : 'wechat'}}">已绑定</view>
-      </view>
-
-      <button
-        class="mp-sheet-confirm {{mpProvider === 'qq' ? 'qq' : 'wechat'}}"
-        loading="{{mpQuickLoading}}"
-        disabled="{{mpQuickLoading}}"
-        bindtap="handleQuickMiniProgramLogin"
-      >
-        <text>{{mpQuickLoading ? '登录中...' : '一键登录'}}</text>
-      </button>
-
-      <view class="mp-sheet-cancel" bindtap="closeMpSheet">
-        <text>使用其他账号登录</text>
-      </view>
-    </view>
-  </msh-popup>
+  <msh-mp-login-sheet
+    visible="{{mpSheetVisible}}"
+    themeClass="{{themeClass}}"
+    isDark="{{isDark}}"
+    accountLabel="{{mpBoundLabel}}"
+    friendCode="{{mpBoundFriendCode}}"
+    loginTicket="{{mpLoginTicket}}"
+    bind:close="closeMpSheet"
+    bind:other="closeMpSheet"
+    bind:success="onMpSheetSuccess"
+    bind:unbound="onMpSheetUnbound"
+  />
 </view>

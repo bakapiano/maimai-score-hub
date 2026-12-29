@@ -1,5 +1,6 @@
 import {
   bindMiniProgramIdentity,
+  checkMiniProgramLogin,
   getAccessToken,
   isMpAutoLoginPaused,
   loginWithMiniProgram,
@@ -9,7 +10,135 @@ import {
 import { getMiniProgramProvider, miniProgramLogin } from './platform'
 import { invalidateDataCache } from './store'
 
+export interface MiniProgramBoundPrompt {
+  label: string
+  friendCode: string
+  loginTicket: string
+}
+
+let launchChecked = false
+let launchPromptDismissed = false
+let cachedBoundPrompt: MiniProgramBoundPrompt | null = null
+let pendingBindTicket = ''
+let probePromise: Promise<MiniProgramBoundPrompt | null> | null = null
 let silentLoginPromise: Promise<boolean> | null = null
+
+export function getCachedBoundPrompt(): MiniProgramBoundPrompt | null {
+  return cachedBoundPrompt
+}
+
+export function getPendingBindTicket(): string {
+  return pendingBindTicket
+}
+
+export function dismissLaunchBoundPrompt(): void {
+  launchPromptDismissed = true
+}
+
+export function consumeLaunchBoundPromptSuccess(): void {
+  cachedBoundPrompt = null
+  pendingBindTicket = ''
+  launchPromptDismissed = true
+  launchChecked = true
+  try {
+    const app = typeof getApp === 'function' ? getApp<IAppOption>() : null
+    if (app?.globalData) {
+      app.globalData.pendingBindTicket = ''
+      app.globalData.mpSilentChecked = true
+    }
+  } catch {
+    // Safe to ignore during early bootstrap
+  }
+}
+
+export function markLoggedOutSession(): void {
+  cachedBoundPrompt = null
+  pendingBindTicket = ''
+  launchPromptDismissed = true
+  launchChecked = true
+  try {
+    const app = typeof getApp === 'function' ? getApp<IAppOption>() : null
+    if (app?.globalData) {
+      app.globalData.mpSilentChecked = true
+    }
+  } catch {
+    // Safe to ignore during early bootstrap
+  }
+}
+
+export async function probeMiniProgramBoundOnLaunch(
+  force = false,
+): Promise<MiniProgramBoundPrompt | null> {
+  if (getAccessToken()) {
+    cachedBoundPrompt = null
+    return null
+  }
+  if (!force && launchChecked && !probePromise) {
+    return cachedBoundPrompt
+  }
+  if (probePromise) {
+    return probePromise
+  }
+
+  probePromise = (async () => {
+    try {
+      const code = await miniProgramLogin()
+      const provider = getMiniProgramProvider()
+      const res = await checkMiniProgramLogin(provider, code)
+      launchChecked = true
+
+      if (getAccessToken()) {
+        cachedBoundPrompt = null
+        return null
+      }
+
+      if (!res.bound) {
+        cachedBoundPrompt = null
+        pendingBindTicket = res.bindTicket || ''
+        try {
+          const app = typeof getApp === 'function' ? getApp<IAppOption>() : null
+          if (app?.globalData) {
+            app.globalData.pendingBindTicket = pendingBindTicket
+          }
+        } catch {
+          // Safe during onLaunch
+        }
+        return null
+      }
+
+      if (!res.loginTicket) {
+        cachedBoundPrompt = null
+        return null
+      }
+
+      pendingBindTicket = ''
+      cachedBoundPrompt = {
+        label: res.user.displayName || res.user.username || res.user.friendCode || '已绑定账号',
+        friendCode: res.user.friendCode || '',
+        loginTicket: res.loginTicket,
+      }
+      return cachedBoundPrompt
+    } catch {
+      launchChecked = true
+      return cachedBoundPrompt
+    } finally {
+      probePromise = null
+    }
+  })()
+
+  return probePromise
+}
+
+export async function getPendingLaunchBoundPrompt(): Promise<MiniProgramBoundPrompt | null> {
+  if (getAccessToken() || launchPromptDismissed) {
+    return null
+  }
+  const prompt = await probeMiniProgramBoundOnLaunch(false)
+  if (getAccessToken() || launchPromptDismissed) {
+    return null
+  }
+  return prompt
+}
 
 export async function trySilentMiniProgramLogin(): Promise<boolean> {
   const app = getApp<IAppOption>()
@@ -29,11 +158,12 @@ export async function trySilentMiniProgramLogin(): Promise<boolean> {
       if (res.bound && res.token) {
         saveAuthTokens(res.token, res.refreshToken)
         persistLastAccount(res.user)
-        app.globalData.pendingBindTicket = ''
+        consumeLaunchBoundPromptSuccess()
         invalidateDataCache()
         return true
       }
       if (!res.bound && res.bindTicket) {
+        pendingBindTicket = res.bindTicket
         app.globalData.pendingBindTicket = res.bindTicket
       }
       return false
@@ -49,12 +179,13 @@ export async function trySilentMiniProgramLogin(): Promise<boolean> {
 
 export async function autoBindCurrentMiniProgramAfterLogin(): Promise<void> {
   if (!getAccessToken()) return
-  const app = getApp<IAppOption>()
-  const ticket = app.globalData.pendingBindTicket
+  const app = typeof getApp === 'function' ? getApp<IAppOption>() : null
+  const ticket = pendingBindTicket || app?.globalData?.pendingBindTicket || ''
   try {
     if (ticket) {
       await bindMiniProgramIdentity({ bindTicket: ticket })
-      app.globalData.pendingBindTicket = ''
+      pendingBindTicket = ''
+      if (app?.globalData) app.globalData.pendingBindTicket = ''
       return
     }
     const code = await miniProgramLogin()
