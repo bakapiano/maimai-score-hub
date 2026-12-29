@@ -56,6 +56,135 @@
 }
 
 /* 1. ProfileCard exact mobile compact replica */
+.pending-login-card {
+  padding: 26rpx 24rpx;
+  border: 1rpx solid rgba(34, 139, 230, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.pending-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
+  flex: 1;
+}
+
+.pending-dot {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background: var(--msh-blue);
+  flex-shrink: 0;
+  animation: msh-pending-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes msh-pending-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.82);
+  }
+}
+
+.pending-title {
+  font-size: 29rpx;
+  font-weight: 700;
+  color: var(--msh-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-badge {
+  font-size: 21rpx;
+  font-weight: 600;
+  color: var(--msh-blue);
+  background: var(--msh-blue-light);
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  flex-shrink: 0;
+}
+
+.pending-desc {
+  font-size: 24rpx;
+  color: var(--msh-text-secondary);
+  line-height: 1.5;
+}
+
+.pending-bot-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+  background: var(--msh-surface-subtle);
+  border: 1rpx solid var(--msh-border);
+  border-radius: 12rpx;
+  padding: 12rpx 16rpx;
+}
+
+.pending-bot-val {
+  font-size: 29rpx;
+  font-weight: 800;
+  color: var(--msh-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-copy-btn {
+  width: auto !important;
+  min-width: 0 !important;
+  height: 52rpx !important;
+  line-height: 50rpx !important;
+  padding: 0 22rpx !important;
+  margin: 0 !important;
+}
+
+.pending-btn-row {
+  display: flex;
+  gap: 14rpx;
+}
+
+.pending-half-btn {
+  flex: 1;
+  width: auto !important;
+  min-width: 0 !important;
+  height: 74rpx !important;
+  line-height: 72rpx !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.pending-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.pending-hint {
+  font-size: 23rpx;
+  color: var(--msh-dimmed);
+}
+
+.pending-cancel-link {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #fa5252;
+  flex-shrink: 0;
+}
+
 .profile-card {
   padding: 24rpx;
 }

@@ -7,8 +7,43 @@
   />
 
   <block wx:else>
-    <!-- 1. 主站同款 ProfileCard（游客态点击跳转登录） -->
-    <view class="card profile-card {{!isAuthenticated ? 'profile-card-guest' : ''}}" bindtap="onTapProfileCard">
+    <!-- 1. 登录任务进行中时原地接管展示，否则展示主站同款 ProfileCard -->
+    <view wx:if="{{!isAuthenticated && pendingLoginMode}}" class="card pending-login-card">
+      <view class="pending-head">
+        <view class="pending-head-left">
+          <view class="pending-dot"></view>
+          <text class="pending-title">{{pendingLoginTitle}}</text>
+        </view>
+        <text class="pending-badge">{{pendingLoginMode === 'qr' ? '二维码登录' : '好友码登录'}}</text>
+      </view>
+
+      <text wx:if="{{pendingLoginDesc}}" class="pending-desc">{{pendingLoginDesc}}</text>
+
+      <view wx:if="{{pendingBotCode}}" class="pending-bot-box">
+        <text class="pending-bot-val">{{pendingBotCode}}</text>
+        <button class="btn-outline-blue pending-copy-btn" bindtap="handleCopyPendingBotCode">复制</button>
+      </view>
+
+      <view
+        wx:if="{{pendingLoginMode === 'friend' && (pendingLoginStage === 'wait_acceptance' || pendingLoginStage === 'wait_user_request' || pendingLoginStage === 'accept_request')}}"
+        class="pending-btn-row"
+      >
+        <button
+          class="btn-primary pending-half-btn"
+          loading="{{pendingVerifying}}"
+          bindtap="handleVerifyPendingFriend"
+        >
+          {{pendingLoginStage === 'wait_acceptance' ? '我已同意申请' : '我已发送请求'}}
+        </button>
+        <button class="btn-default pending-half-btn" bindtap="handleCancelPendingLogin">取消</button>
+      </view>
+      <view wx:else class="pending-foot-row">
+        <text class="pending-hint">后台自动轮询中，完成后将自动刷新</text>
+        <text class="pending-cancel-link" bindtap="handleCancelPendingLogin">取消</text>
+      </view>
+    </view>
+
+    <view wx:else class="card profile-card {{!isAuthenticated ? 'profile-card-guest' : ''}}" bindtap="onTapProfileCard">
       <view class="profile-body">
         <view class="avatar-frame">
           <image
