@@ -1,0 +1,30 @@
+<view
+  class="compact-card"
+  style="background-color: {{item.levelColor}}; border-color: {{item.levelColor}};"
+  bindtap="onTap"
+>
+  <view class="compact-cover-box">
+    <image class="compact-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load />
+    <view class="compact-diff-pill" style="background-color: {{item.levelColor}};">{{item.detailLevelText}} {{item.diffName}}</view>
+    <view wx:if="{{item.isDx}}" class="compact-dx-pill">DX</view>
+    <!-- Centered gold-stroked score + stroked rank (1:1 origin/main CompactMusicScoreCard) -->
+    <view class="compact-center-overlay">
+      <text class="compact-score">{{item.scoreText}}</text>
+      <image wx:if="{{item.rankAsset}}" class="compact-rank-img" src="{{item.rankAsset}}" mode="aspectFit" />
+    </view>
+    <view class="compact-rt-pill">Rating: {{item.rating}}</view>
+    <view class="compact-status-icons">
+      <view class="compact-status-slot">
+        <image wx:if="{{item.fcAsset}}" class="compact-status-img" src="{{item.fcAsset}}" mode="aspectFit" />
+        <view wx:else class="empty-status-dot"></view>
+      </view>
+      <view class="compact-status-slot">
+        <image wx:if="{{item.fsAsset}}" class="compact-status-img" src="{{item.fsAsset}}" mode="aspectFit" />
+        <view wx:else class="empty-status-dot"></view>
+      </view>
+    </view>
+  </view>
+  <view class="compact-footer">
+    <text class="compact-title">{{item.title}}</text>
+  </view>
+</view>

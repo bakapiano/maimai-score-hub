@@ -1,0 +1,11 @@
+<view class="guest-slot {{isDark ? 'is-dark' : ''}}">
+  <view class="guest-slot-head">
+    <image
+      class="guest-slot-ico"
+      src="{{icon === 'user' ? (isDark ? icons.userDark : icons.user) : (isDark ? icons.lockDark : icons.lock)}}"
+      mode="aspectFit"
+    />
+    <text class="guest-slot-txt">{{text}}</text>
+  </view>
+  <button class="guest-slot-btn" bindtap="onTapLogin">{{buttonText}}</button>
+</view>

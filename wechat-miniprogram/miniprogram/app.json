@@ -1,0 +1,47 @@
+{
+  "pages": [
+    "pages/sync/index",
+    "pages/scores/index",
+    "pages/settings/index",
+    "pages/login/index"
+  ],
+  "darkmode": true,
+  "themeLocation": "theme.json",
+  "window": {
+    "backgroundColor": "@bgColor",
+    "backgroundTextStyle": "@bgTxtStyle",
+    "navigationBarBackgroundColor": "@navBgColor",
+    "navigationBarTitleText": "maimai score hub",
+    "navigationBarTextStyle": "@navTxtStyle"
+  },
+  "tabBar": {
+    "custom": true,
+    "color": "@tabFontColor",
+    "selectedColor": "@tabSelectedColor",
+    "backgroundColor": "@tabBgColor",
+    "borderStyle": "@tabBorderStyle",
+    "list": [
+      {
+        "pagePath": "pages/sync/index",
+        "text": "更新",
+        "iconPath": "@iconSync",
+        "selectedIconPath": "@iconSyncActive"
+      },
+      {
+        "pagePath": "pages/scores/index",
+        "text": "成绩",
+        "iconPath": "@iconScores",
+        "selectedIconPath": "@iconScoresActive"
+      },
+      {
+        "pagePath": "pages/settings/index",
+        "text": "设置",
+        "iconPath": "@iconSettings",
+        "selectedIconPath": "@iconSettingsActive"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

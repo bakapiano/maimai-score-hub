@@ -1,0 +1,131 @@
+.msh-loader-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.msh-loader-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.msh-brand-loader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 36rpx;
+}
+
+.msh-brand-loader-logo {
+  width: 112rpx;
+  height: 112rpx;
+  border-radius: 28rpx;
+  display: block;
+}
+
+.msh-brand-loader-logo.compact {
+  width: 84rpx;
+  height: 84rpx;
+  border-radius: 22rpx;
+}
+
+.msh-rhythm-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.msh-rhythm-bars.sz-md {
+  height: 44rpx;
+  gap: 10rpx;
+}
+
+.msh-rhythm-bars.sz-md .bar {
+  width: 7rpx;
+}
+
+.msh-rhythm-bars.sz-compact {
+  height: 36rpx;
+  gap: 8rpx;
+}
+
+.msh-rhythm-bars.sz-compact .bar {
+  width: 6rpx;
+}
+
+.msh-rhythm-bars.sz-sm {
+  height: 32rpx;
+  gap: 7rpx;
+}
+
+.msh-rhythm-bars.sz-sm .bar {
+  width: 5rpx;
+}
+
+.msh-rhythm-bars.sz-xs {
+  height: 22rpx;
+  gap: 5rpx;
+}
+
+.msh-rhythm-bars.sz-xs .bar {
+  width: 4rpx;
+}
+
+.bar {
+  height: 100%;
+  border-radius: 999rpx;
+  background: linear-gradient(180deg, #339af0 0%, #22b8cf 100%);
+  transform-origin: bottom;
+  animation: msh-rhythm-bar 1.1s ease-in-out infinite;
+}
+
+.b1 {
+  animation-delay: 0s;
+}
+
+.b2 {
+  animation-delay: 0.15s;
+}
+
+.b3 {
+  animation-delay: 0.3s;
+}
+
+.b4 {
+  animation-delay: 0.45s;
+}
+
+.tone-orange .bar {
+  background: #f76707;
+}
+
+.tone-gray .bar {
+  background: #495057;
+}
+
+.tone-green .bar {
+  background: #2f9e44;
+}
+
+.tone-red .bar {
+  background: #fa5252;
+}
+
+@keyframes msh-rhythm-bar {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+    opacity: 0.5;
+  }
+  45% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  75% {
+    transform: scaleY(0.45);
+    opacity: 0.72;
+  }
+}

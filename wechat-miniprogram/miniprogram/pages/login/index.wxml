@@ -1,0 +1,346 @@
+<view class="login-root {{themeClass}}">
+  <!-- 主站同款顶部 AppHeader：Logo + 登录 maimai score hub + 帮助胶囊 -->
+  <view class="login-header">
+    <view class="header-left">
+      <image class="brand-logo-img" src="/assets/brand-logo.png" mode="aspectFill" />
+      <text class="brand-title">登录 maimai score hub</text>
+    </view>
+  </view>
+
+  <view class="page-wrap">
+    <!-- 好友码等待确认状态卡 -->
+    <view wx:if="{{friendPolling && (friendStage === 'wait_acceptance' || friendStage === 'wait_user_request' || friendStage === 'accept_request')}}" class="card alert-card">
+      <text class="alert-title">{{friendStage === 'wait_acceptance' ? '请通过 Bot 的好友申请' : '请向 Bot 发送好友申请'}}</text>
+      <text class="alert-desc">{{friendStage === 'wait_acceptance' ? '请打开微信「舞萌丨中二」→ 好友 → 同意 Bot 发来的好友申请，完成后点击下方按钮加速确认。' : '请打开「舞萌丨中二」→ 好友 → 添加好友，向下方 Bot 好友码发送申请：'}}</text>
+
+      <view wx:if="{{assignedBotCode}}" class="bot-code-box">
+        <text class="bot-code-val">{{assignedBotCode}}</text>
+        <button class="btn-outline-blue copy-bot-btn" bindtap="handleCopyBotCode">复制</button>
+      </view>
+
+      <view class="alert-btn-row">
+        <button
+          class="btn-primary half-btn"
+          loading="{{verifyingFriend}}"
+          bindtap="handleVerifyFriendRequest"
+        >
+          {{friendStage === 'wait_acceptance' ? '我已同意申请' : '我已发送请求'}}
+        </button>
+        <button class="btn-default half-btn" bindtap="handleCancelFriendLogin">取消</button>
+      </view>
+      <text class="alert-hint">后台正在自动轮询检查，通常几秒内完成登录</text>
+    </view>
+
+    <!-- 主登录区：主站同款无边框底线 Tabs（好友码 | 二维码 | 账号密码） -->
+    <block wx:else>
+      <view class="mantine-line-tabs">
+        <view
+          class="line-tab {{activeTab === 'friendCode' ? 'active' : ''}}"
+          data-tab="friendCode"
+          bindtap="onTapTab"
+        >
+          <image class="tab-mini-ico" src="{{icons.id}}" mode="aspectFit" />
+          <text>好友码</text>
+        </view>
+        <view
+          class="line-tab {{activeTab === 'qr' ? 'active' : ''}}"
+          data-tab="qr"
+          bindtap="onTapTab"
+        >
+          <image class="tab-mini-ico" src="{{icons.qrcode}}" mode="aspectFit" />
+          <text>二维码</text>
+        </view>
+        <view
+          class="line-tab {{activeTab === 'password' ? 'active' : ''}}"
+          data-tab="password"
+          bindtap="onTapTab"
+        >
+          <image class="tab-mini-ico" src="{{icons.user}}" mode="aspectFit" />
+          <text>账号密码</text>
+        </view>
+      </view>
+
+      <view class="card login-card">
+        <!-- Tab 1: 好友码登录 -->
+        <block wx:if="{{activeTab === 'friendCode'}}">
+          <view class="field-group">
+            <text class="field-label">好友码 <text class="req-star">*</text></text>
+            <view class="icon-input-shell">
+              <image class="input-left-ico" src="{{icons.id}}" mode="aspectFit" />
+              <input
+                class="icon-field-input"
+                type="number"
+                maxlength="15"
+                placeholder="请输入 15 位好友码"
+                value="{{friendCode}}"
+                disabled="{{friendPolling}}"
+                bindinput="onFriendCodeInput"
+              />
+            </view>
+            <text wx:if="{{friendCode && friendCode.length !== 15}}" class="field-err">好友码必须是 15 位数字</text>
+          </view>
+
+          <!-- 主站手机端同款：纵向 1 列堆叠申请方向大卡 -->
+          <view class="field-group">
+            <text class="field-label">申请方向</text>
+            <view class="opt-stack">
+              <view
+                class="opt-card {{friendMethod === 'bot_sends_request' ? 'active' : ''}}"
+                data-method="bot_sends_request"
+                bindtap="onSelectFriendMethod"
+              >
+                <view class="opt-icon {{friendMethod === 'bot_sends_request' ? 'active' : ''}}">
+                  <image
+                    class="opt-svg"
+                    src="{{friendMethod === 'bot_sends_request' ? icons.robotWhite : icons.robot}}"
+                    mode="aspectFit"
+                  />
+                </view>
+                <text class="opt-label">Bot 向我发送</text>
+              </view>
+              <view
+                class="opt-card {{friendMethod === 'user_sends_request' ? 'active' : ''}}"
+                data-method="user_sends_request"
+                bindtap="onSelectFriendMethod"
+              >
+                <view class="opt-icon {{friendMethod === 'user_sends_request' ? 'active' : ''}}">
+                  <image
+                    class="opt-svg"
+                    src="{{friendMethod === 'user_sends_request' ? icons.sendWhite : icons.send}}"
+                    mode="aspectFit"
+                  />
+                </view>
+                <text class="opt-label">我向 Bot 发送</text>
+              </view>
+            </view>
+          </view>
+
+          <button
+            class="btn-primary full-submit-btn"
+            loading="{{friendLoading || friendPolling}}"
+            disabled="{{friendCode.length !== 15 || friendLoading || friendPolling}}"
+            bindtap="handleStartFriendLogin"
+          >
+            <image wx:if="{{!friendLoading && !friendPolling}}" class="btn-ico" src="{{icons.loginWhite}}" mode="aspectFit" />
+            <text>{{friendPolling ? '正在排队/发送好友请求...' : '登录账户'}}</text>
+          </button>
+
+          <view wx:if="{{friendPolling}}" class="poll-cancel-row">
+            <text class="poll-status-txt">任务状态：{{friendStatus === 'queued' ? '排队中' : '发送好友申请中（约 30-60 秒）'}}</text>
+            <text class="poll-cancel-link" bindtap="handleCancelFriendLogin">取消</text>
+          </view>
+        </block>
+
+        <!-- Tab 2: 二维码登录 -->
+        <block wx:elif="{{activeTab === 'qr'}}">
+          <text class="field-label qr-label">二维码</text>
+          <view class="qr-input-box">
+            <image class="input-left-ico" src="{{icons.qrcode}}" mode="aspectFit" />
+            <input
+              class="qr-text-input"
+              placeholder="粘贴二维码内容"
+              value="{{qrText}}"
+              disabled="{{qrBusy}}"
+              bindinput="onQrTextInput"
+            />
+            <view class="qr-right-btn" bindtap="handlePickQrImage">
+              <image class="qr-btn-ico" src="{{icons.uploadBlue}}" mode="aspectFit" />
+              <text>上传图片</text>
+            </view>
+          </view>
+
+          <button
+            class="btn-primary full-submit-btn"
+            loading="{{qrBusy}}"
+            disabled="{{qrBusy || !qrText}}"
+            bindtap="handleSubmitQrText"
+          >
+            <image wx:if="{{!qrBusy}}" class="btn-ico" src="{{icons.qrcodeWhite}}" mode="aspectFit" />
+            <text>二维码登录</text>
+          </button>
+
+          <view wx:if="{{qrStatusText}}" class="qr-status-pill">{{qrStatusText}}</view>
+        </block>
+
+        <!-- Tab 3: 账号密码登录 -->
+        <block wx:else>
+          <view class="field-group">
+            <text class="field-label">账号类型</text>
+            <view class="opt-grid">
+              <view
+                class="opt-card {{pwdIdentifier === 'username' ? 'active' : ''}}"
+                data-id="username"
+                bindtap="onSelectPwdIdentifier"
+              >
+                <view class="opt-icon {{pwdIdentifier === 'username' ? 'active' : ''}}">
+                  <image class="opt-svg" src="{{pwdIdentifier === 'username' ? icons.userWhite : icons.user}}" mode="aspectFit" />
+                </view>
+                <text class="opt-label">用户名</text>
+              </view>
+              <view
+                class="opt-card {{pwdIdentifier === 'friendCode' ? 'active' : ''}}"
+                data-id="friendCode"
+                bindtap="onSelectPwdIdentifier"
+              >
+                <view class="opt-icon {{pwdIdentifier === 'friendCode' ? 'active' : ''}}">
+                  <image class="opt-svg" src="{{pwdIdentifier === 'friendCode' ? icons.idWhite : icons.id}}" mode="aspectFit" />
+                </view>
+                <text class="opt-label">好友码</text>
+              </view>
+            </view>
+          </view>
+
+          <view wx:if="{{pwdIdentifier === 'username'}}" class="field-group">
+            <text class="field-label">用户名</text>
+            <view class="icon-input-shell">
+              <image class="input-left-ico" src="{{icons.user}}" mode="aspectFit" />
+              <input
+                class="icon-field-input"
+                placeholder="自定义用户名"
+                value="{{pwdUsername}}"
+                disabled="{{pwdLoading}}"
+                bindinput="onPwdUsernameInput"
+              />
+            </view>
+          </view>
+          <view wx:else class="field-group">
+            <text class="field-label">好友码</text>
+            <view class="icon-input-shell">
+              <image class="input-left-ico" src="{{icons.id}}" mode="aspectFit" />
+              <input
+                class="icon-field-input"
+                type="number"
+                maxlength="15"
+                placeholder="15 位好友码"
+                value="{{pwdFriendCode}}"
+                disabled="{{pwdLoading}}"
+                bindinput="onPwdFriendCodeInput"
+              />
+            </view>
+          </view>
+
+          <view class="field-group">
+            <text class="field-label">密码</text>
+            <view class="icon-input-shell">
+              <image class="input-left-ico" src="{{icons.password}}" mode="aspectFit" />
+              <input
+                class="icon-field-input"
+                password
+                placeholder="请输入密码"
+                value="{{pwdPassword}}"
+                disabled="{{pwdLoading}}"
+                bindinput="onPwdPasswordInput"
+              />
+            </view>
+          </view>
+
+          <button
+            class="btn-primary full-submit-btn"
+            loading="{{pwdLoading}}"
+            disabled="{{pwdLoading}}"
+            bindtap="handlePasswordLogin"
+          >
+            <image wx:if="{{!pwdLoading}}" class="btn-ico" src="{{icons.loginWhite}}" mode="aspectFit" />
+            <text>{{pwdLoading ? '登录中...' : '密码登录'}}</text>
+          </button>
+        </block>
+
+        <view wx:if="{{errorMsg}}" class="login-error-box">{{errorMsg}}</view>
+      </view>
+
+      <!-- 微信 / QQ 一键登录（已绑定直进，未绑定提示先走主站登录并自动绑定） -->
+      <view class="mp-quick-wrap">
+        <button
+          class="btn-default mp-quick-btn"
+          loading="{{mpQuickLoading}}"
+          disabled="{{mpQuickLoading}}"
+          bindtap="handleQuickMiniProgramLogin"
+        >
+          <text>{{mpProviderLabel}}一键登录</text>
+        </button>
+        <view wx:if="{{mpBindHint}}" class="mp-bind-hint">{{mpBindHint}}</view>
+      </view>
+
+      <!-- 主站同款 inline 使用教程入口（好友码 / 二维码） -->
+      <view wx:if="{{showGuide}}" class="guide-inline-row" bindtap="openGuideModal">
+        <image class="guide-book-ico" src="{{icons.bookBlue}}" mode="aspectFit" />
+        <text class="guide-inline-title">{{guideTitle}}</text>
+        <image class="guide-chev-ico" src="{{icons.chevronRight}}" mode="aspectFit" />
+      </view>
+    </block>
+  </view>
+
+  <!-- 主站 1:1 RegisterSteps.tsx 移动端全屏步骤教程弹窗 -->
+  <msh-popup visible="{{guideModalVisible}}" placement="bottom" bind:visible-change="closeGuideModal">
+    <view class="tut-modal {{themeClass}}">
+      <view class="tut-head">
+        <view class="tut-head-left">
+          <image class="tut-book-ico" src="{{icons.bookBlue}}" mode="aspectFit" />
+          <text class="tut-head-title">{{guideTitle}}</text>
+        </view>
+        <view class="tut-close-btn" bindtap="closeGuideModal">
+          <image class="tut-close-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
+        </view>
+      </view>
+
+      <view class="tut-body">
+        <!-- StepIndicator: 1 — 2 — 3 -->
+        <view class="tut-stepper">
+          <block wx:for="{{guideSteps}}" wx:key="shortLabel">
+            <view
+              class="tut-step-dot {{index === guideStepIndex ? 'active' : (index < guideStepIndex ? 'done' : '')}}"
+              data-index="{{index}}"
+              bindtap="onSelectGuideStep"
+            >{{index + 1}}</view>
+            <view
+              wx:if="{{index < guideSteps.length - 1}}"
+              class="tut-step-line {{index < guideStepIndex ? 'done' : ''}}"
+            ></view>
+          </block>
+        </view>
+
+        <view class="tut-caption">
+          <text class="tut-step-prefix">步骤 {{guideStepIndex + 1}}：</text>
+          <text>{{guideSteps[guideStepIndex].caption}}</text>
+        </view>
+
+        <view class="tut-img-box" bindtap="onPreviewGuideImage">
+          <image
+            class="tut-img"
+            src="{{guideSteps[guideStepIndex].image}}"
+            mode="aspectFit"
+          />
+        </view>
+
+        <view class="tut-foot">
+          <button
+            class="tut-nav-btn subtle {{guideStepIndex === 0 ? 'disabled' : ''}}"
+            disabled="{{guideStepIndex === 0}}"
+            bindtap="onPrevGuideStep"
+          >
+            <image class="tut-nav-ico" src="{{icons.chevronLeft}}" mode="aspectFit" />
+            <text>上一步</text>
+          </button>
+
+          <text class="tut-count">{{guideStepIndex + 1}} / {{guideSteps.length}}</text>
+
+          <button
+            wx:if="{{guideStepIndex >= guideSteps.length - 1}}"
+            class="tut-nav-btn teal"
+            bindtap="closeGuideModal"
+          >
+            <text>知道了</text>
+          </button>
+          <button
+            wx:else
+            class="tut-nav-btn blue"
+            bindtap="onNextGuideStep"
+          >
+            <text>下一步</text>
+            <image class="tut-nav-ico" src="{{icons.chevronRightBlue}}" mode="aspectFit" />
+          </button>
+        </view>
+      </view>
+    </view>
+  </msh-popup>
+</view>

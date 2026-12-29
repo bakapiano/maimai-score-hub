@@ -1,0 +1,57 @@
+<view class="hm-root {{embedded ? 'hm-embedded' : 'hm-card'}}" bindtap="onTapRoot">
+  <view class="hm-body">
+    <view class="hm-weekday-axis">
+      <view class="hm-wd-spacer"></view>
+      <text class="hm-wd">一</text>
+      <text class="hm-wd"></text>
+      <text class="hm-wd">三</text>
+      <text class="hm-wd"></text>
+      <text class="hm-wd">五</text>
+      <text class="hm-wd"></text>
+      <text class="hm-wd">日</text>
+    </view>
+
+    <view class="hm-grid-host">
+      <view class="hm-months-row">
+        <view wx:for="{{weeks}}" wx:key="index" class="hm-month-slot">
+          <text class="hm-month">{{item.monthLabel}}</text>
+        </view>
+      </view>
+
+      <view class="hm-grid">
+        <view wx:for="{{weeks}}" wx:key="index" class="hm-week-col">
+          <view
+            wx:for="{{item.cells}}"
+            wx:for-item="cell"
+            wx:key="key"
+            class="hm-cell {{cell.outside ? 'hm-outside' : 'hm-l' + cell.level}} {{cell.selected ? 'hm-selected' : ''}}"
+            data-day="{{cell.key}}"
+            data-count="{{cell.count}}"
+            catchtap="onTapCell"
+          ></view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!hideFooter}}" class="hm-footer">
+    <view class="hm-stats">
+      <text class="hm-stat-strong">出勤 {{activeDays}} 天</text>
+      <text class="hm-stat-dim">{{totalChanges}} 条推分记录</text>
+    </view>
+    <view class="hm-pager">
+      <view
+        class="hm-pager-btn {{canPageEarlier ? '' : 'disabled'}}"
+        catchtap="onPageEarlier"
+      >
+        <image class="hm-pager-ico" src="{{icons.chevronLeft}}" mode="aspectFit" />
+      </view>
+      <view
+        class="hm-pager-btn {{canPageNewer ? '' : 'disabled'}}"
+        catchtap="onPageNewer"
+      >
+        <image class="hm-pager-ico" src="{{icons.chevronRight}}" mode="aspectFit" />
+      </view>
+    </view>
+  </view>
+</view>

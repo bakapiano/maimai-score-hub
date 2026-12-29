@@ -1,0 +1,189 @@
+.hm-root {
+  --hm-cell: 21rpx;
+  --hm-gap: 6rpx;
+}
+
+.hm-card {
+  background: var(--msh-surface);
+  border: 1rpx solid var(--msh-border);
+  border-radius: var(--msh-radius-md);
+  box-shadow: var(--msh-shadow-card);
+  padding: 16rpx 20rpx;
+  margin-bottom: 20rpx;
+}
+
+.hm-embedded {
+  --hm-cell: 18rpx;
+  --hm-gap: 4rpx;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  margin-top: 16rpx;
+  padding: 12rpx 8rpx 4rpx;
+  border-top: 1rpx solid var(--msh-border);
+  box-sizing: border-box;
+}
+
+.hm-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10rpx;
+}
+
+.hm-weekday-axis {
+  display: grid;
+  grid-template-rows: 26rpx repeat(7, var(--hm-cell));
+  row-gap: var(--hm-gap);
+  flex: 0 0 auto;
+  width: 24rpx;
+  padding-top: 2rpx;
+}
+
+.hm-wd-spacer {
+  height: 26rpx;
+}
+
+.hm-wd {
+  font-size: 18rpx;
+  line-height: var(--hm-cell);
+  color: var(--msh-dimmed);
+  text-align: right;
+  user-select: none;
+}
+
+.hm-grid-host {
+  flex: 1;
+  min-width: 0;
+  padding: 2rpx 0;
+  overflow: hidden;
+}
+
+.hm-months-row {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: var(--hm-gap);
+  height: 26rpx;
+  margin-bottom: var(--hm-gap);
+}
+
+.hm-month-slot {
+  width: var(--hm-cell);
+  flex: 0 0 var(--hm-cell);
+  overflow: visible;
+  position: relative;
+}
+
+.hm-month {
+  font-size: 18rpx;
+  line-height: 26rpx;
+  color: var(--msh-dimmed);
+  white-space: nowrap;
+  display: block;
+}
+
+/* Uniform column gap === row gap (NO space-between stretch!) */
+.hm-grid {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: var(--hm-gap);
+}
+
+.hm-week-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hm-gap);
+  width: var(--hm-cell);
+  flex: 0 0 var(--hm-cell);
+}
+
+.hm-cell {
+  width: var(--hm-cell);
+  height: var(--hm-cell);
+  border-radius: 4rpx;
+  box-sizing: border-box;
+  flex: 0 0 var(--hm-cell);
+}
+
+.hm-outside {
+  background: transparent;
+}
+
+.hm-l0 {
+  background: var(--msh-heat-0);
+}
+
+.hm-l1 {
+  background: var(--msh-heat-1);
+}
+
+.hm-l2 {
+  background: var(--msh-heat-2);
+}
+
+.hm-l3 {
+  background: var(--msh-heat-3);
+}
+
+.hm-l4 {
+  background: var(--msh-heat-4);
+}
+
+.hm-selected {
+  outline: 3rpx solid var(--msh-text);
+  outline-offset: 1rpx;
+}
+
+.hm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-top: 14rpx;
+}
+
+.hm-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 12rpx;
+}
+
+.hm-stat-strong {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--msh-text);
+}
+
+.hm-stat-dim {
+  font-size: 22rpx;
+  color: var(--msh-dimmed);
+}
+
+.hm-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+}
+
+.hm-pager-btn {
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 8rpx;
+  border: 1rpx solid var(--msh-border-strong);
+  background: var(--msh-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hm-pager-btn.disabled {
+  opacity: 0.35;
+}
+
+.hm-pager-ico {
+  width: 24rpx;
+  height: 24rpx;
+  display: block;
+}

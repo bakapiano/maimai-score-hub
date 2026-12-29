@@ -1,0 +1,597 @@
+import {
+  createFriendLoginRequest,
+  getAccessToken,
+  loginWithMiniProgram,
+  loginWithPassword,
+  loginWithQrCode,
+  loginWithQrImage,
+  persistLastAccount,
+  pollFriendLoginRequest,
+  pollQrLoginAttempt,
+  saveAuthTokens,
+  setMpAutoLoginPaused,
+  verifyFriendLoginRequest,
+} from '../../utils/api'
+import { STORAGE_KEYS } from '../../utils/config'
+import { ICONS } from '../../utils/icons'
+import { autoBindCurrentMiniProgramAfterLogin } from '../../utils/mpAuth'
+import {
+  chooseSingleImage,
+  getMiniProgramProvider,
+  getMiniProgramProviderLabel,
+  miniProgramLogin,
+} from '../../utils/platform'
+import { invalidateDataCache } from '../../utils/store'
+import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
+
+type LoginTab = 'friendCode' | 'password' | 'qr'
+type FriendMethod = 'bot_sends_request' | 'user_sends_request'
+type PwdIdentifier = 'username' | 'friendCode'
+
+let loginPollTimer: number | null = null
+
+interface TutorialStep {
+  shortLabel: string
+  caption: string
+  image: string
+}
+
+const QR_GUIDE_STEPS: TutorialStep[] = [
+  {
+    shortLabel: '获取二维码',
+    caption: '微信打开「舞萌｜中二」公众号，点底部「玩家二维码」并点开登入二维码卡片',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/qr-step1-open-card.webp',
+  },
+  {
+    shortLabel: '长按图片',
+    caption: '长按页面中间的个人二维码',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/qr-step2-longpress.webp',
+  },
+  {
+    shortLabel: '保存或识别',
+    caption: '选「保存图片」点击下方上传，或选「识别图中二维码」复制内容粘贴，即可完成登录',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/qr-step3-actions.webp',
+  },
+]
+
+const FC_BOT_SENDS_STEPS: TutorialStep[] = [
+  {
+    shortLabel: '进入 DX NET',
+    caption: '微信打开「舞萌｜中二」公众号，点左下角「我的记录」→「舞萌DX」进入 maimai NET',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step1-enter.webp',
+  },
+  {
+    shortLabel: '复制好友码',
+    caption: '点「好友&社团」→ 右下角「你的好友号码」，复制 15 位好友码填到上方并提交',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step2-code.webp',
+  },
+  {
+    shortLabel: '同意申请',
+    caption: '在 maimai NET「欢迎添加好友」中点击「同意」接受 Bot 申请，即可自动完成登录',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step3-accept.webp',
+  },
+]
+
+const FC_USER_SENDS_STEPS: TutorialStep[] = [
+  {
+    shortLabel: '进入 DX NET',
+    caption: '微信打开「舞萌｜中二」公众号，点左下角「我的记录」→「舞萌DX」进入 maimai NET',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step1-enter.webp',
+  },
+  {
+    shortLabel: '复制好友码',
+    caption: '点「好友&社团」→ 右下角「你的好友号码」，复制 15 位好友码填到上方并提交',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step2-code.webp',
+  },
+  {
+    shortLabel: '搜索 Bot',
+    caption: '在 maimai NET 点「搜索好友」，输入系统分配的 Bot 好友码并点击「搜索」',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step3-search.webp',
+  },
+  {
+    shortLabel: '申请好友',
+    caption: '点击右下角「申请好友」向 Bot 发送申请，即可自动完成登录',
+    image: 'https://cdn.maiscorehub.bakapiano.com/guides/fc-step4-send.webp',
+  },
+]
+
+Page({
+  data: {
+    themeClass: '',
+    isDark: false,
+    icons: ICONS,
+    activeTab: 'friendCode' as LoginTab,
+    showGuide: true,
+    guideTitle: '好友码使用教程',
+    guideSteps: FC_BOT_SENDS_STEPS,
+    guideModalVisible: false,
+    guideStepIndex: 0,
+
+    // Friend code login
+    friendCode: '',
+    friendMethod: 'bot_sends_request' as FriendMethod,
+    friendJobId: '',
+    friendStage: '',
+    friendStatus: '',
+    assignedBotCode: '',
+    friendPolling: false,
+    friendLoading: false,
+    verifyingFriend: false,
+
+    // Password login
+    pwdIdentifier: 'username' as PwdIdentifier,
+    pwdUsername: '',
+    pwdFriendCode: '',
+    pwdPassword: '',
+    pwdLoading: false,
+
+    // QR login
+    qrText: '',
+    qrBusy: false,
+    qrStatusText: '',
+
+    // Guide collapse
+    guideExpanded: false,
+    errorMsg: '',
+
+    // Mini program OpenID quick login
+    mpProviderLabel: getMiniProgramProviderLabel(),
+    mpQuickLoading: false,
+    mpBindHint: '',
+  },
+
+  onLoad() {
+    const lastFc = String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || '')
+    const lastUser = String(wx.getStorageSync(STORAGE_KEYS.LAST_USERNAME) || '')
+    this.setData({
+      friendCode: lastFc,
+      pwdFriendCode: lastFc,
+      pwdUsername: lastUser,
+    })
+  },
+
+  onShow() {
+    const tc = resolveThemeClass()
+    this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
+    applyNavigationBarTheme()
+    if (getAccessToken()) {
+      wx.switchTab({ url: '/pages/sync/index' })
+      return
+    }
+    this.setData({ pwdLoading: false, friendLoading: false, qrBusy: false })
+  },
+
+  onHide() {
+    this.stopPoll()
+  },
+
+  onUnload() {
+    this.stopPoll()
+  },
+
+  stopPoll() {
+    if (loginPollTimer !== null) {
+      clearTimeout(loginPollTimer)
+      loginPollTimer = null
+    }
+  },
+
+  syncTutorialState(tab: LoginTab, friendMethod: FriendMethod) {
+    const showGuide = tab === 'friendCode' || tab === 'qr'
+    const guideTitle = tab === 'qr' ? '二维码使用教程' : '好友码使用教程'
+    const guideSteps =
+      tab === 'qr'
+        ? QR_GUIDE_STEPS
+        : friendMethod === 'user_sends_request'
+          ? FC_USER_SENDS_STEPS
+          : FC_BOT_SENDS_STEPS
+    this.setData({
+      showGuide,
+      guideTitle,
+      guideSteps,
+      guideStepIndex: 0,
+    })
+  },
+
+  onTabChange(e: WechatMiniprogram.CustomEvent<{ value: LoginTab }>) {
+    const tab = e.detail.value
+    this.setData({ activeTab: tab, errorMsg: '' })
+    this.syncTutorialState(tab, this.data.friendMethod)
+  },
+
+  onTapTab(e: WechatMiniprogram.BaseEvent) {
+    const tab = e.currentTarget.dataset.tab as LoginTab
+    if (tab) {
+      this.setData({ activeTab: tab, errorMsg: '' })
+      this.syncTutorialState(tab, this.data.friendMethod)
+    }
+  },
+
+  /* ---------- Friend Code Login ---------- */
+  onFriendCodeInput(e: WechatMiniprogram.Input) {
+    const digits = e.detail.value.replace(/\D/g, '').slice(0, 15)
+    this.setData({ friendCode: digits, errorMsg: '' })
+  },
+
+  onSelectFriendMethod(e: WechatMiniprogram.BaseEvent) {
+    if (this.data.friendPolling) return
+    const method = e.currentTarget.dataset.method as FriendMethod
+    this.setData({ friendMethod: method })
+    this.syncTutorialState(this.data.activeTab, method)
+  },
+
+  async handleStartFriendLogin() {
+    const code = this.data.friendCode.trim()
+    if (!/^\d{15}$/.test(code)) {
+      this.setData({ errorMsg: '请输入 15 位数字好友码' })
+      return
+    }
+    this.stopPoll()
+    this.setData({
+      friendLoading: true,
+      errorMsg: '',
+      friendJobId: '',
+      friendStage: '',
+      friendStatus: '',
+      assignedBotCode: '',
+    })
+    persistLastAccount({ friendCode: code })
+    let loggedIn = false
+    try {
+      const res = await createFriendLoginRequest(code, this.data.friendMethod)
+      if (res.skipAuth && res.token) {
+        loggedIn = true
+        saveAuthTokens(res.token, res.refreshToken)
+        void autoBindCurrentMiniProgramAfterLogin()
+        invalidateDataCache()
+        getApp<IAppOption>().globalData.needRefresh = true
+        wx.showToast({ title: '登录成功', icon: 'success' })
+        wx.switchTab({ url: '/pages/sync/index' })
+        return
+      }
+      if (!res.jobId) {
+        throw new Error('创建登录任务成功，但响应缺少任务编号')
+      }
+      this.setData({
+        friendJobId: res.jobId,
+        assignedBotCode: String(res.botFriendCode || res.job?.botUserFriendCode || ''),
+        friendStage: String(res.job?.stage || ''),
+        friendStatus: String(res.job?.status || 'queued'),
+        friendPolling: true,
+      })
+      this.pollFriendJob(res.jobId, Date.now() + 5 * 60 * 1000)
+    } catch (err) {
+      this.setData({ errorMsg: err instanceof Error ? err.message : '创建登录任务失败' })
+    } finally {
+      if (!loggedIn) {
+        this.setData({ friendLoading: false })
+      }
+    }
+  },
+
+  pollFriendJob(jobId: string, expiresAt: number) {
+    this.stopPoll()
+    const tick = async () => {
+      if (Date.now() > expiresAt) {
+        this.resetFriendPending('登录请求已超过 5 分钟，请重新发起登录')
+        return
+      }
+      try {
+        const res = await pollFriendLoginRequest(jobId)
+        const stage = String(res.job?.stage || '')
+        const status = String(res.job?.status || res.status || '')
+        const botCode = String(res.job?.botUserFriendCode || this.data.assignedBotCode || '')
+        this.setData({
+          friendStage: stage,
+          friendStatus: status,
+          assignedBotCode: botCode,
+        })
+        if (res.token) {
+          this.stopPoll()
+          saveAuthTokens(res.token, res.refreshToken)
+          void autoBindCurrentMiniProgramAfterLogin()
+          invalidateDataCache()
+          getApp<IAppOption>().globalData.needRefresh = true
+          wx.showToast({ title: '登录成功', icon: 'success' })
+          wx.switchTab({ url: '/pages/sync/index' })
+          return
+        }
+        if (status === 'failed' || status === 'canceled') {
+          this.resetFriendPending(res.job?.error || res.error || '登录请求失败或已取消')
+          return
+        }
+        loginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+      } catch {
+        loginPollTimer = setTimeout(() => void tick(), 2500) as unknown as number
+      }
+    }
+    loginPollTimer = setTimeout(() => void tick(), 1200) as unknown as number
+  },
+
+  resetFriendPending(msg = '') {
+    this.stopPoll()
+    this.setData({
+      friendPolling: false,
+      friendJobId: '',
+      friendStage: '',
+      friendStatus: '',
+      assignedBotCode: '',
+      errorMsg: msg,
+    })
+  },
+
+  async handleVerifyFriendRequest() {
+    if (!this.data.friendJobId || this.data.verifyingFriend) return
+    this.setData({ verifyingFriend: true })
+    try {
+      await verifyFriendLoginRequest(this.data.friendJobId)
+      wx.showToast({ title: '已通知后台立即验证', icon: 'none' })
+    } catch (err) {
+      wx.showToast({
+        title: err instanceof Error ? err.message : '触发验证失败',
+        icon: 'none',
+      })
+    } finally {
+      this.setData({ verifyingFriend: false })
+    }
+  },
+
+  handleCopyBotCode() {
+    if (!this.data.assignedBotCode) return
+    wx.setClipboardData({
+      data: this.data.assignedBotCode,
+      success: () => wx.showToast({ title: '已复制 Bot 好友码', icon: 'success' }),
+    })
+  },
+
+  handleCancelFriendLogin() {
+    this.resetFriendPending('')
+  },
+
+  /* ---------- Password Login ---------- */
+  onSelectPwdIdentifier(e: WechatMiniprogram.BaseEvent) {
+    const id = e.currentTarget.dataset.id as PwdIdentifier
+    this.setData({ pwdIdentifier: id, errorMsg: '' })
+  },
+
+  onPwdUsernameInput(e: WechatMiniprogram.Input) {
+    this.setData({ pwdUsername: e.detail.value, errorMsg: '' })
+  },
+
+  onPwdFriendCodeInput(e: WechatMiniprogram.Input) {
+    const digits = e.detail.value.replace(/\D/g, '').slice(0, 15)
+    this.setData({ pwdFriendCode: digits, errorMsg: '' })
+  },
+
+  onPwdPasswordInput(e: WechatMiniprogram.Input) {
+    this.setData({ pwdPassword: e.detail.value, errorMsg: '' })
+  },
+
+  async handlePasswordLogin() {
+    const { pwdIdentifier, pwdUsername, pwdFriendCode, pwdPassword } = this.data
+    const account = pwdIdentifier === 'friendCode' ? pwdFriendCode.trim() : pwdUsername.trim()
+    if (!account) {
+      this.setData({ errorMsg: pwdIdentifier === 'friendCode' ? '请输入 15 位好友码' : '请输入用户名' })
+      return
+    }
+    if (pwdIdentifier === 'friendCode' && !/^\d{15}$/.test(account)) {
+      this.setData({ errorMsg: '好友码必须是 15 位数字' })
+      return
+    }
+    if (!pwdPassword) {
+      this.setData({ errorMsg: '请输入密码' })
+      return
+    }
+
+    this.setData({ pwdLoading: true, errorMsg: '' })
+    let loggedIn = false
+    try {
+      await loginWithPassword(account, pwdPassword, pwdIdentifier)
+      loggedIn = true
+      void autoBindCurrentMiniProgramAfterLogin()
+      invalidateDataCache()
+      getApp<IAppOption>().globalData.needRefresh = true
+      this.setData({ pwdPassword: '' })
+      wx.showToast({ title: '登录成功', icon: 'success' })
+      wx.switchTab({ url: '/pages/sync/index' })
+    } catch (err) {
+      this.setData({ errorMsg: err instanceof Error ? err.message : '账号或密码错误' })
+    } finally {
+      if (!loggedIn) {
+        this.setData({ pwdLoading: false })
+      }
+    }
+  },
+
+  /* ---------- QR Login ---------- */
+  onQrTextInput(e: WechatMiniprogram.Input) {
+    this.setData({ qrText: e.detail.value, errorMsg: '' })
+  },
+
+  handleScanQr() {
+    wx.scanCode({
+      scanType: ['qrCode'],
+      success: (res) => {
+        if (res.result) {
+          this.setData({ qrText: res.result })
+          void this.submitQrText(res.result)
+        }
+      },
+    })
+  },
+
+  async handlePickQrImage() {
+    const path = await chooseSingleImage(['album', 'camera'])
+    if (!path) return
+    this.setData({ qrBusy: true, qrStatusText: '正在上传并识别二维码...', errorMsg: '' })
+    try {
+      const result = await loginWithQrImage(path)
+      this.handleQrResult(result)
+    } catch (err) {
+      this.setData({
+        qrBusy: false,
+        qrStatusText: '',
+        errorMsg: err instanceof Error ? err.message : '二维码登录失败',
+      })
+    }
+  },
+
+  handleSubmitQrText() {
+    const code = this.data.qrText.trim()
+    if (!code) return
+    void this.submitQrText(code)
+  },
+
+  async submitQrText(qrCode: string) {
+    this.setData({ qrBusy: true, qrStatusText: '正在验证二维码...', errorMsg: '' })
+    try {
+      const res = await loginWithQrCode(qrCode)
+      this.handleQrResult(res)
+    } catch (err) {
+      this.setData({
+        qrBusy: false,
+        qrStatusText: '',
+        errorMsg: err instanceof Error ? err.message : '二维码登录失败',
+      })
+    }
+  },
+
+  handleQrResult(res: { kind: 'fast'; token: string; refreshToken?: string } | { kind: 'async'; attemptId: string }) {
+    if (res.kind === 'fast' && res.token) {
+      saveAuthTokens(res.token, res.refreshToken)
+      void autoBindCurrentMiniProgramAfterLogin()
+      invalidateDataCache()
+      getApp<IAppOption>().globalData.needRefresh = true
+      this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
+      wx.showToast({ title: '登录成功', icon: 'success' })
+      wx.switchTab({ url: '/pages/sync/index' })
+      return
+    }
+    if (res.kind === 'async' && res.attemptId) {
+      this.setData({ qrStatusText: '首次登录匹配好友档案中，请稍候...' })
+      this.pollQrAttempt(res.attemptId, 0)
+    }
+  },
+
+  pollQrAttempt(attemptId: string, tries: number) {
+    this.stopPoll()
+    if (tries > 45) {
+      this.setData({ qrBusy: false, qrStatusText: '', errorMsg: '二维码登录超时，请重试' })
+      return
+    }
+    loginPollTimer = setTimeout(async () => {
+      try {
+        const res = await pollQrLoginAttempt(attemptId)
+        if (res.status === 'matched' && res.token) {
+          saveAuthTokens(res.token, res.refreshToken)
+          void autoBindCurrentMiniProgramAfterLogin()
+          invalidateDataCache()
+          getApp<IAppOption>().globalData.needRefresh = true
+          this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
+          wx.showToast({ title: '登录成功', icon: 'success' })
+          wx.switchTab({ url: '/pages/sync/index' })
+          return
+        }
+        if (res.status === 'failed') {
+          this.setData({
+            qrBusy: false,
+            qrStatusText: '',
+            errorMsg: res.error || '二维码验证失败',
+          })
+          return
+        }
+        const labelMap: Record<string, string> = {
+          pending: '等待机台服务响应...',
+          adding_rival: '正在验证好友档案...',
+          waiting_snapshot: '正在拉取初始资料...',
+        }
+        this.setData({ qrStatusText: labelMap[res.status] || '处理中...' })
+        this.pollQrAttempt(attemptId, tries + 1)
+      } catch {
+        this.pollQrAttempt(attemptId, tries + 1)
+      }
+    }, 1500) as unknown as number
+  },
+
+  async handleQuickMiniProgramLogin() {
+    if (this.data.mpQuickLoading) return
+    this.stopPoll()
+    setMpAutoLoginPaused(false)
+    this.setData({ mpQuickLoading: true, errorMsg: '', mpBindHint: '' })
+    let loggedIn = false
+    try {
+      const code = await miniProgramLogin()
+      const provider = getMiniProgramProvider()
+      const res = await loginWithMiniProgram(provider, code)
+      if (res.bound && res.token) {
+        loggedIn = true
+        saveAuthTokens(res.token, res.refreshToken)
+        persistLastAccount(res.user)
+        const app = getApp<IAppOption>()
+        app.globalData.pendingBindTicket = ''
+        app.globalData.mpSilentChecked = true
+        app.globalData.needRefresh = true
+        invalidateDataCache()
+        wx.showToast({ title: '登录成功', icon: 'success' })
+        wx.switchTab({ url: '/pages/sync/index' })
+        return
+      }
+      if (!res.bound && res.bindTicket) {
+        getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket
+        this.setData({
+          mpBindHint: `该${this.data.mpProviderLabel}暂未绑定主站账号，请先用上方好友码、二维码或密码登录一次，登录成功后将自动绑定。`,
+        })
+      }
+    } catch (err) {
+      this.setData({
+        errorMsg: err instanceof Error ? err.message : `${this.data.mpProviderLabel}登录失败`,
+      })
+    } finally {
+      if (!loggedIn) {
+        this.setData({ mpQuickLoading: false })
+      }
+    }
+  },
+
+  /* ---------- Tutorial Modal (1:1 RegisterSteps.tsx) ---------- */
+  toggleGuide() {
+    this.openGuideModal()
+  },
+
+  openGuideModal() {
+    this.setData({ guideModalVisible: true, guideStepIndex: 0 })
+  },
+
+  closeGuideModal() {
+    this.setData({ guideModalVisible: false })
+  },
+
+  onSelectGuideStep(e: WechatMiniprogram.BaseEvent) {
+    const idx = Number(e.currentTarget.dataset.index)
+    if (Number.isFinite(idx) && idx >= 0 && idx < this.data.guideSteps.length) {
+      this.setData({ guideStepIndex: idx })
+    }
+  },
+
+  onPrevGuideStep() {
+    this.setData({ guideStepIndex: Math.max(0, this.data.guideStepIndex - 1) })
+  },
+
+  onNextGuideStep() {
+    const maxIdx = this.data.guideSteps.length - 1
+    if (this.data.guideStepIndex >= maxIdx) {
+      this.setData({ guideModalVisible: false })
+      return
+    }
+    this.setData({ guideStepIndex: this.data.guideStepIndex + 1 })
+  },
+
+  onPreviewGuideImage() {
+    const cur = this.data.guideSteps[this.data.guideStepIndex]
+    if (!cur?.image) return
+    wx.previewImage({
+      current: cur.image,
+      urls: this.data.guideSteps.map((s) => s.image),
+    })
+  },
+})

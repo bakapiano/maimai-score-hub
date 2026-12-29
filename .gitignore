@@ -41,6 +41,7 @@ jspm_packages/
 
 # TypeScript v1 declaration files
 typings/
+!/wechat-miniprogram/typings/
 
 # Optional npm cache directory
 .npm
@@ -100,6 +101,7 @@ CLAUDE.md
 # AGENTS.md is a local copy of CLAUDE.md and contains the same credentials
 AGENTS.md
 !/android-app/AGENTS.md
+!/wechat-miniprogram/AGENTS.md
 
 .mcp.json
 

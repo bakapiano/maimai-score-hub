@@ -1,0 +1,34 @@
+{
+  "light": {
+    "navBgColor": "#ffffff",
+    "navTxtStyle": "black",
+    "bgColor": "#f7f8fa",
+    "bgTxtStyle": "dark",
+    "tabBgColor": "#ffffff",
+    "tabBorderStyle": "black",
+    "tabFontColor": "#868e96",
+    "tabSelectedColor": "#228be6",
+    "iconSync": "assets/icons/tab-sync.png",
+    "iconSyncActive": "assets/icons/tab-sync-active.png",
+    "iconScores": "assets/icons/tab-scores.png",
+    "iconScoresActive": "assets/icons/tab-scores-active.png",
+    "iconSettings": "assets/icons/tab-settings.png",
+    "iconSettingsActive": "assets/icons/tab-settings-active.png"
+  },
+  "dark": {
+    "navBgColor": "#1a1b1e",
+    "navTxtStyle": "white",
+    "bgColor": "#121316",
+    "bgTxtStyle": "light",
+    "tabBgColor": "#1a1b1e",
+    "tabBorderStyle": "white",
+    "tabFontColor": "#909296",
+    "tabSelectedColor": "#4dabf7",
+    "iconSync": "assets/icons/tab-sync-dark.png",
+    "iconSyncActive": "assets/icons/tab-sync-active-dark.png",
+    "iconScores": "assets/icons/tab-scores-dark.png",
+    "iconScoresActive": "assets/icons/tab-scores-active-dark.png",
+    "iconSettings": "assets/icons/tab-settings-dark.png",
+    "iconSettingsActive": "assets/icons/tab-settings-active-dark.png"
+  }
+}

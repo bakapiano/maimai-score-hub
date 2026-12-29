@@ -1,0 +1,11 @@
+<view
+  wx:if="{{visible}}"
+  class="msh-pop-root place-{{placement}}"
+  style="z-index: {{zIndex}};"
+  catchtouchmove="noop"
+>
+  <view class="msh-pop-mask" bindtap="onMaskTap"></view>
+  <view class="msh-pop-slot place-{{placement}}" catchtap="noop">
+    <slot />
+  </view>
+</view>

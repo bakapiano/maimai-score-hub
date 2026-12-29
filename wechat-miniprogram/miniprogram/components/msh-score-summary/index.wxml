@@ -1,0 +1,91 @@
+<!-- 1:1 port of origin/main ScoreSummaryBadges.tsx (ScoreSummaryCard & ScoreSectionSummary) -->
+<view wx:if="{{mode === 'section'}}" class="sum-sec-row">
+  <view class="sum-sec-lead">
+    <text class="sum-sec-title">{{title}}</text>
+    <text class="sum-sec-count">({{totalText}})</text>
+  </view>
+  <view
+    wx:for="{{sectionItems}}"
+    wx:key="bucket"
+    class="stat-item dense {{item.active === 'include' ? 'inc' : item.active === 'exclude' ? 'exc' : ''}}"
+    data-kind="{{item.kind}}"
+    data-bucket="{{item.bucket}}"
+    bindtap="onTapStat"
+  >
+    <view class="stat-label dense">
+      <image wx:if="{{item.asset && item.kind === 'rank'}}" class="stat-rank-img dense" src="{{item.asset}}" mode="aspectFit" />
+      <image wx:elif="{{item.asset && item.bucket !== 'sync'}}" class="stat-ico-img dense" src="{{item.asset}}" mode="aspectFit" />
+      <text wx:else class="stat-txt-lbl dense">{{item.label}}</text>
+    </view>
+    <view class="stat-num dense">
+      <text class="stat-cnt">{{item.count}}</text>
+      <text class="stat-tot">/{{item.total}}</text>
+    </view>
+  </view>
+  <view class="expand-wrap">
+    <view class="expand-btn" bindtap="onToggleSectionExpand">
+      <image class="expand-ico" src="{{sectionExpanded ? minusIcon : plusIcon}}" mode="aspectFit" />
+    </view>
+  </view>
+</view>
+
+<view wx:else class="sum-card">
+  <view class="sum-badge-row">
+    <view class="sum-badge-grid">
+      <view
+        wx:for="{{rankItems}}"
+        wx:key="bucket"
+        class="stat-item {{item.active === 'include' ? 'inc' : item.active === 'exclude' ? 'exc' : ''}}"
+        data-kind="{{item.kind}}"
+        data-bucket="{{item.bucket}}"
+        bindtap="onTapStat"
+      >
+        <view class="stat-label">
+          <image wx:if="{{item.asset}}" class="stat-rank-img" src="{{item.asset}}" mode="aspectFit" />
+          <text wx:else class="stat-txt-lbl">{{item.label}}</text>
+        </view>
+        <view class="stat-num">
+          <text class="stat-cnt">{{item.count}}</text>
+          <text class="stat-tot">/{{item.total}}</text>
+        </view>
+      </view>
+      <view class="expand-wrap">
+        <view class="expand-btn" bindtap="onToggleRankExpand">
+          <image class="expand-ico" src="{{rankExpanded ? minusIcon : plusIcon}}" mode="aspectFit" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="sum-badge-row">
+    <view class="sum-badge-grid">
+      <view
+        wx:for="{{statusItems}}"
+        wx:key="bucket"
+        class="stat-item {{item.active === 'include' ? 'inc' : item.active === 'exclude' ? 'exc' : ''}}"
+        data-kind="{{item.kind}}"
+        data-bucket="{{item.bucket}}"
+        bindtap="onTapStat"
+      >
+        <view class="stat-label">
+          <image wx:if="{{item.asset && item.bucket !== 'sync'}}" class="stat-ico-img" src="{{item.asset}}" mode="aspectFit" />
+          <text wx:else class="stat-txt-lbl">{{item.label}}</text>
+        </view>
+        <view class="stat-num">
+          <text class="stat-cnt">{{item.count}}</text>
+          <text class="stat-tot">/{{item.total}}</text>
+        </view>
+      </view>
+      <view class="expand-wrap">
+        <view class="expand-btn" bindtap="onToggleStatusExpand">
+          <image class="expand-ico" src="{{statusExpanded ? minusIcon : plusIcon}}" mode="aspectFit" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{averageText && averageText !== '-'}}" class="sum-avg-row">
+    <text class="sum-avg-lbl">平均达成率：</text>
+    <text class="sum-avg-val">{{averageText}}</text>
+  </view>
+</view>

@@ -1,0 +1,190 @@
+/* ==========================================================================
+   maimai Score Hub — Unified Design Tokens (Mantine Main Site + TDesign Skin)
+   Supports Light Mode, System Dark Mode (@media), and In-App .theme-dark / .theme-light.
+   ========================================================================== */
+page,
+.theme-light {
+  /* Mantine Light Surface & Typography Tokens */
+  --msh-bg: #f7f8fa;
+  --msh-surface: #ffffff;
+  --msh-surface-subtle: #f1f3f5;
+  --msh-surface-elevated: #ffffff;
+  --msh-border: #e9ecef;
+  --msh-border-strong: #ced4da;
+  --msh-text: #212529;
+  --msh-text-secondary: #495057;
+  --msh-dimmed: #868e96;
+
+  /* Mantine Brand & Semantic Palette */
+  --msh-blue: #228be6;
+  --msh-blue-dark: #1971c2;
+  --msh-blue-light: rgba(34, 139, 230, 0.1);
+  --msh-teal: #12b886;
+  --msh-teal-light: rgba(18, 184, 134, 0.12);
+  --msh-grape: #be4bdb;
+  --msh-green: #40c057;
+  --msh-green-light: rgba(64, 192, 87, 0.14);
+  --msh-orange: #fd7e14;
+  --msh-orange-light: rgba(253, 126, 20, 0.12);
+  --msh-red: #fa5252;
+  --msh-red-light: rgba(250, 82, 82, 0.12);
+
+  /* Heatmap Colors (Light) */
+  --msh-heat-0: #ebedf0;
+  --msh-heat-1: #9be9a8;
+  --msh-heat-2: #40c463;
+  --msh-heat-3: #30a14e;
+  --msh-heat-4: #216e39;
+
+  /* Radii & Elevation (origin/main concentric 12/8/6/4px) */
+  --msh-radius-md: 24rpx;
+  --msh-radius-panel: 16rpx;
+  --msh-radius-sm: 16rpx;
+  --msh-radius-cover: 12rpx;
+  --msh-radius-micro: 8rpx;
+  --msh-shadow-card: 0 2rpx 4rpx rgba(15, 23, 42, 0.04);
+
+  /* TDesign MiniProgram Global Theme Overrides -> 1:1 Mantine Blue/Gray Skin */
+  --td-brand-color: #228be6;
+  --td-brand-color-active: #1971c2;
+  --td-brand-color-light: rgba(34, 139, 230, 0.1);
+  --td-brand-color-focus: rgba(34, 139, 230, 0.16);
+  --td-success-color: #40c057;
+  --td-warning-color: #fd7e14;
+  --td-error-color: #fa5252;
+
+  --td-bg-color-page: #f7f8fa;
+  --td-bg-color-container: #ffffff;
+  --td-bg-color-secondarycontainer: #f1f3f5;
+  --td-component-stroke: #e9ecef;
+  --td-component-border: #ced4da;
+
+  --td-text-color-primary: #212529;
+  --td-text-color-secondary: #495057;
+  --td-text-color-placeholder: #868e96;
+
+  --td-radius-default: 12rpx;
+  --td-radius-large: 16rpx;
+  --td-tab-track-color: #228be6;
+  --td-tab-track-width: 120rpx;
+  --td-tab-track-thickness: 4rpx;
+  --td-tab-item-active-color: #212529;
+  --td-tab-item-color: #495057;
+  --td-tab-nav-bg-color: #f7f8fa;
+  --td-tab-border-color: #e9ecef;
+  --td-popup-bg-color: #ffffff;
+  --td-popup-border-radius: 24rpx;
+}
+
+@media (prefers-color-scheme: dark) {
+  page {
+    --msh-bg: #121316;
+    --msh-surface: #1e2024;
+    --msh-surface-subtle: #282b30;
+    --msh-surface-elevated: #25262b;
+    --msh-border: #32353b;
+    --msh-border-strong: #454952;
+    --msh-text: #e9ecef;
+    --msh-text-secondary: #c1c2c5;
+    --msh-dimmed: #909296;
+
+    --msh-blue: #4dabf7;
+    --msh-blue-dark: #339af0;
+    --msh-blue-light: rgba(77, 171, 247, 0.16);
+    --msh-teal: #20c997;
+    --msh-teal-light: rgba(32, 201, 151, 0.16);
+    --msh-green: #51cf66;
+    --msh-green-light: rgba(81, 207, 102, 0.18);
+    --msh-orange: #ff922b;
+    --msh-orange-light: rgba(255, 146, 43, 0.16);
+    --msh-red: #ff6b6b;
+    --msh-red-light: rgba(255, 107, 107, 0.16);
+
+    --msh-heat-0: #2b2e33;
+    --msh-heat-1: #0e4429;
+    --msh-heat-2: #006d32;
+    --msh-heat-3: #26a641;
+    --msh-heat-4: #39d353;
+
+    --msh-shadow-card: 0 2rpx 6rpx rgba(0, 0, 0, 0.25);
+
+    --td-brand-color: #4dabf7;
+    --td-brand-color-active: #339af0;
+    --td-brand-color-light: rgba(77, 171, 247, 0.16);
+    --td-bg-color-page: #121316;
+    --td-bg-color-container: #1e2024;
+    --td-bg-color-secondarycontainer: #282b30;
+    --td-component-stroke: #32353b;
+    --td-component-border: #454952;
+    --td-text-color-primary: #e9ecef;
+    --td-text-color-secondary: #c1c2c5;
+    --td-text-color-placeholder: #909296;
+    --td-tab-track-color: #4dabf7;
+    --td-tab-item-active-color: #e9ecef;
+    --td-tab-item-color: #909296;
+    --td-tab-nav-bg-color: #121316;
+    --td-tab-border-color: #32353b;
+    --td-popup-bg-color: #1e2024;
+  }
+}
+
+/* Explicit in-app dark override (works even when system is light) */
+.theme-dark {
+  --msh-bg: #121316;
+  --msh-surface: #1e2024;
+  --msh-surface-subtle: #282b30;
+  --msh-surface-elevated: #25262b;
+  --msh-border: #32353b;
+  --msh-border-strong: #454952;
+  --msh-text: #e9ecef;
+  --msh-text-secondary: #c1c2c5;
+  --msh-dimmed: #909296;
+
+  --msh-blue: #4dabf7;
+  --msh-blue-dark: #339af0;
+  --msh-blue-light: rgba(77, 171, 247, 0.16);
+  --msh-teal: #20c997;
+  --msh-teal-light: rgba(32, 201, 151, 0.16);
+  --msh-green: #51cf66;
+  --msh-green-light: rgba(81, 207, 102, 0.18);
+  --msh-orange: #ff922b;
+  --msh-orange-light: rgba(255, 146, 43, 0.16);
+  --msh-red: #ff6b6b;
+  --msh-red-light: rgba(255, 107, 107, 0.16);
+
+  --msh-heat-0: #2b2e33;
+  --msh-heat-1: #0e4429;
+  --msh-heat-2: #006d32;
+  --msh-heat-3: #26a641;
+  --msh-heat-4: #39d353;
+
+  --msh-shadow-card: 0 2rpx 6rpx rgba(0, 0, 0, 0.25);
+
+  --td-brand-color: #4dabf7;
+  --td-brand-color-active: #339af0;
+  --td-brand-color-light: rgba(77, 171, 247, 0.16);
+  --td-bg-color-page: #121316;
+  --td-bg-color-container: #1e2024;
+  --td-bg-color-secondarycontainer: #282b30;
+  --td-component-stroke: #32353b;
+  --td-component-border: #454952;
+  --td-text-color-primary: #e9ecef;
+  --td-text-color-secondary: #c1c2c5;
+  --td-text-color-placeholder: #909296;
+  --td-tab-track-color: #4dabf7;
+  --td-tab-item-active-color: #e9ecef;
+  --td-tab-item-color: #909296;
+  --td-tab-nav-bg-color: #121316;
+  --td-tab-border-color: #32353b;
+  --td-popup-bg-color: #1e2024;
+
+  background-color: var(--msh-bg);
+  color: var(--msh-text);
+  min-height: 100vh;
+}
+
+.theme-light {
+  background-color: var(--msh-bg);
+  color: var(--msh-text);
+  min-height: 100vh;
+}

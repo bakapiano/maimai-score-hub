@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "登录 · maimai score hub",
+  "usingComponents": {
+    "msh-popup": "../../components/msh-popup/index"
+  }
+}

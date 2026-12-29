@@ -1,0 +1,42 @@
+<view wx:if="{{!hidden}}" class="ctb-root {{isDark ? 'is-dark' : ''}}">
+  <view class="ctb-inner">
+    <view
+      class="ctb-item {{selected === 0 ? 'active-sync' : ''}}"
+      data-index="0"
+      bindtap="onSwitchTab"
+    >
+      <image
+        class="ctb-ico"
+        src="{{selected === 0 ? (isDark ? icons.tabSyncActiveDark : icons.tabSyncActive) : (isDark ? icons.tabSyncInactiveDark : icons.tabSyncInactive)}}"
+        mode="aspectFit"
+      />
+      <text class="ctb-txt">更新</text>
+    </view>
+
+    <view
+      class="ctb-item {{selected === 1 ? 'active-scores' : ''}}"
+      data-index="1"
+      bindtap="onSwitchTab"
+    >
+      <image
+        class="ctb-ico"
+        src="{{selected === 1 ? (isDark ? icons.tabScoresActiveDark : icons.tabScoresActive) : (isDark ? icons.tabScoresInactiveDark : icons.tabScoresInactive)}}"
+        mode="aspectFit"
+      />
+      <text class="ctb-txt">成绩</text>
+    </view>
+
+    <view
+      class="ctb-item {{selected === 2 ? 'active-settings' : ''}}"
+      data-index="2"
+      bindtap="onSwitchTab"
+    >
+      <image
+        class="ctb-ico"
+        src="{{selected === 2 ? (isDark ? icons.tabSettingsActiveDark : icons.tabSettingsActive) : (isDark ? icons.tabSettingsInactiveDark : icons.tabSettingsInactive)}}"
+        mode="aspectFit"
+      />
+      <text class="ctb-txt">设置</text>
+    </view>
+  </view>
+</view>

@@ -1,0 +1,504 @@
+<view class="sync-root {{themeClass}}">
+<view class="page-wrap">
+  <msh-brand-loader
+    wx:if="{{loading}}"
+    centered="{{true}}"
+    minHeight="calc(100vh - 260rpx)"
+  />
+
+  <block wx:else>
+    <!-- 1. 主站同款 ProfileCard（游客态点击跳转登录） -->
+    <view class="card profile-card {{!isAuthenticated ? 'profile-card-guest' : ''}}" bindtap="onTapProfileCard">
+      <view class="profile-body">
+        <view class="avatar-frame">
+          <image
+            class="avatar-img"
+            src="{{(isAuthenticated && avatarUrl) ? avatarUrl : '/assets/avatar-placeholder.png'}}"
+            mode="aspectFill"
+          />
+        </view>
+        <view class="profile-summary {{!isAuthenticated ? 'profile-summary-guest' : ''}}">
+          <block wx:if="{{!isAuthenticated}}">
+            <text class="profile-username">未登录账号</text>
+            <view class="thin-divider"></view>
+            <view class="guest-cta-row">
+              <text class="guest-cta-txt">登录后同步成绩</text>
+              <text class="guest-cta-arrow">›</text>
+            </view>
+          </block>
+          <block wx:else>
+            <view class="profile-meta-row">
+              <view
+                wx:if="{{profileTitle}}"
+                class="title-badge"
+                style="background: {{titleBg}}; color: {{titleColor}};"
+              >
+                <text class="title-badge-text">{{profileTitle}}</text>
+              </view>
+              <view class="rating-pill" style="background: {{ratingGradient}};">Rating: {{profileRating}}</view>
+            </view>
+            <text class="profile-username">{{playerName}}</text>
+            <view class="thin-divider"></view>
+            <view class="profile-bottom-row">
+              <view class="profile-ranks">
+                <image
+                  wx:if="{{courseRankUrl}}"
+                  class="course-rank-img"
+                  src="{{courseRankUrl}}"
+                  mode="heightFix"
+                />
+                <image
+                  wx:if="{{classRankUrl}}"
+                  class="class-rank-img"
+                  src="{{classRankUrl}}"
+                  mode="heightFix"
+                />
+                <view wx:if="{{awakeningCount !== null}}" class="profile-star-group">
+                  <image
+                    class="profile-star-ico"
+                    src="https://cdn.maiscorehub.bakapiano.com/maimai-mobile/img/icon_star.png"
+                    mode="heightFix"
+                  />
+                  <text class="profile-star-cnt">×{{awakeningCount}}</text>
+                </view>
+              </view>
+            </view>
+          </block>
+        </view>
+      </view>
+
+      <!-- 主站同款 ProfileCard 内嵌出勤热力图（点击直达 成绩->历史，hideFooter=true） -->
+      <msh-heatmap
+        wx:if="{{attendanceDays.length > 0}}"
+        days="{{attendanceDays}}"
+        dayStartHour="{{6}}"
+        weeksCount="{{26}}"
+        embedded="{{true}}"
+        readOnly="{{true}}"
+        hideFooter="{{true}}"
+        bind:navigate="onOpenHistoryTab"
+      />
+    </view>
+
+    <!-- 2. 主站同款 同步成绩 AppCard -->
+    <view class="card sync-card">
+      <view class="sec-head">
+        <view class="sec-icon-box"><image class="sec-ico-img" src="{{isDark ? icons.cloudUploadDark : icons.cloudUpload}}" mode="aspectFit" /></view>
+        <text class="sec-title">同步成绩</text>
+      </view>
+
+      <!-- 主站同款 RadioCardGroup (3项单选卡) -->
+      <view class="radio-grid">
+        <view
+          wx:for="{{methodOptions}}"
+          wx:key="value"
+          class="radio-card {{syncMethod === item.value ? 'checked' : ''}}"
+          data-value="{{item.value}}"
+          bindtap="onSelectMethod"
+        >
+          <view class="radio-dot-wrap {{syncMethod === item.value ? 'checked' : ''}}">
+            <view wx:if="{{syncMethod === item.value}}" class="radio-dot-inner"></view>
+          </view>
+          <text class="radio-label">{{item.name}}</text>
+        </view>
+      </view>
+
+      <!-- DX Net 低成功率警告 -->
+      <view wx:if="{{syncMethod === 'dxnet_bot' && showDxnetHealthWarning}}" class="mantine-alert alert-orange alert-with-ico">
+        <image class="alert-ico" src="{{icons.alertTriangleOrange}}" mode="aspectFit" />
+        <text class="alert-body-strong">DX Net 近 1 小时成功率仅 {{dxnetSuccessRateText}}%（{{dxnetTerminalCount}} 个已结束任务），建议改用二维码更新</text>
+      </view>
+
+      <!-- 模式 A：二维码更新 (cabinet_qr) -->
+      <block wx:if="{{syncMethod === 'cabinet_qr'}}">
+        <view wx:if="{{isAuthenticated && !hasCabinetUserId}}" class="mantine-alert alert-orange">
+          请先在下方完成二维码绑定后再使用。
+        </view>
+        <block wx:else>
+          <!-- 主站同款 QrCredentialInput -->
+          <view class="qr-input-box">
+            <image class="qr-left-ico" src="{{icons.qrcode}}" mode="aspectFit" />
+            <input
+              class="qr-text-input"
+              placeholder="粘贴二维码内容"
+              value="{{qrText}}"
+              disabled="{{cabinetSyncing}}"
+              bindinput="onQrTextInput"
+            />
+            <view class="qr-right-btn" bindtap="handleChooseQrImage">
+              <image class="qr-btn-ico" src="{{icons.uploadBlue}}" mode="aspectFit" />
+              <text>上传图片</text>
+            </view>
+          </view>
+          <view wx:if="{{cabinetJob && cabinetJob.progress && cabinetJob.progress.detailsFetched > 0}}" class="dimmed-note">
+            已读取 {{cabinetJob.progress.detailsFetched}} 条成绩详情
+          </view>
+        </block>
+      </block>
+
+      <!-- 模式 B：DX Net 更新 (dxnet_bot) -->
+      <block wx:elif="{{syncMethod === 'dxnet_bot'}}">
+        <view wx:if="{{scoreCount > 0}}" class="dxnet-switch-row">
+          <view class="msh-switch-slot">
+            <switch
+              class="msh-switch-ctrl"
+              checked="{{updateAllDifficulties}}"
+              color="#228be6"
+              disabled="{{dxnetSyncing}}"
+              bindchange="onToggleAllDiffs"
+            />
+          </view>
+          <view class="switch-copy">
+            <text class="switch-label">更新全部难度</text>
+            <text class="switch-desc">默认更新全部难度（含绿谱与黄谱），关闭后仅更新红谱及以上</text>
+          </view>
+        </view>
+      </block>
+
+      <!-- 模式 C：成绩图识别 (image_ocr) —— 1:1 OcrUploadSummary -->
+      <block wx:else>
+        <view class="status-summary-stack">
+          <view class="status-left">
+            <view class="status-icon-box tone-{{ocrBusy ? 'blue' : 'gray'}}">
+              <msh-brand-loader wx:if="{{ocrBusy}}" barsOnly="{{true}}" size="sm" />
+              <image wx:else class="status-ico-img" src="{{icons.photo}}" mode="aspectFit" />
+            </view>
+            <view class="status-copy">
+              <text class="status-title">{{ocrBusy ? '识别中' : '等待上传'}}</text>
+              <text wx:if="{{ocrBusy}}" class="status-sub">正在识别结算截图</text>
+            </view>
+          </view>
+          <button
+            class="btn-outline-blue sync-full-btn"
+            loading="{{ocrBusy}}"
+            disabled="{{ocrBusy}}"
+            bindtap="handlePickOcrImage"
+          >
+            <text>选择成绩图</text>
+          </button>
+        </view>
+      </block>
+
+      <!-- 主站同款 SyncStatusSummary（移动端全宽描边按钮 + IconRefresh） -->
+      <view wx:if="{{syncMethod !== 'image_ocr' && (!isAuthenticated || syncMethod !== 'cabinet_qr' || hasCabinetUserId)}}" class="status-summary-stack">
+        <view class="status-left">
+          <view class="status-icon-box tone-{{statusColor}}">
+            <msh-brand-loader wx:if="{{statusState === 'loading'}}" barsOnly="{{true}}" size="sm" color="{{statusColor}}" />
+            <image
+              wx:else
+              class="status-ico-img"
+              src="{{statusState === 'completed' ? icons.checkGreen : (statusState === 'failed' ? icons.xRed : (statusColor === 'green' ? icons.refreshGreen : (statusColor === 'gray' ? icons.refreshGray : icons.refreshBlue)))}}"
+              mode="aspectFit"
+            />
+          </view>
+          <view class="status-copy">
+            <view class="status-title-row">
+              <text class="status-title">{{statusLabel}}</text>
+              <text wx:if="{{statusBadge}}" class="status-pill tone-{{statusColor}}">{{statusBadge}}</text>
+            </view>
+            <text wx:if="{{statusText}}" class="status-sub">{{statusText}}</text>
+          </view>
+        </view>
+
+        <button
+          class="btn-outline-blue sync-full-btn"
+          loading="{{selectedSyncing}}"
+          disabled="{{syncActionDisabled}}"
+          bindtap="handleStartSync"
+        >
+          <image wx:if="{{!selectedSyncing}}" class="btn-ico" src="{{icons.refreshBlue}}" mode="aspectFit" />
+          <text>{{syncActionLabel}}</text>
+        </button>
+      </view>
+
+      <!-- 进度条 + 彩色已完成难度徽章（DX Net & 二维码运行中展示） -->
+      <view wx:if="{{showProgress}}" class="progress-wrap">
+        <view class="progress-head">
+          <text class="progress-title">{{progressTitle}}</text>
+          <text class="progress-pct">{{progressPercent}}%</text>
+        </view>
+        <view class="progress-track">
+          <view
+            class="progress-bar {{selectedSyncing ? 'animated' : ''}} {{progressPercent === 100 ? 'done' : ''}}"
+            style="width: {{progressPercent}}%;"
+          ></view>
+        </view>
+        <view wx:if="{{hasDiffBadges}}" class="diff-badge-row">
+          <view
+            wx:for="{{progressDiffBadges}}"
+            wx:for-item="badge"
+            wx:key="label"
+            class="diff-done-badge"
+            style="background-color: {{badge.bg}};"
+          >{{badge.label}}</view>
+        </view>
+      </view>
+
+      <!-- SyncMethodAlerts -->
+      <view wx:if="{{syncError}}" class="mantine-alert alert-red">{{syncError}}</view>
+
+      <view wx:if="{{syncMethod === 'dxnet_bot' && dxnetFriendLimitAlert}}" class="mantine-alert alert-orange alert-with-ico alert-col">
+        <view class="alert-head-row">
+          <image class="alert-ico" src="{{icons.alertTriangleOrange}}" mode="aspectFit" />
+          <text class="alert-body-strong">自动加好友失败（好友数可能已满 100 人）</text>
+        </view>
+        <text class="alert-desc-txt">你的舞萌好友可能已满 100 人，请删除 1 位好友后重试，或改用下方其他方式更新。</text>
+        <view class="alert-action-row">
+          <button class="alert-act-btn act-orange" disabled="{{dxnetSyncing}}" bindtap="handleStartSync">重试更新</button>
+          <button class="alert-act-btn act-blue-light" disabled="{{dxnetSyncing}}" bindtap="handleManualFriendFallback">改用手动加好友</button>
+          <button wx:if="{{hasCabinetUserId}}" class="alert-act-btn act-gray-subtle" disabled="{{dxnetSyncing}}" bindtap="onSwitchToCabinetQr">改用二维码直接更新</button>
+        </view>
+      </view>
+
+      <view wx:if="{{syncMethod === 'dxnet_bot' && dxnetStatusError}}" class="mantine-alert alert-red alert-col">
+        <text class="alert-title-txt">错误</text>
+        <text class="alert-desc-txt">{{dxnetStatusError}}</text>
+      </view>
+
+      <view wx:if="{{syncMethod === 'cabinet_qr' && cabinetStatusError}}" class="mantine-alert alert-red alert-col">
+        <text class="alert-title-txt">错误</text>
+        <text class="alert-desc-txt">{{cabinetStatusError}}</text>
+      </view>
+
+      <view class="card-divider"></view>
+
+      <!-- 主站同款 3 项 SyncMetric (Tabler icons) -->
+      <view class="metrics-list">
+        <view class="metric-row">
+          <view class="metric-icon"><image class="metric-ico-img" src="{{icons.clock}}" mode="aspectFit" /></view>
+          <view class="metric-copy">
+            <text class="metric-label">最近同步</text>
+            <text class="metric-val">{{lastSyncTimeText}}</text>
+          </view>
+        </view>
+        <view class="metric-row">
+          <view class="metric-icon"><image class="metric-ico-img" src="{{icons.chartBar}}" mode="aspectFit" /></view>
+          <view class="metric-copy">
+            <text class="metric-label">成绩记录</text>
+            <view class="metric-val">
+              <text>{{scoreCountText}}</text>
+              <text wx:if="{{scoreCount > 0}}" class="metric-unit"> 条</text>
+            </view>
+          </view>
+        </view>
+        <view class="metric-row">
+          <view class="metric-icon"><image class="metric-ico-img" src="{{icons.send}}" mode="aspectFit" /></view>
+          <view class="metric-copy">
+            <text class="metric-label">自动导出</text>
+            <view class="export-badges">
+              <view wx:if="{{!hasDivingFish && !hasLxns}}" class="metric-dimmed">未启用</view>
+              <view wx:if="{{hasDivingFish}}" class="dot-badge">
+                <view class="dot dot-{{dfExportTone}}"></view>
+                <text>水鱼</text>
+              </view>
+              <view wx:if="{{hasLxns}}" class="dot-badge">
+                <view class="dot dot-{{lxnsExportTone}}"></view>
+                <text>落雪</text>
+              </view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- FriendRequestAcceptanceAlert (DX Net wait_acceptance 1:1) -->
+    <view wx:if="{{showFriendAcceptanceAlert}}" class="card friend-accept-card">
+      <block wx:if="{{!friendRequestSentAtText}}">
+        <view class="friend-wait-row">
+          <msh-brand-loader barsOnly="{{true}}" size="sm" />
+          <text class="dimmed-note no-mb">Bot 正在发送好友请求，请稍候...</text>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="alert-head-row">
+          <image class="alert-ico" src="{{icons.infoCircleBlue}}" mode="aspectFit" />
+          <text class="friend-accept-title">好友请求已发送！</text>
+        </view>
+        <text class="friend-accept-desc">Bot 已发送好友申请，请登录 NET 核对时间后同意。</text>
+        <text class="friend-accept-warn">如申请时间与 {{friendRequestSentAtText}} 不符，请勿同意。</text>
+        <view class="friend-progress-track">
+          <view class="friend-progress-bar" style="width: {{friendWaitPercent}}%;">
+            <text class="friend-progress-lbl">{{friendWaitLeftSec}} 秒后过期</text>
+          </view>
+        </view>
+        <button
+          class="btn-primary friend-verify-btn"
+          loading="{{verifyLoading}}"
+          disabled="{{verifyLoading || verifyCooldownSec > 0}}"
+          bindtap="handleVerifyDxnetFriend"
+        >
+          {{verifyCooldownSec > 0 ? '正在检查（' + verifyCooldownSec + 's）' : '我已接受请求'}}
+        </button>
+      </block>
+    </view>
+
+    <!-- 3. 主站同款 二维码绑定 CabinetBindingCard -->
+    <view class="card">
+      <view class="sec-head">
+        <view class="sec-icon-box"><image class="sec-ico-img" src="{{isDark ? icons.qrcodeDark : icons.qrcodeHeading}}" mode="aspectFit" /></view>
+        <text class="sec-title">二维码绑定</text>
+      </view>
+
+      <block wx:if="{{hasCabinetUserId}}">
+        <view class="bind-status-row">
+          <view class="bind-left">
+            <text class="bind-label">绑定状态</text>
+            <text class="light-pill pill-green">已绑定</text>
+          </view>
+          <button
+            class="btn-outline-red unbind-btn"
+            loading="{{bindingBusy === 'unbind'}}"
+            disabled="{{bindingBusy !== ''}}"
+            bindtap="handleUnbindCabinet"
+          >
+            <image wx:if="{{bindingBusy !== 'unbind'}}" class="btn-ico-sm" src="{{icons.linkOffRed}}" mode="aspectFit" />
+            <text>解绑</text>
+          </button>
+        </view>
+
+        <view class="card-divider"></view>
+
+        <view class="auto-update-row">
+          <view class="msh-switch-slot">
+            <switch
+              class="msh-switch-ctrl"
+              checked="{{autoUpdate}}"
+              color="#228be6"
+              disabled="{{bindingBusy !== ''}}"
+              bindchange="handleToggleAutoUpdate"
+            />
+          </view>
+          <view class="switch-copy">
+            <text class="switch-label">自动更新分数</text>
+            <text class="switch-desc">开启后会在你推分的时候自动更新成绩。谱面的 FC、FS 状态可能会有延迟。</text>
+          </view>
+        </view>
+      </block>
+
+      <block wx:else>
+        <view class="qr-input-box">
+          <image class="qr-left-ico" src="{{icons.qrcode}}" mode="aspectFit" />
+          <input
+            class="qr-text-input"
+            placeholder="粘贴二维码内容"
+            value="{{bindQrText}}"
+            disabled="{{bindingBusy === 'bind'}}"
+            bindinput="onBindQrInput"
+          />
+        </view>
+        <button
+          class="btn-primary bind-submit-btn"
+          loading="{{bindingBusy === 'bind'}}"
+          disabled="{{isAuthenticated && (!bindQrText || bindingBusy !== '')}}"
+          bindtap="handleSubmitBindQr"
+        >
+          <image wx:if="{{bindingBusy !== 'bind'}}" class="btn-ico" src="{{icons.linkWhite}}" mode="aspectFit" />
+          <text>提交绑定</text>
+        </button>
+      </block>
+    </view>
+
+    <!-- 4. 主站同款 更新查分器 ProberUpdateCard -->
+    <view class="card">
+      <view class="sec-head">
+        <view class="sec-icon-box"><image class="sec-ico-img" src="{{isDark ? icons.sendDark : icons.sendHeading}}" mode="aspectFit" /></view>
+        <text class="sec-title">更新查分器</text>
+      </view>
+
+      <!-- 水鱼面板 -->
+      <view class="prober-panel">
+        <view class="prober-head">
+          <view class="prober-link">
+            <image class="prober-logo" src="/assets/icons/prober-diving-fish.png" mode="aspectFit" />
+            <text class="prober-title">水鱼查分器</text>
+          </view>
+          <text class="light-pill {{hasDivingFish ? 'pill-teal' : 'pill-gray'}}">{{hasDivingFish ? '已配置' : '未配置'}}</text>
+        </view>
+
+        <view wx:if="{{hasDivingFish && !editingDf}}" class="prober-btn-row">
+          <button class="btn-default prober-half-btn" bindtap="beginEditDf">修改凭据</button>
+          <button
+            class="btn-outline-blue prober-half-btn"
+            loading="{{exportingTarget === 'diving-fish'}}"
+            disabled="{{exportingTarget !== ''}}"
+            data-target="diving-fish"
+            bindtap="handleExportProber"
+          >
+            更新成绩
+          </button>
+        </view>
+
+        <view wx:else class="prober-edit">
+          <view class="prober-input-shell">
+            <image class="input-left-ico" src="{{icons.key}}" mode="aspectFit" />
+            <input
+              class="prober-input-inner"
+              password
+              placeholder="输入 import token"
+              value="{{dfTokenInput}}"
+              bindinput="onDfTokenInput"
+            />
+          </view>
+          <view class="prober-btn-row">
+            <button wx:if="{{hasDivingFish}}" class="btn-default prober-half-btn" bindtap="cancelEditDf">取消</button>
+            <button
+              class="btn-outline-blue prober-half-btn"
+              loading="{{exportingTarget === 'diving-fish'}}"
+              disabled="{{isAuthenticated && (!dfTokenInput || exportingTarget !== '')}}"
+              bindtap="handleSaveAndExportDf"
+            >保存并更新</button>
+          </view>
+        </view>
+      </view>
+
+      <view class="card-divider"></view>
+
+      <!-- 落雪面板 -->
+      <view class="prober-panel">
+        <view class="prober-head">
+          <view class="prober-link">
+            <image class="prober-logo" src="/assets/icons/prober-lxns.png" mode="aspectFit" />
+            <text class="prober-title">落雪查分器</text>
+          </view>
+          <text class="light-pill {{hasLxns ? 'pill-teal' : 'pill-gray'}}">{{hasLxns ? '已配置' : '未配置'}}</text>
+        </view>
+
+        <view wx:if="{{hasLxns && !editingLxns}}" class="prober-btn-row">
+          <button class="btn-default prober-half-btn" bindtap="beginEditLxns">修改凭据</button>
+          <button
+            class="btn-outline-blue prober-half-btn"
+            loading="{{exportingTarget === 'lxns'}}"
+            disabled="{{exportingTarget !== ''}}"
+            data-target="lxns"
+            bindtap="handleExportProber"
+          >
+            更新成绩
+          </button>
+        </view>
+
+        <view wx:else class="prober-edit">
+          <view class="prober-input-shell">
+            <image class="input-left-ico" src="{{icons.key}}" mode="aspectFit" />
+            <input
+              class="prober-input-inner"
+              password
+              placeholder="输入 personal token"
+              value="{{lxnsTokenInput}}"
+              bindinput="onLxnsTokenInput"
+            />
+          </view>
+          <view class="prober-btn-row">
+            <button wx:if="{{hasLxns}}" class="btn-default prober-half-btn" bindtap="cancelEditLxns">取消</button>
+            <button
+              class="btn-outline-blue prober-half-btn"
+              loading="{{exportingTarget === 'lxns'}}"
+              disabled="{{isAuthenticated && (!lxnsTokenInput || exportingTarget !== '')}}"
+              bindtap="handleSaveAndExportLxns"
+            >保存并更新</button>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+</view>
+</view>
