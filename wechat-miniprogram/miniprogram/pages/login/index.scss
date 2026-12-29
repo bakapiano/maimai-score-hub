@@ -725,3 +725,188 @@
   color: var(--msh-blue);
   flex-shrink: 0;
 }
+
+/* 方案 1：微信原生风底部半屏已绑定账号确认弹窗 */
+.mp-sheet {
+  background: var(--msh-surface);
+  border-top-left-radius: 36rpx;
+  border-top-right-radius: 36rpx;
+  border-top: 1rpx solid var(--msh-border);
+  padding: 18rpx 36rpx calc(40rpx + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+}
+
+.mp-sheet-handle {
+  width: 72rpx;
+  height: 8rpx;
+  border-radius: 999rpx;
+  background: var(--msh-border-strong);
+  margin: 0 auto 4rpx;
+}
+
+.mp-sheet-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.mp-sheet-brand-left {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.mp-sheet-logo {
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 12rpx;
+}
+
+.mp-sheet-brand-name {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--msh-text-secondary);
+}
+
+.mp-sheet-close {
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mp-sheet-close-ico {
+  width: 34rpx;
+  height: 34rpx;
+}
+
+.mp-sheet-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+
+.mp-sheet-title {
+  font-size: 36rpx;
+  font-weight: 800;
+  color: var(--msh-text);
+  line-height: 1.25;
+}
+
+.mp-sheet-sub {
+  font-size: 25rpx;
+  color: var(--msh-dimmed);
+  line-height: 1.4;
+}
+
+.mp-sheet-account {
+  background: var(--msh-bg);
+  border: 1rpx solid var(--msh-border);
+  border-radius: 22rpx;
+  padding: 22rpx 24rpx;
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+
+.mp-sheet-avatar {
+  width: 76rpx;
+  height: 76rpx;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+
+  &.wechat {
+    background: rgba(7, 193, 96, 0.14);
+  }
+
+  &.qq {
+    background: rgba(21, 170, 191, 0.14);
+  }
+}
+
+.mp-sheet-avatar-ico {
+  width: 44rpx;
+  height: 44rpx;
+  display: block;
+}
+
+.mp-sheet-account-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+}
+
+.mp-sheet-account-name {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: var(--msh-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-sheet-account-fc {
+  font-size: 23rpx;
+  color: var(--msh-dimmed);
+  font-variant-numeric: tabular-nums;
+}
+
+.mp-sheet-pill {
+  font-size: 22rpx;
+  font-weight: 600;
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  flex-shrink: 0;
+
+  &.wechat {
+    background: rgba(7, 193, 96, 0.14);
+    color: #07c160;
+  }
+
+  &.qq {
+    background: rgba(21, 170, 191, 0.14);
+    color: #15aabf;
+  }
+}
+
+.mp-sheet-confirm {
+  width: 100% !important;
+  height: 92rpx !important;
+  line-height: 92rpx !important;
+  margin: 8rpx 0 0 !important;
+  padding: 0 !important;
+  border-radius: 18rpx !important;
+  font-size: 30rpx !important;
+  font-weight: 700 !important;
+  color: #ffffff !important;
+  border: none !important;
+
+  &.wechat {
+    background: #07c160 !important;
+  }
+
+  &.qq {
+    background: #15aabf !important;
+  }
+}
+
+.mp-sheet-confirm::after {
+  border: none;
+}
+
+.mp-sheet-cancel {
+  padding: 12rpx 0 4rpx;
+  text-align: center;
+  font-size: 26rpx;
+  font-weight: 500;
+  color: var(--msh-dimmed);
+}

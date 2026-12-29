@@ -143,7 +143,9 @@ Page({
     mpProviderLabel: getMiniProgramProviderLabel(),
     mpQuickLoading: false,
     mpBoundLabel: '',
+    mpBoundFriendCode: '',
     mpLoginTicket: '',
+    mpSheetVisible: false,
   },
 
   onLoad() {
@@ -528,6 +530,11 @@ Page({
     }, 1500) as unknown as number
   },
 
+  closeMpSheet() {
+    if (this.data.mpQuickLoading) return
+    this.setData({ mpSheetVisible: false })
+  },
+
   async checkBoundMiniProgram() {
     try {
       const code = await miniProgramLogin()
@@ -537,14 +544,23 @@ Page({
 
       if (!res.bound) {
         getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket || ''
-        this.setData({ mpBoundLabel: '', mpLoginTicket: '' })
+        this.setData({
+          mpBoundLabel: '',
+          mpBoundFriendCode: '',
+          mpLoginTicket: '',
+          mpSheetVisible: false,
+        })
         return
       }
 
       if (!res.loginTicket) return
       const label =
         res.user.displayName || res.user.username || res.user.friendCode || '已绑定账号'
-      this.setData({ mpBoundLabel: label, mpLoginTicket: res.loginTicket })
+      this.setData({
+        mpBoundLabel: label,
+        mpBoundFriendCode: res.user.friendCode || '',
+        mpLoginTicket: res.loginTicket,
+      })
 
       if (
         this.data.friendPolling ||
@@ -555,17 +571,7 @@ Page({
         return
       }
 
-      wx.showModal({
-        title: '检测到已绑定账号',
-        content: `当前${this.data.mpProviderLabel}已绑定账号「${label}」，是否直接登录？`,
-        confirmText: '立即登录',
-        cancelText: '其他账号',
-        success: (modalRes) => {
-          if (modalRes.confirm && pageActive && !getAccessToken()) {
-            void this.handleQuickMiniProgramLogin()
-          }
-        },
-      })
+      this.setData({ mpSheetVisible: true })
     } catch {
       // Silently ignore probe failures so main login flows remain unaffected.
     }
@@ -600,6 +606,7 @@ Page({
 
       if (res.bound && res.token) {
         loggedIn = true
+        this.setData({ mpSheetVisible: false })
         saveAuthTokens(res.token, res.refreshToken)
         persistLastAccount(res.user)
         const app = getApp<IAppOption>()
@@ -613,13 +620,17 @@ Page({
       }
       if (!res.bound && res.bindTicket) {
         getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket
-        this.setData({ mpBoundLabel: '', mpLoginTicket: '' })
         this.setData({
+          mpBoundLabel: '',
+          mpBoundFriendCode: '',
+          mpLoginTicket: '',
+          mpSheetVisible: false,
           errorMsg: `该${this.data.mpProviderLabel}当前未绑定主站账号，请使用上方方式登录`,
         })
       }
     } catch (err) {
       this.setData({
+        mpSheetVisible: false,
         errorMsg: err instanceof Error ? err.message : `${this.data.mpProviderLabel}登录失败`,
       })
     } finally {
