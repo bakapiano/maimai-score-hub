@@ -50,12 +50,21 @@ async function sendExportImage(
   try {
     const exp = await deps.scoreHub.getScoreExport(ctx.userOpenId, endpointPath);
     // Clean single image message (no trailing button bubble per spec!)
-    await deps.qq.replyImageWithFallback(
-      ctx,
-      exp.url,
-      exp.filename || fallbackFileName,
-      caption,
-    );
+    if (exp.mode === 'buffer') {
+      await deps.qq.replyImageByBuffer(
+        ctx,
+        exp.buffer,
+        exp.filename || fallbackFileName,
+        caption,
+      );
+    } else {
+      await deps.qq.replyImageWithFallback(
+        ctx,
+        exp.url,
+        exp.filename || fallbackFileName,
+        caption,
+      );
+    }
   } catch (err) {
     if (err instanceof ScoreHubApiError && err.status === 404) {
       await deps.qq.replyText(

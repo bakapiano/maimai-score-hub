@@ -6,12 +6,14 @@
  *   npm run smoke:dev-bot
  */
 import dns from 'node:dns';
+import net from 'node:net';
 
 import { loadConfig, loadDotEnv } from '../src/config.js';
 import { QqClient } from '../src/platform/qq-client.js';
 import { buildKeyboard, linkButton } from '../src/platform/ui.js';
 
 dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
 
 async function main(): Promise<void> {
   loadDotEnv();

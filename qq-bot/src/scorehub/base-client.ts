@@ -143,7 +143,7 @@ export class ScoreHubBaseClient {
               ? options.body
               : JSON.stringify(options.body),
       },
-      2,
+      5,
       options.timeoutMs ?? 15_000,
     );
     const text = await res.text();

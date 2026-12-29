@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test:unit": "tsx --test test/unit.test.ts",
-    "test:e2e": "tsx --test test/e2e.test.ts",
+    "test:e2e": "tsx --test \"test/e2e/**/*.e2e.test.ts\"",
+    "test:e2e:live": "tsx scripts/e2e-live-backend.ts",
     "test": "npm run test:unit && npm run test:e2e",
     "smoke:dev-bot": "tsx scripts/smoke-dev-bot.ts"
   },

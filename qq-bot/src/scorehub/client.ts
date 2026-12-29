@@ -1,4 +1,5 @@
-import { SCORE_CACHE_TTL_MS, ScoreHubBaseClient } from './base-client.js';
+import { fetchWithRetry } from '../platform/http.js';
+import { SCORE_CACHE_TTL_MS, ScoreHubApiError, ScoreHubBaseClient } from './base-client.js';
 import type {
   CabinetScoreJobResponse,
   DxnetJobResponse,
@@ -121,18 +122,47 @@ export class ScoreHubClient extends ScoreHubBaseClient {
   async getScoreExport(
     externalId: string,
     endpointPath: string,
-  ): Promise<{ mode: 'url'; url: string; filename: string }> {
+  ): Promise<
+    | { mode: 'url'; url: string; filename: string }
+    | { mode: 'buffer'; buffer: Buffer; filename: string }
+  > {
     const sep = endpointPath.includes('?') ? '&' : '?';
-    return this.authedRequest<{ mode: 'url'; url: string; filename: string }>(
-      externalId,
-      'GET',
-      `${endpointPath}${sep}format=jpg&delivery=url`,
-      { timeoutMs: 30_000 },
-    ).then((raw) => ({
-      mode: 'url' as const,
+    const session = await this.exchangeSession(externalId);
+    const fullUrl = `${this.apiBase}${endpointPath}${sep}format=jpg&delivery=url`;
+    const res = await fetchWithRetry(
+      fullUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'MaiScoreHub-QQBot/1.0',
+          Authorization: `Bearer ${session.token}`,
+        },
+      },
+      5,
+      30_000,
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new ScoreHubApiError(
+        res.status,
+        text.slice(0, 200) || `HTTP ${res.status}`,
+      );
+    }
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.startsWith('image/')) {
+      const buffer = Buffer.from(await res.arrayBuffer());
+      const ext = contentType.includes('png') ? 'png' : 'jpg';
+      return { mode: 'buffer', buffer, filename: `export.${ext}` };
+    }
+    const raw = (await res.json()) as { url?: string; filename?: string };
+    if (!raw.url) {
+      throw new ScoreHubApiError(502, 'Export response missing url');
+    }
+    return {
+      mode: 'url',
       url: raw.url,
       filename: raw.filename || 'export.jpg',
-    }));
+    };
   }
 
   async bindCabinetByQr(
