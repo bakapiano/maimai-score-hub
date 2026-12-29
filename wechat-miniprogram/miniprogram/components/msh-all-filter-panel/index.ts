@@ -1,4 +1,4 @@
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   ARTIST_ALIASES,
   CHARTER_ALIASES,
@@ -193,7 +193,7 @@ Component({
   },
 
   data: {
-    icons: ICONS,
+    icons: pickIcons(['check', 'chevronDown', 'search', 'trashRed', 'x']),
     activeTab: 'common' as SubTabKey,
     clickMode: 'include' as ClickMode,
     showModeSwitch: true,

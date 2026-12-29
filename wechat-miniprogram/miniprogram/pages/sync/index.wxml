@@ -47,9 +47,17 @@
       <view class="profile-body">
         <view class="avatar-frame">
           <image
-            class="avatar-img"
-            src="{{(isAuthenticated && avatarUrl) ? avatarUrl : '/assets/avatar-placeholder.png'}}"
+            class="avatar-img avatar-placeholder"
+            src="/assets/avatar-placeholder.png"
             mode="aspectFill"
+          />
+          <image
+            wx:if="{{isAuthenticated && avatarUrl}}"
+            class="avatar-img avatar-remote {{avatarLoaded ? 'loaded' : ''}}"
+            src="{{avatarUrl}}"
+            mode="aspectFill"
+            bindload="onAvatarLoad"
+            binderror="onAvatarError"
           />
         </view>
         <view class="profile-summary {{!isAuthenticated ? 'profile-summary-guest' : ''}}">
