@@ -139,6 +139,7 @@ Page({
     errorMsg: '',
 
     // Mini program OpenID quick login (shown only when current OpenID is bound)
+    mpProvider: getMiniProgramProvider(),
     mpProviderLabel: getMiniProgramProviderLabel(),
     mpQuickLoading: false,
     mpBoundLabel: '',

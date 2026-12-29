@@ -118,6 +118,7 @@ const ICON_SPECS = [
   ['brandGithub', 'IconBrandGithub', '#495057', 2],
   ['brandGithubDark', 'IconBrandGithub', '#e9ecef', 2],
   ['brandQqCyan', 'IconBrandQq', '#15aabf', 2],
+  ['brandWechatGreen', 'IconBrandWechat', '#07c160', 2],
   ['brandQqOrange', 'IconBrandQq', '#fd7e14', 2],
   ['users', 'IconUsers', '#495057', 2],
   ['usersDark', 'IconUsers', '#c1c2c5', 2],
