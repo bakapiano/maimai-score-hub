@@ -662,14 +662,66 @@
   color: var(--msh-dimmed);
 }
 
-.mp-bound-link-row {
-  margin-top: 12rpx;
-  padding: 14rpx 8rpx;
-  text-align: center;
+.mp-bound-footer {
+  margin-top: 24rpx;
+  padding-top: 20rpx;
+  border-top: 1rpx dashed var(--msh-border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
 }
 
-.mp-bound-link-txt {
+.mp-bound-left {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
+  flex: 1;
+}
+
+.mp-bound-badge {
+  width: 42rpx;
+  height: 42rpx;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+
+  &.wechat {
+    background: rgba(7, 193, 96, 0.12);
+  }
+
+  &.qq {
+    background: rgba(21, 170, 191, 0.12);
+  }
+}
+
+.mp-bound-ico {
+  width: 26rpx;
+  height: 26rpx;
+  display: block;
+}
+
+.mp-bound-provider {
   font-size: 24rpx;
+  color: var(--msh-dimmed);
+  flex-shrink: 0;
+}
+
+.mp-bound-name {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--msh-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mp-bound-action {
+  font-size: 24rpx;
+  font-weight: 600;
   color: var(--msh-blue);
-  line-height: 1.4;
+  flex-shrink: 0;
 }

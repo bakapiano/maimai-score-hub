@@ -246,11 +246,22 @@
         </block>
 
         <view wx:if="{{errorMsg}}" class="login-error-box">{{errorMsg}}</view>
-      </view>
 
-      <!-- 仅当检测到当前微信/QQ OpenID 已绑定时显示轻量快捷登录链接 -->
-      <view wx:if="{{mpBoundLabel}}" class="mp-bound-link-row" bindtap="handleQuickMiniProgramLogin">
-        <text class="mp-bound-link-txt">{{mpQuickLoading ? '正在登录...' : '使用已绑定的' + mpProviderLabel + '账号（' + mpBoundLabel + '）快捷登录 ›'}}</text>
+        <!-- 方案 A：仅当检测到当前微信/QQ OpenID 已绑定时，在登录卡底部虚线区展示快捷登录 -->
+        <view wx:if="{{mpBoundLabel}}" class="mp-bound-footer" bindtap="handleQuickMiniProgramLogin">
+          <view class="mp-bound-left">
+            <view class="mp-bound-badge {{mpProvider === 'qq' ? 'qq' : 'wechat'}}">
+              <image
+                class="mp-bound-ico"
+                src="{{mpProvider === 'qq' ? icons.brandQqCyan : icons.brandWechatGreen}}"
+                mode="aspectFit"
+              />
+            </view>
+            <text class="mp-bound-provider">{{mpProviderLabel}} ·</text>
+            <text class="mp-bound-name">{{mpBoundLabel}}</text>
+          </view>
+          <text class="mp-bound-action">{{mpQuickLoading ? '登录中...' : '快捷登录 ›'}}</text>
+        </view>
       </view>
 
       <!-- 主站同款 inline 使用教程入口（好友码 / 二维码） -->
