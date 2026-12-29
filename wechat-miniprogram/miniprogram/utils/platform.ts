@@ -5,6 +5,39 @@
  * tokens to `qq.` / `typeof qq` when emitting `dist/qq/`.
  */
 
+export type MiniProgramProvider = 'wechat' | 'qq'
+
+/**
+ * Replaced at build time by scripts/build-targets.cjs with 'wechat' or 'qq'.
+ */
+const BUILD_PROVIDER: string = '__MSH_MP_PROVIDER__'
+
+export function getMiniProgramProvider(): MiniProgramProvider {
+  return BUILD_PROVIDER === 'qq' ? 'qq' : 'wechat'
+}
+
+export function getMiniProgramProviderLabel(): string {
+  return getMiniProgramProvider() === 'qq' ? 'QQ' : '微信'
+}
+
+export function miniProgramLogin(timeoutMs = 10000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    wx.login({
+      timeout: timeoutMs,
+      success: (res) => {
+        if (res && res.code) {
+          resolve(res.code)
+          return
+        }
+        reject(new Error('未获取到登录凭证'))
+      },
+      fail: (err) => {
+        reject(new Error(err?.errMsg || '登录凭证获取失败'))
+      },
+    })
+  })
+}
+
 export function chooseSingleImage(
   sourceType: Array<'album' | 'camera'> = ['album', 'camera'],
 ): Promise<string | null> {

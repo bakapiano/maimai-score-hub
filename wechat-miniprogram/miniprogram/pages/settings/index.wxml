@@ -155,6 +155,22 @@
         </view>
       </view>
 
+      <block wx:if="{{mpBindingSupported}}">
+        <view class="divider"></view>
+        <view class="setting-row">
+          <view class="mp-bind-row-left">
+            <text class="row-title">{{mpProviderLabel}}账号</text>
+            <text class="mp-status-pill {{mpBound ? 'bound' : ''}}">{{mpBound ? '已绑定' : '未绑定'}}</text>
+          </view>
+          <button
+            class="{{mpBound ? 'btn-outline-red' : 'btn-default'}} row-btn"
+            loading="{{mpBindingBusy}}"
+            disabled="{{mpBindingBusy}}"
+            bindtap="handleTapMpBind"
+          >{{mpBound ? '解绑' : '绑定'}}</button>
+        </view>
+      </block>
+
       <view class="divider"></view>
 
       <!-- 退出当前账号 -->

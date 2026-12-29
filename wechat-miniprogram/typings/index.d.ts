@@ -4,5 +4,7 @@ interface IAppOption {
   globalData: {
     needRefresh: boolean
     pendingScoreTab: string
+    pendingBindTicket?: string
+    mpSilentChecked?: boolean
   }
 }

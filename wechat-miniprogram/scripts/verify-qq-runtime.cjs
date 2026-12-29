@@ -47,6 +47,10 @@ function main() {
     setClipboardData: (opts) => { opts.success && opts.success({}) },
     setNavigationBarColor: () => {},
     setTabBarStyle: () => {},
+    login: (opts) => {
+      calls.push(['login'])
+      opts.success && opts.success({ code: 'mock-qq-code' })
+    },
     showLoading: () => {},
     hideLoading: () => {},
     showModal: (opts) => { opts.success && opts.success({ confirm: false }) },
@@ -147,9 +151,20 @@ function main() {
     loadCjs(path.join(DIST_QQ, cp))
   }
 
-  // 3. Test platform.chooseSingleImage fallback directly -> must call qq.chooseImage
-  const platformMod = loadCjs(path.join(DIST_QQ, 'utils', 'platform.js'))
-  return platformMod.chooseSingleImage(['album']).then((picked) => {
+    // 3. Test platform.chooseSingleImage fallback & QQ login provider
+    const platformMod = loadCjs(path.join(DIST_QQ, 'utils', 'platform.js'))
+    if (platformMod.getMiniProgramProvider() !== 'qq') {
+      throw new Error(`Expected provider 'qq', got: ${platformMod.getMiniProgramProvider()}`)
+    }
+    return platformMod
+      .miniProgramLogin()
+      .then((code) => {
+        if (code !== 'mock-qq-code') {
+          throw new Error(`Expected QQ login code 'mock-qq-code', got: ${code}`)
+        }
+        return platformMod.chooseSingleImage(['album'])
+      })
+      .then((picked) => {
     if (picked !== '/tmp/qq-picked.png') {
       throw new Error(`Expected QQ chooseImage fallback path, got: ${picked}`)
     }

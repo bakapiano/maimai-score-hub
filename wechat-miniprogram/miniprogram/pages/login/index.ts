@@ -1,6 +1,7 @@
 import {
   createFriendLoginRequest,
   getAccessToken,
+  loginWithMiniProgram,
   loginWithPassword,
   loginWithQrCode,
   loginWithQrImage,
@@ -8,11 +9,18 @@ import {
   pollFriendLoginRequest,
   pollQrLoginAttempt,
   saveAuthTokens,
+  setMpAutoLoginPaused,
   verifyFriendLoginRequest,
 } from '../../utils/api'
 import { STORAGE_KEYS } from '../../utils/config'
 import { ICONS } from '../../utils/icons'
-import { chooseSingleImage } from '../../utils/platform'
+import { autoBindCurrentMiniProgramAfterLogin } from '../../utils/mpAuth'
+import {
+  chooseSingleImage,
+  getMiniProgramProvider,
+  getMiniProgramProviderLabel,
+  miniProgramLogin,
+} from '../../utils/platform'
 import { invalidateDataCache } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
 
@@ -125,6 +133,11 @@ Page({
     // Guide collapse
     guideExpanded: false,
     errorMsg: '',
+
+    // Mini program OpenID quick login
+    mpProviderLabel: getMiniProgramProviderLabel(),
+    mpQuickLoading: false,
+    mpBindHint: '',
   },
 
   onLoad() {
@@ -229,6 +242,7 @@ Page({
       if (res.skipAuth && res.token) {
         loggedIn = true
         saveAuthTokens(res.token, res.refreshToken)
+        void autoBindCurrentMiniProgramAfterLogin()
         invalidateDataCache()
         getApp<IAppOption>().globalData.needRefresh = true
         wx.showToast({ title: '登录成功', icon: 'success' })
@@ -275,6 +289,7 @@ Page({
         if (res.token) {
           this.stopPoll()
           saveAuthTokens(res.token, res.refreshToken)
+          void autoBindCurrentMiniProgramAfterLogin()
           invalidateDataCache()
           getApp<IAppOption>().globalData.needRefresh = true
           wx.showToast({ title: '登录成功', icon: 'success' })
@@ -373,6 +388,7 @@ Page({
     try {
       await loginWithPassword(account, pwdPassword, pwdIdentifier)
       loggedIn = true
+      void autoBindCurrentMiniProgramAfterLogin()
       invalidateDataCache()
       getApp<IAppOption>().globalData.needRefresh = true
       this.setData({ pwdPassword: '' })
@@ -443,6 +459,7 @@ Page({
   handleQrResult(res: { kind: 'fast'; token: string; refreshToken?: string } | { kind: 'async'; attemptId: string }) {
     if (res.kind === 'fast' && res.token) {
       saveAuthTokens(res.token, res.refreshToken)
+      void autoBindCurrentMiniProgramAfterLogin()
       invalidateDataCache()
       getApp<IAppOption>().globalData.needRefresh = true
       this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
@@ -467,6 +484,7 @@ Page({
         const res = await pollQrLoginAttempt(attemptId)
         if (res.status === 'matched' && res.token) {
           saveAuthTokens(res.token, res.refreshToken)
+          void autoBindCurrentMiniProgramAfterLogin()
           invalidateDataCache()
           getApp<IAppOption>().globalData.needRefresh = true
           this.setData({ qrStatusText: '登录成功，正在跳转...', qrText: '' })
@@ -493,6 +511,46 @@ Page({
         this.pollQrAttempt(attemptId, tries + 1)
       }
     }, 1500) as unknown as number
+  },
+
+  async handleQuickMiniProgramLogin() {
+    if (this.data.mpQuickLoading) return
+    this.stopPoll()
+    setMpAutoLoginPaused(false)
+    this.setData({ mpQuickLoading: true, errorMsg: '', mpBindHint: '' })
+    let loggedIn = false
+    try {
+      const code = await miniProgramLogin()
+      const provider = getMiniProgramProvider()
+      const res = await loginWithMiniProgram(provider, code)
+      if (res.bound && res.token) {
+        loggedIn = true
+        saveAuthTokens(res.token, res.refreshToken)
+        persistLastAccount(res.user)
+        const app = getApp<IAppOption>()
+        app.globalData.pendingBindTicket = ''
+        app.globalData.mpSilentChecked = true
+        app.globalData.needRefresh = true
+        invalidateDataCache()
+        wx.showToast({ title: '登录成功', icon: 'success' })
+        wx.switchTab({ url: '/pages/sync/index' })
+        return
+      }
+      if (!res.bound && res.bindTicket) {
+        getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket
+        this.setData({
+          mpBindHint: `该${this.data.mpProviderLabel}暂未绑定主站账号，请先用上方好友码、二维码或密码登录一次，登录成功后将自动绑定。`,
+        })
+      }
+    } catch (err) {
+      this.setData({
+        errorMsg: err instanceof Error ? err.message : `${this.data.mpProviderLabel}登录失败`,
+      })
+    } finally {
+      if (!loggedIn) {
+        this.setData({ mpQuickLoading: false })
+      }
+    }
   },
 
   /* ---------- Tutorial Modal (1:1 RegisterSteps.tsx) ---------- */

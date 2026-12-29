@@ -418,3 +418,24 @@
   display: block;
   flex-shrink: 0;
 }
+
+.mp-bind-row-left {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
+}
+
+.mp-status-pill {
+  font-size: 21rpx;
+  font-weight: 600;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  background: var(--msh-surface-subtle);
+  color: var(--msh-dimmed);
+}
+
+.mp-status-pill.bound {
+  background: rgba(18, 184, 134, 0.14);
+  color: #0ca678;
+}

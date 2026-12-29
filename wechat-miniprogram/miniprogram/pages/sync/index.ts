@@ -6,6 +6,7 @@ import {
   createDxnetScoreJob,
   fetchDxnetRecentStats,
   fetchScoreHistoryCalendar,
+  getAccessToken,
   getActiveCabinetScoreJob,
   getActiveDxnetScoreJob,
   getCabinetScoreJob,
@@ -25,6 +26,7 @@ import {
 } from '../../utils/errorMessages'
 import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
+import { trySilentMiniProgramLogin } from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
@@ -261,7 +263,12 @@ Page({
 
   async loadState(force: boolean) {
     try {
-      const snap = await loadAppData(force)
+      let effectiveForce = force
+      if (!getAccessToken() && !getApp<IAppOption>().globalData.mpSilentChecked) {
+        const loggedIn = await trySilentMiniProgramLogin()
+        if (loggedIn) effectiveForce = true
+      }
+      const snap = await loadAppData(effectiveForce)
       if (!snap.isAuthenticated) {
         this.setData({
           loading: false,

@@ -40,11 +40,32 @@ export function getRefreshToken(): string {
   return typeof token === 'string' ? token : ''
 }
 
+export function isMpAutoLoginPaused(): boolean {
+  try {
+    return wx.getStorageSync(STORAGE_KEYS.MP_AUTO_LOGIN_PAUSED) === true
+  } catch {
+    return false
+  }
+}
+
+export function setMpAutoLoginPaused(paused: boolean): void {
+  try {
+    if (paused) {
+      wx.setStorageSync(STORAGE_KEYS.MP_AUTO_LOGIN_PAUSED, true)
+    } else {
+      wx.removeStorageSync(STORAGE_KEYS.MP_AUTO_LOGIN_PAUSED)
+    }
+  } catch {
+    // ignore storage error
+  }
+}
+
 export function saveAuthTokens(token: string, refreshToken?: string | null): void {
   wx.setStorageSync(STORAGE_KEYS.ACCESS_TOKEN, token)
   if (refreshToken) {
     wx.setStorageSync(STORAGE_KEYS.REFRESH_TOKEN, refreshToken)
   }
+  setMpAutoLoginPaused(false)
 }
 
 export function persistLastAccount(user?: { friendCode?: string | null; username?: string | null }): void {
@@ -284,6 +305,81 @@ export async function verifyFriendLoginRequest(jobId: string): Promise<FriendLog
     `/auth/login-requests/${encodeURIComponent(jobId)}/verify`,
     { method: 'POST', auth: false },
   )
+}
+
+export interface MiniProgramLoginBoundResponse {
+  bound: true
+  provider: 'wechat' | 'qq'
+  token: string
+  refreshToken?: string
+  user: UserProfile
+}
+
+export interface MiniProgramLoginUnboundResponse {
+  bound: false
+  provider: 'wechat' | 'qq'
+  bindTicket: string
+}
+
+export type MiniProgramLoginResponse =
+  | MiniProgramLoginBoundResponse
+  | MiniProgramLoginUnboundResponse
+
+export interface MiniProgramBindingSummary {
+  bound: boolean
+  boundAt: string | null
+}
+
+export interface MiniProgramBindingsResponse {
+  wechat: MiniProgramBindingSummary
+  qq: MiniProgramBindingSummary
+}
+
+export async function loginWithMiniProgram(
+  provider: 'wechat' | 'qq',
+  code: string,
+): Promise<MiniProgramLoginResponse> {
+  return request<MiniProgramLoginResponse>('/auth/miniprogram/login', {
+    method: 'POST',
+    data: { provider, code },
+    auth: false,
+    timeout: 15000,
+  })
+}
+
+export async function getMiniProgramBindings(): Promise<MiniProgramBindingsResponse> {
+  return request<MiniProgramBindingsResponse>('/me/miniprogram-bindings', {
+    method: 'GET',
+  })
+}
+
+export async function bindMiniProgramIdentity(body: {
+  bindTicket?: string
+  provider?: 'wechat' | 'qq'
+  code?: string
+  replace?: boolean
+}): Promise<{ ok: true; provider: 'wechat' | 'qq'; bindings: MiniProgramBindingsResponse }> {
+  return request<{
+    ok: true
+    provider: 'wechat' | 'qq'
+    bindings: MiniProgramBindingsResponse
+  }>('/me/miniprogram-bindings', {
+    method: 'POST',
+    data: body as unknown as Record<string, unknown>,
+    timeout: 15000,
+  })
+}
+
+export async function unbindMiniProgramIdentity(
+  provider: 'wechat' | 'qq',
+): Promise<{ ok: true; provider: 'wechat' | 'qq'; bindings: MiniProgramBindingsResponse }> {
+  return request<{
+    ok: true
+    provider: 'wechat' | 'qq'
+    bindings: MiniProgramBindingsResponse
+  }>(`/me/miniprogram-bindings/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function logoutSession(): Promise<void> {

@@ -267,6 +267,7 @@ function buildTarget(target) {
         charset: 'utf8',
       })
       let js = transformed.code
+      js = js.replace(/(['"])__MSH_MP_PROVIDER__\1/g, `'${target}'`)
       if (target === 'qq') {
         js = rewriteWxToQqInJs(js)
       }

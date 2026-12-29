@@ -16,6 +16,7 @@ export const STORAGE_KEYS = {
   THEME_PREF: 'msh_theme_pref',
   HISTORY_SETTINGS: 'msh_history_settings_v1',
   VERSION_FILTER: 'msh_version_filter_v1',
+  MP_AUTO_LOGIN_PAUSED: 'msh_mp_auto_login_paused',
 } as const
 
 export function getApiBaseUrl(): string {

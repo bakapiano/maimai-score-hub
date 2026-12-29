@@ -1,17 +1,27 @@
 import {
+  ApiError,
+  bindMiniProgramIdentity,
   changeStatsCardState,
   clearNonSessionCache,
   deleteMyAccount,
+  getMiniProgramBindings,
   getStatsCardState,
   listMySessions,
   logoutSession,
   persistLastAccount,
   revokeMySession,
   revokeOtherMySessions,
+  setMpAutoLoginPaused,
+  unbindMiniProgramIdentity,
   updateMyPassword,
 } from '../../utils/api'
 import { DEFAULT_WEB_ORIGIN, STORAGE_KEYS } from '../../utils/config'
 import { ICONS } from '../../utils/icons'
+import {
+  getMiniProgramProvider,
+  getMiniProgramProviderLabel,
+  miniProgramLogin,
+} from '../../utils/platform'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import {
   applyNavigationBarTheme,
@@ -82,6 +92,12 @@ Page({
     clearingCache: false,
     dangerExpanded: false,
     deletingAccount: false,
+
+    // Mini Program binding
+    mpProviderLabel: getMiniProgramProviderLabel(),
+    mpBindingSupported: false,
+    mpBound: false,
+    mpBindingBusy: false,
   },
 
   onShow() {
@@ -129,6 +145,84 @@ Page({
     })
 
     void this.fetchSessions()
+    void this.fetchMiniProgramBinding()
+  },
+
+  async fetchMiniProgramBinding() {
+    try {
+      const provider = getMiniProgramProvider()
+      const res = await getMiniProgramBindings()
+      this.setData({
+        mpBindingSupported: true,
+        mpBound: Boolean(res[provider]?.bound),
+      })
+    } catch {
+      this.setData({ mpBindingSupported: false })
+    }
+  },
+
+  async handleBindMiniProgram(replace = false) {
+    if (this.data.mpBindingBusy) return
+    this.setData({ mpBindingBusy: true })
+    try {
+      const provider = getMiniProgramProvider()
+      const code = await miniProgramLogin()
+      const res = await bindMiniProgramIdentity({ provider, code, replace })
+      this.setData({ mpBound: Boolean(res.bindings[provider]?.bound) })
+      wx.showToast({ title: `已绑定${this.data.mpProviderLabel}账号`, icon: 'success' })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && !replace) {
+        this.setData({ mpBindingBusy: false })
+        wx.showModal({
+          title: `改绑${this.data.mpProviderLabel}账号`,
+          content: `当前${this.data.mpProviderLabel}已绑定其他主站账号，是否改绑到当前账号？`,
+          success: (res) => {
+            if (res.confirm) {
+              void this.handleBindMiniProgram(true)
+            }
+          },
+        })
+        return
+      }
+      wx.showToast({
+        title: err instanceof Error ? err.message : '绑定失败',
+        icon: 'none',
+      })
+    } finally {
+      this.setData({ mpBindingBusy: false })
+    }
+  },
+
+  handleTapMpBind() {
+    if (this.data.mpBound) {
+      this.handleUnbindMiniProgram()
+    } else {
+      void this.handleBindMiniProgram(false)
+    }
+  },
+
+  handleUnbindMiniProgram() {
+    wx.showModal({
+      title: `解绑${this.data.mpProviderLabel}账号`,
+      content: `解绑后下次需使用好友码、二维码或密码登录，确定继续？`,
+      success: async (res) => {
+        if (!res.confirm) return
+        this.setData({ mpBindingBusy: true })
+        try {
+          const provider = getMiniProgramProvider()
+          const result = await unbindMiniProgramIdentity(provider)
+          this.setData({ mpBound: Boolean(result.bindings[provider]?.bound) })
+          wx.showToast({ title: '已解绑', icon: 'success' })
+        } catch (err) {
+          wx.showToast({
+            title: err instanceof Error ? err.message : '解绑失败',
+            icon: 'none',
+          })
+        } finally {
+          this.setData({ mpBindingBusy: false })
+        }
+      },
+    })
   },
 
   async fetchSessions() {
@@ -368,9 +462,12 @@ Page({
       content: '退出后需重新登录以同步最新成绩，确定继续？',
       success: async (res) => {
         if (!res.confirm) return
+        setMpAutoLoginPaused(true)
         await logoutSession()
         invalidateDataCache()
-        getApp<IAppOption>().globalData.needRefresh = true
+        const app = getApp<IAppOption>()
+        app.globalData.needRefresh = true
+        app.globalData.mpSilentChecked = true
         wx.reLaunch({ url: '/pages/sync/index' })
       },
     })

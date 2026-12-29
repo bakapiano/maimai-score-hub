@@ -248,6 +248,19 @@
         <view wx:if="{{errorMsg}}" class="login-error-box">{{errorMsg}}</view>
       </view>
 
+      <!-- 微信 / QQ 一键登录（已绑定直进，未绑定提示先走主站登录并自动绑定） -->
+      <view class="mp-quick-wrap">
+        <button
+          class="btn-default mp-quick-btn"
+          loading="{{mpQuickLoading}}"
+          disabled="{{mpQuickLoading}}"
+          bindtap="handleQuickMiniProgramLogin"
+        >
+          <text>{{mpProviderLabel}}一键登录</text>
+        </button>
+        <view wx:if="{{mpBindHint}}" class="mp-bind-hint">{{mpBindHint}}</view>
+      </view>
+
       <!-- 主站同款 inline 使用教程入口（好友码 / 二维码） -->
       <view wx:if="{{showGuide}}" class="guide-inline-row" bindtap="openGuideModal">
         <image class="guide-book-ico" src="{{icons.bookBlue}}" mode="aspectFit" />
