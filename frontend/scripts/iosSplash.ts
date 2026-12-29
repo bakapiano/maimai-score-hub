@@ -12,10 +12,10 @@ export const IOS_SPLASH_CONFIG = {
   lightBackground: "#ffffff",
   darkBackground: "#1a1b1e",
   padding: 0.75,
-  sourceImageRelativePath: "public/ios-splash-logo.png",
+  sourceImageRelativePath: "public/pwa-512x512.png",
   pngQuality: 90,
   pngCompressionLevel: 9,
-  schemaVersion: 2,
+  schemaVersion: 3,
 } as const;
 
 export type IosSplashLinkDescriptor = {
