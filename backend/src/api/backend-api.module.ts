@@ -19,6 +19,7 @@ import { AndroidWorkflowModule } from '../modules/android-workflow/android-workf
 import { AndroidAppReleaseController } from './public/android-app-release.controller';
 import { AndroidAppReleaseModule } from '../modules/android-app-release/android-app-release.module';
 import { AuthController } from './auth/auth.controller';
+import { MiniProgramAuthController } from './auth/mini-program-auth.controller';
 import { PasskeyAuthController } from './auth/passkey-auth.controller';
 import { AuthModule } from '../modules/auth/auth.module';
 import { AutoUpdateModule } from '../modules/auto-update/auto-update.module';
@@ -29,6 +30,7 @@ import { CoverCatalogController } from './catalog/cover-catalog.controller';
 import { CoverModule } from '../modules/cover/cover.module';
 import { JobModule } from '../modules/job/job.module';
 import { MeController } from './me/me.controller';
+import { MeMiniProgramController } from './me/me-mini-program.controller';
 import { MePasskeysController } from './me/me-passkeys.controller';
 import { MeSessionsController } from './me/me-sessions.controller';
 import { MeCabinetScoreJobsController } from './me/me-cabinet-score-jobs.controller';
@@ -95,11 +97,13 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     MeStatsCardController,
     PublicStatsCardController,
     AuthController,
+    MiniProgramAuthController,
     OAuthController,
     AndroidAppReleaseController,
     AndroidWorkflowController,
     PasskeyAuthController,
     MeController,
+    MeMiniProgramController,
     MePasskeysController,
     MeSessionsController,
     MeCabinetScoreJobsController,

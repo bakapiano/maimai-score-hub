@@ -160,3 +160,45 @@ export type PasskeyAuthenticationVerifyBody = z.infer<
 export type RefreshTokenBody = z.infer<typeof RefreshTokenBodySchema>;
 export type RefreshTokenResponse = z.infer<typeof RefreshTokenResponseSchema>;
 export type LogoutBody = z.infer<typeof LogoutBodySchema>;
+
+export const MiniProgramProviderSchema = z.enum(["wechat", "qq"]);
+
+export const MiniProgramLoginBodySchema = z.object({
+  provider: MiniProgramProviderSchema,
+  code: z.string().trim().min(1).max(256),
+});
+
+export const MiniProgramBindBodySchema = z
+  .object({
+    bindTicket: z.string().trim().min(16).max(128).optional(),
+    provider: MiniProgramProviderSchema.optional(),
+    code: z.string().trim().min(1).max(256).optional(),
+    replace: z.boolean().optional(),
+  })
+  .refine((b) => Boolean(b.bindTicket) !== Boolean(b.provider && b.code), {
+    message: "Provide either bindTicket or provider + code",
+  });
+
+export const MiniProgramProviderParamSchema = z.object({
+  provider: MiniProgramProviderSchema,
+});
+
+export const MiniProgramBindingSummarySchema = z.object({
+  bound: z.boolean(),
+  boundAt: z.string().nullable(),
+});
+
+export const MiniProgramBindingsResponseSchema = z.object({
+  wechat: MiniProgramBindingSummarySchema,
+  qq: MiniProgramBindingSummarySchema,
+});
+
+export type MiniProgramProvider = z.infer<typeof MiniProgramProviderSchema>;
+export type MiniProgramLoginBody = z.infer<typeof MiniProgramLoginBodySchema>;
+export type MiniProgramBindBody = z.infer<typeof MiniProgramBindBodySchema>;
+export type MiniProgramBindingSummary = z.infer<
+  typeof MiniProgramBindingSummarySchema
+>;
+export type MiniProgramBindingsResponse = z.infer<
+  typeof MiniProgramBindingsResponseSchema
+>;

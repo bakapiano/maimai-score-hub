@@ -143,6 +143,32 @@ export const passkeyCredentials = pgTable(
   ],
 );
 
+export type MiniProgramProviderRow = 'wechat' | 'qq';
+
+export const miniProgramIdentities = pgTable(
+  'mini_program_identities',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    provider: text('provider').$type<MiniProgramProviderRow>().notNull(),
+    openid: text('openid').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('mini_program_identities_provider_openid_key').on(
+      t.provider,
+      t.openid,
+    ),
+    uniqueIndex('mini_program_identities_user_provider_key').on(
+      t.userId,
+      t.provider,
+    ),
+  ],
+);
+
 export type QrLoginStatus =
   | 'pending'
   | 'adding_rival'
