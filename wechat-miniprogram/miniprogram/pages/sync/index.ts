@@ -1,4 +1,5 @@
 import {
+  ApiError,
   bindCabinetByText,
   createCabinetScoreJobByImage,
   createCabinetScoreJobByText,
@@ -11,7 +12,10 @@ import {
   getActiveDxnetScoreJob,
   getCabinetScoreJob,
   getDxnetScoreJob,
+  pollFriendLoginRequest,
+  pollQrLoginAttempt,
   recognizeScoreOcrImage,
+  saveAuthTokens,
   triggerProberExport,
   unbindCabinet,
   updateMyProfile,
@@ -27,6 +31,16 @@ import {
 import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
 import {
+  clearAllPendingLogins,
+  clearPendingFriendLogin,
+  clearPendingQrLogin,
+  readPendingFriendLogin,
+  readPendingQrLogin,
+  updatePendingFriendLogin,
+} from '../../utils/loginTaskCache'
+import {
+  autoBindCurrentMiniProgramAfterLogin,
+  consumeLaunchBoundPromptSuccess,
   dismissLaunchBoundPrompt,
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
@@ -97,6 +111,8 @@ function readStoredAllDiffs(): boolean {
 let friendWaitTimer: number | null = null
 let verifyCooldownTimer: number | null = null
 let syncPageActive = false
+let resumedPendingTaskKey = ''
+let pendingResumeInFlight = false
 
 function getRatingGradient(rating: number): string {
   if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
@@ -239,7 +255,117 @@ Page({
     if (force) app.globalData.needRefresh = false
     void this.loadState(force)
     if (!getAccessToken()) {
-      void this.checkLaunchMpPrompt()
+      void this.resumePendingLoginOrCheckMpPrompt()
+    } else {
+      resumedPendingTaskKey = ''
+    }
+  },
+
+  async resumePendingLoginOrCheckMpPrompt() {
+    if (pendingResumeInFlight || getAccessToken()) return
+    pendingResumeInFlight = true
+    try {
+      const pendingFriend = readPendingFriendLogin()
+      if (pendingFriend) {
+        const taskKey = `friend:${pendingFriend.jobId}`
+        let shouldCheckPrompt = false
+        try {
+          const res = await pollFriendLoginRequest(pendingFriend.jobId)
+          if (getAccessToken()) return
+          if (res.token) {
+            clearAllPendingLogins()
+            resumedPendingTaskKey = ''
+            saveAuthTokens(res.token, res.refreshToken)
+            consumeLaunchBoundPromptSuccess()
+            void autoBindCurrentMiniProgramAfterLogin()
+            invalidateDataCache()
+            wx.showToast({ title: '登录成功', icon: 'success' })
+            await this.loadState(true)
+            return
+          }
+          const stage = String(res.job?.stage || '')
+          const status = String(res.job?.status || res.status || '')
+          const botCode = String(res.job?.botUserFriendCode || pendingFriend.botFriendCode || '')
+          if (status === 'failed' || status === 'canceled') {
+            clearPendingFriendLogin()
+            resumedPendingTaskKey = ''
+            shouldCheckPrompt = true
+          } else {
+            updatePendingFriendLogin(pendingFriend.jobId, {
+              botFriendCode: botCode,
+              stage,
+              status,
+            })
+            if (syncPageActive && resumedPendingTaskKey !== taskKey) {
+              resumedPendingTaskKey = taskKey
+              wx.navigateTo({ url: '/pages/login/index' })
+            }
+            return
+          }
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+            clearPendingFriendLogin()
+            resumedPendingTaskKey = ''
+            shouldCheckPrompt = true
+          } else {
+            if (syncPageActive && resumedPendingTaskKey !== taskKey) {
+              resumedPendingTaskKey = taskKey
+              wx.navigateTo({ url: '/pages/login/index' })
+            }
+            return
+          }
+        }
+        if (!shouldCheckPrompt) return
+      }
+
+      const pendingQr = readPendingQrLogin()
+      if (pendingQr) {
+        const taskKey = `qr:${pendingQr.attemptId}`
+        let shouldCheckPrompt = false
+        try {
+          const res = await pollQrLoginAttempt(pendingQr.attemptId)
+          if (getAccessToken()) return
+          if (res.status === 'matched' && res.token) {
+            clearAllPendingLogins()
+            resumedPendingTaskKey = ''
+            saveAuthTokens(res.token, res.refreshToken)
+            consumeLaunchBoundPromptSuccess()
+            void autoBindCurrentMiniProgramAfterLogin()
+            invalidateDataCache()
+            wx.showToast({ title: '登录成功', icon: 'success' })
+            await this.loadState(true)
+            return
+          }
+          if (res.status === 'failed') {
+            clearPendingQrLogin()
+            resumedPendingTaskKey = ''
+            shouldCheckPrompt = true
+          } else {
+            if (syncPageActive && resumedPendingTaskKey !== taskKey) {
+              resumedPendingTaskKey = taskKey
+              wx.navigateTo({ url: '/pages/login/index' })
+            }
+            return
+          }
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+            clearPendingQrLogin()
+            resumedPendingTaskKey = ''
+            shouldCheckPrompt = true
+          } else {
+            if (syncPageActive && resumedPendingTaskKey !== taskKey) {
+              resumedPendingTaskKey = taskKey
+              wx.navigateTo({ url: '/pages/login/index' })
+            }
+            return
+          }
+        }
+        if (!shouldCheckPrompt) return
+      }
+
+      await this.checkLaunchMpPrompt()
+    } finally {
+      pendingResumeInFlight = false
     }
   },
 
