@@ -5,7 +5,7 @@ import {
   saveAuthTokens,
   setMpAutoLoginPaused,
 } from '../../utils/api'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import { consumeLaunchBoundPromptSuccess } from '../../utils/mpAuth'
 import {
   getMiniProgramProvider,
@@ -43,7 +43,7 @@ Component({
   },
 
   data: {
-    icons: ICONS,
+    icons: pickIcons(['brandQqCyan', 'brandWechatGreen', 'x', 'xDark']),
     mpProvider: getMiniProgramProvider(),
     mpProviderLabel: getMiniProgramProviderLabel(),
     loading: false,

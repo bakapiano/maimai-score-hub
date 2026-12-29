@@ -161,6 +161,36 @@ describe('ObservabilityIngestService (analytics, logs & external APIs)', () => {
       'frontend',
       'browser',
     );
+    const mpRes = service.recordAnalyticsEvents(
+      [
+        {
+          eventName: 'page_view',
+          routeTemplate: '/sync',
+          displayMode: 'wechat_miniprogram',
+          sessionId: 'mp-1',
+        },
+        {
+          eventName: 'score_sync_start',
+          routeTemplate: '/sync',
+          source: 'frontend',
+          displayMode: 'qq_miniprogram',
+          sessionId: 'mp-2',
+        },
+      ],
+      null,
+    );
+    expect(mpRes).toEqual({ accepted: 2 });
+    expect(dau.recordPageView).toHaveBeenCalledWith(
+      '/sync',
+      'anon:mp-1',
+      'wechat_miniprogram',
+    );
+    expect(dau.recordFeatureEvent).toHaveBeenCalledWith(
+      'score_sync_start',
+      'anon:mp-2',
+      'frontend',
+      'qq_miniprogram',
+    );
     expect(dau.recordActiveUser).toHaveBeenCalledWith(
       'score',
       '123456789012345',

@@ -196,19 +196,38 @@
 }
 
 .avatar-frame {
+  position: relative;
   width: 156rpx;
   height: 156rpx;
   border-radius: 12rpx;
   overflow: hidden;
   background: var(--msh-surface-subtle);
   flex-shrink: 0;
-  align-self: center;
+  align-self: flex-start;
 }
 
 .avatar-img {
-  width: 100%;
-  height: 100%;
+  width: 156rpx;
+  height: 156rpx;
   display: block;
+}
+
+.avatar-placeholder {
+  position: relative;
+  z-index: 1;
+}
+
+.avatar-remote {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease-out;
+
+  &.loaded {
+    opacity: 1;
+  }
 }
 
 .profile-summary {

@@ -16,11 +16,16 @@ import {
   currentBusinessDayKey,
   initialCalendarRange,
 } from '../../utils/history'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   dismissLaunchBoundPrompt,
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
+import {
+  recordPageLoad,
+  trackPageView,
+  trackScoreTabDwell,
+} from '../../utils/observability'
 import {
   BadgeFilter,
   computeSummaryPayload,
@@ -58,7 +63,7 @@ import {
   ScoreViewSortBy,
 } from '../../utils/scoreView'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
-import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
+import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import {
   EnrichedScoreItem,
   MusicRow,
@@ -91,7 +96,7 @@ interface GridTileItem {
   plateBadgeExceeded: boolean
   todoScoreLabel: string
   todoStatusAsset: string
-  detailItem: EnrichedScoreItem
+  detailLevel: number
 }
 
 interface DetailSectionView {
@@ -252,6 +257,8 @@ const DEFAULT_COLUMNS: ColumnVisState = {
 
 const PAGE_SIZE_OPTIONS = [12, 24, 60, 120]
 let scoresPageActive = false
+let scoresTabEnteredAt = 0
+let scoresFirstLoadReported = false
 
 function formatShortTruncated(scoreNum: number, decimals: number): string {
   const factor = Math.pow(10, Math.max(0, Math.min(4, decimals)))
@@ -407,13 +414,70 @@ let aliasCatalog: Record<string, string[]> = {}
 let historyDayCache: Record<string, ScoreChangeItem[]> = {}
 let levelSectionFilters: Record<string, BadgeFilter | null> = {}
 
+let scoresLastLoadedRevision = -1
+let scoresAllIndexRevision = -1
+let scoresAllFilterMetaPushedRev = -1
+let scoresAllCategoriesCache: string[] = []
+let scoresAllVersionsCache: Array<{ value: string; label: string }> = []
+let scoresAllArtistsCache: string[] = []
+let scoresAllChartersCache: string[] = []
+let scoresLastLevelSig = ''
+let scoresLastVersionSig = ''
+let scoresLastAllSig = ''
+let scoresOptionsInitialized = false
+let scoresTabDeferredToken = 0
+
+function scheduleAfterPaint(fn: () => void): void {
+  const wxAny = wx as unknown as { nextTick?: (cb: () => void) => void }
+  if (typeof wxAny.nextTick === 'function') {
+    wxAny.nextTick(fn)
+  } else {
+    setTimeout(fn, 0)
+  }
+}
+
 Page({
   data: {
     themeClass: '',
     isDark: false,
     loading: true,
     activeTab: 'best' as ScoreTabKey,
-    icons: ICONS,
+    icons: pickIcons([
+      'arrowDownBlue',
+      'arrowUpBlue',
+      'bookmark',
+      'calendar',
+      'calendarDark',
+      'checkBlue',
+      'chevronDown',
+      'chevronDownBlue',
+      'chevronLeft',
+      'chevronLeftBlue',
+      'chevronRight',
+      'chevronRightBlue',
+      'cornerDownLeftBlue',
+      'download',
+      'downloadDark',
+      'filter',
+      'filterBlue',
+      'filterDark',
+      'layoutGrid',
+      'layoutGridDark',
+      'rectangle',
+      'rectangleDark',
+      'selector',
+      'settings',
+      'settingsDark',
+      'share',
+      'sparklesBlue',
+      'table',
+      'tableDark',
+      'trashRed',
+      'trophyDimmed',
+      'x',
+      'xDark',
+      'xRed',
+    ]),
 
     // Shared export preview
     isAuthenticated: false,
@@ -551,22 +615,30 @@ Page({
 
   onShow() {
     scoresPageActive = true
+    scoresTabEnteredAt = Date.now()
+    trackPageView('/scores')
     const themeClass = resolveThemeClass()
-    this.setData({ themeClass, isDark: themeClass === 'theme-dark' })
+    const isDark = themeClass === 'theme-dark' || (themeClass === '' && resolveIsDark())
+    if (this.data.themeClass !== themeClass || this.data.isDark !== (themeClass === 'theme-dark')) {
+      this.setData({ themeClass, isDark: themeClass === 'theme-dark' })
+    }
     applyNavigationBarTheme()
-    const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
-    if (tb) tb.setData({ selected: 1, hidden: false, isDark: themeClass === 'theme-dark' })
+    syncCustomTabBar(this, 1, isDark)
 
     const app = getApp<IAppOption>()
+    let tabChanged = false
     if (app.globalData.pendingScoreTab) {
       const targetTab = app.globalData.pendingScoreTab as ScoreTabKey
       app.globalData.pendingScoreTab = ''
-      this.setData({ activeTab: targetTab })
+      if (targetTab !== this.data.activeTab) {
+        this.setData({ activeTab: targetTab })
+        tabChanged = true
+      }
     }
 
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
-    void this.loadAll(force)
+    void this.loadAll(force, tabChanged)
     if (!getAccessToken()) {
       void this.checkLaunchMpPrompt()
     }
@@ -574,10 +646,18 @@ Page({
 
   onHide() {
     scoresPageActive = false
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, Date.now() - scoresTabEnteredAt)
+      scoresTabEnteredAt = 0
+    }
   },
 
   onUnload() {
     scoresPageActive = false
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, Date.now() - scoresTabEnteredAt)
+      scoresTabEnteredAt = 0
+    }
   },
 
   async checkLaunchMpPrompt() {
@@ -619,13 +699,41 @@ Page({
     wx.stopPullDownRefresh()
   },
 
-  async loadAll(force: boolean) {
+  async loadAll(force: boolean, tabChanged = false) {
+    const t0 = Date.now()
+    if (!force && scoresLastLoadedRevision !== -1 && scoresOptionsInitialized) {
+      const quickSnap = await loadAppData(false)
+      if (!scoresFirstLoadReported) {
+        scoresFirstLoadReported = true
+        recordPageLoad('/scores', Date.now() - t0)
+      }
+      if (quickSnap.revision === scoresLastLoadedRevision) {
+        if (tabChanged) {
+          this.refreshCurrentSubTab()
+        }
+        return
+      }
+    }
     this.setData({ loading: allEnriched.length === 0 })
     try {
       const snap = await loadAppData(force)
+      if (!scoresFirstLoadReported) {
+        scoresFirstLoadReported = true
+        recordPageLoad('/scores', Date.now() - t0)
+      }
+      if (!force && scoresLastLoadedRevision === snap.revision && scoresOptionsInitialized) {
+        if (this.data.loading) this.setData({ loading: false })
+        if (tabChanged) this.refreshCurrentSubTab()
+        return
+      }
+
       if (!snap.isAuthenticated) {
         historyDayCache = {}
       }
+      scoresLastLoadedRevision = snap.revision
+      scoresLastLevelSig = ''
+      scoresLastVersionSig = ''
+      scoresLastAllSig = ''
       allEnriched = snap.enrichedScores
       musicCatalog = snap.musicMap
       aliasCatalog = snap.aliasMap
@@ -634,55 +742,11 @@ Page({
         scoreByKey[allEnriched[i].key] = allEnriched[i]
       }
 
-      // Build unified rows (all catalog charts incl. Utage + user scores) for AllScoresTab
-      const unified: EnrichedScoreItem[] = []
-      const evalRows: ScoreViewEvalRow[] = []
-      const consumed: Record<string, boolean> = {}
-      const catSet: Record<string, boolean> = {}
-      const verSet: Record<string, boolean> = {}
-      const artistSet: Record<string, boolean> = {}
-      const charterSet: Record<string, boolean> = {}
-      const mIds = Object.keys(musicCatalog)
-      for (let i = 0; i < mIds.length; i++) {
-        const m = musicCatalog[mIds[i]]
-        if (!m) continue
-        if (m.category) catSet[m.category] = true
-        if (m.version) verSet[m.version] = true
-        if (m.artist && m.artist.trim() && m.artist.trim() !== '-') artistSet[m.artist.trim()] = true
-        const isUtageMusic =
-          m.category === '宴会場' ||
-          m.category === '宴会场' ||
-          String(m.type || '').toUpperCase() === 'UTAGE' ||
-          Number(m.id) >= 100000
-        const charts = m.charts || []
-        for (let ci = 0; ci < charts.length; ci++) {
-          const c = charts[ci]
-          if (!c || (!c.level && c.detailLevel == null)) continue
-          const chName = typeof c.charter === 'string' ? c.charter.trim() : ''
-          if (chName && chName !== '-') charterSet[chName] = true
-          const chartIndex = isUtageMusic ? 10 : ci
-          const k = `${m.id}_${chartIndex}`
-          consumed[k] = true
-          const item = buildFallbackDetailItem(m, m.id, chartIndex, scoreByKey[k])
-          unified.push(item)
-          evalRows.push(buildScoreViewEvalRow(item, m, c))
-        }
-      }
-      for (let i = 0; i < allEnriched.length; i++) {
-        const s = allEnriched[i]
-        if (consumed[s.key]) continue
-        unified.push(s)
-        evalRows.push(buildScoreViewEvalRow(s))
-      }
-      allUnifiedRows = unified.length > 0 ? unified : [...allEnriched]
-      allEvalRows = evalRows.length > 0 ? evalRows : allEnriched.map((s) => buildScoreViewEvalRow(s))
-
-      const allAvailableCategories = Object.keys(catSet).sort()
-      const allAvailableVersions = Object.keys(verSet)
-        .sort((a, b) => getVersionSortIndex(a) - getVersionSortIndex(b))
-        .map((v) => ({ value: v, label: getVersionDisplayName(v) }))
-      const allAvailableArtists = Object.keys(artistSet).sort((a, b) => a.localeCompare(b))
-      const allAvailableCharters = Object.keys(charterSet).sort((a, b) => a.localeCompare(b))
+      // Lazy-build AllScores index only when entering 'all' tab or opening filter panel.
+      allUnifiedRows = []
+      allEvalRows = []
+      scoresAllIndexRevision = -1
+      scoresAllFilterMetaPushedRev = -1
 
       const rawP = snap.profile?.profile
       const b50 = snap.b50
@@ -693,10 +757,6 @@ Page({
         isAuthenticated: snap.isAuthenticated,
         allSavedViews: snap.isAuthenticated ? this.data.allSavedViews : [],
         displayRating,
-        allAvailableCategories,
-        allAvailableVersions,
-        allAvailableArtists,
-        allAvailableCharters,
         newSum: b50.newSum,
         oldSum: b50.oldSum,
         newRangeText:
@@ -709,6 +769,7 @@ Page({
 
       this.initLevelOptions()
       this.initVersionOptions()
+      scoresOptionsInitialized = true
       this.refreshCurrentSubTab()
 
       if (snap.isAuthenticated) {
@@ -721,11 +782,76 @@ Page({
     }
   },
 
+  ensureAllScoresIndex() {
+    if (scoresAllIndexRevision === scoresLastLoadedRevision && allEvalRows.length > 0) {
+      return
+    }
+    const unified: EnrichedScoreItem[] = []
+    const evalRows: ScoreViewEvalRow[] = []
+    const consumed: Record<string, boolean> = {}
+    const catSet: Record<string, boolean> = {}
+    const verSet: Record<string, boolean> = {}
+    const artistSet: Record<string, boolean> = {}
+    const charterSet: Record<string, boolean> = {}
+    const mIds = Object.keys(musicCatalog)
+    for (let i = 0; i < mIds.length; i++) {
+      const m = musicCatalog[mIds[i]]
+      if (!m) continue
+      if (m.category) catSet[m.category] = true
+      if (m.version) verSet[m.version] = true
+      if (m.artist && m.artist.trim() && m.artist.trim() !== '-') artistSet[m.artist.trim()] = true
+      const isUtageMusic =
+        m.category === '宴会場' ||
+        m.category === '宴会场' ||
+        String(m.type || '').toUpperCase() === 'UTAGE' ||
+        Number(m.id) >= 100000
+      const charts = m.charts || []
+      for (let ci = 0; ci < charts.length; ci++) {
+        const c = charts[ci]
+        if (!c || (!c.level && c.detailLevel == null)) continue
+        const chName = typeof c.charter === 'string' ? c.charter.trim() : ''
+        if (chName && chName !== '-') charterSet[chName] = true
+        const chartIndex = isUtageMusic ? 10 : ci
+        const k = `${m.id}_${chartIndex}`
+        consumed[k] = true
+        const item = buildFallbackDetailItem(m, m.id, chartIndex, scoreByKey[k])
+        unified.push(item)
+        evalRows.push(buildScoreViewEvalRow(item, m, c))
+      }
+    }
+    for (let i = 0; i < allEnriched.length; i++) {
+      const s = allEnriched[i]
+      if (consumed[s.key]) continue
+      unified.push(s)
+      evalRows.push(buildScoreViewEvalRow(s))
+    }
+    allUnifiedRows = unified.length > 0 ? unified : [...allEnriched]
+    allEvalRows = evalRows.length > 0 ? evalRows : allEnriched.map((s) => buildScoreViewEvalRow(s))
+    scoresAllCategoriesCache = Object.keys(catSet).sort()
+    scoresAllVersionsCache = Object.keys(verSet)
+      .sort((a, b) => getVersionSortIndex(a) - getVersionSortIndex(b))
+      .map((v) => ({ value: v, label: getVersionDisplayName(v) }))
+    scoresAllArtistsCache = Object.keys(artistSet).sort((a, b) => a.localeCompare(b))
+    scoresAllChartersCache = Object.keys(charterSet).sort((a, b) => a.localeCompare(b))
+    scoresAllIndexRevision = scoresLastLoadedRevision
+  },
+
   onTapScoreTab(e: WechatMiniprogram.BaseEvent) {
     const tab = e.currentTarget.dataset.tab as ScoreTabKey
     if (!tab || tab === this.data.activeTab) return
-    this.setData({ activeTab: tab, exportedImagePath: '' })
-    this.refreshCurrentSubTab()
+    const now = Date.now()
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, now - scoresTabEnteredAt)
+    }
+    scoresTabEnteredAt = now
+    const patch: Record<string, unknown> = { activeTab: tab }
+    if (this.data.exportedImagePath) patch.exportedImagePath = ''
+    this.setData(patch)
+    const token = ++scoresTabDeferredToken
+    scheduleAfterPaint(() => {
+      if (token !== scoresTabDeferredToken) return
+      this.refreshCurrentSubTab()
+    })
   },
 
   refreshCurrentSubTab() {
@@ -889,13 +1015,21 @@ Page({
   rebuildLevelView() {
     const lvl = this.data.selectedLevel
     if (!lvl) {
-      this.setData({ levelSections: [], levelSummary: null })
+      if (this.data.levelSections.length > 0 || this.data.levelSummary !== null) {
+        this.setData({ levelSections: [], levelSummary: null })
+      }
+      scoresLastLevelSig = ''
       return
     }
     const minVal = this.data.levelScoreMin.trim() ? Number(this.data.levelScoreMin) : null
     const maxVal = this.data.levelScoreMax.trim() ? Number(this.data.levelScoreMax) : null
     const decimals = this.data.levelScoreDecimals
     const pageFilter = this.data.levelPageFilter
+    const sig = `${scoresLastLoadedRevision}|${lvl}|${minVal ?? ''}|${maxVal ?? ''}|${decimals}|${pageFilter ?? ''}|${JSON.stringify(levelSectionFilters)}`
+    if (sig === scoresLastLevelSig && this.data.levelSections.length > 0) {
+      return
+    }
+    scoresLastLevelSig = sig
 
     const detailMap: Record<string, GridTileItem[]> = {}
     const allTiles: GridTileItem[] = []
@@ -912,7 +1046,6 @@ Page({
         if (maxVal !== null && Number.isFinite(maxVal) && scoreNum > maxVal) return
 
         const dKey = typeof c.detailLevel === 'number' ? c.detailLevel.toFixed(1) : lvl
-        const detailItem = buildFallbackDetailItem(m, m.id, chartIndex, sc)
         const tile: GridTileItem = {
           key,
           musicId: m.id,
@@ -935,7 +1068,7 @@ Page({
           plateBadgeExceeded: false,
           todoScoreLabel: '',
           todoStatusAsset: '',
-          detailItem,
+          detailLevel: typeof c.detailLevel === 'number' ? c.detailLevel : 0,
         }
         allTiles.push(tile)
         if (!detailMap[dKey]) detailMap[dKey] = []
@@ -1108,7 +1241,10 @@ Page({
   rebuildVersionView() {
     const vKey = this.data.selectedVersionKey
     if (!vKey) {
-      this.setData({ versionSections: [], currentVersionMeta: null })
+      if (this.data.versionSections.length > 0 || this.data.currentVersionMeta !== null) {
+        this.setData({ versionSections: [], currentVersionMeta: null })
+      }
+      scoresLastVersionSig = ''
       return
     }
     const meta = getVersionVisualMeta(vKey)
@@ -1116,6 +1252,13 @@ Page({
     const effectivePlan: PlatePlan = availablePlans.includes(this.data.platePlan)
       ? this.data.platePlan
       : availablePlans[0]
+    const showAll = this.data.showAllLevels
+    const hideDone = this.data.hideCompleted
+    const sig = `${scoresLastLoadedRevision}|${vKey}|${effectivePlan}|${showAll ? 1 : 0}|${hideDone ? 1 : 0}`
+    if (sig === scoresLastVersionSig && this.data.currentVersionMeta !== null) {
+      return
+    }
+    scoresLastVersionSig = sig
 
     const allEntries = this.getVersionEntries(vKey)
     const planButtons: PlanButtonView[] = availablePlans.map((plan) => {
@@ -1144,8 +1287,6 @@ Page({
     const earned = totalCount > 0 && remainCount === 0
     const pct = totalCount > 0 ? (completedCount / totalCount) * 100 : 0
 
-    const showAll = this.data.showAllLevels
-    const hideDone = this.data.hideCompleted
     const levelMapAll: Record<string, GridTileItem[]> = {}
     const levelMapVis: Record<string, GridTileItem[]> = {}
 
@@ -1155,7 +1296,9 @@ Page({
       const badge = completed ? getCompletedPlateTileBadge(en.sc, effectivePlan) : null
       const todoScore = !completed ? getUncompletedScoreLabel(en.sc, effectivePlan) : null
       const todoStatus = !completed ? getUncompletedStatusBadge(en.sc, effectivePlan) : null
-      const detailItem = buildFallbackDetailItem(en.music, en.music.id, en.chartIndex, en.sc)
+      const chartDetailLevel = en.music.charts?.[en.chartIndex]?.detailLevel
+      const detailLevel =
+        en.sc?.detailLevel ?? (typeof chartDetailLevel === 'number' ? chartDetailLevel : 0)
       const tile: GridTileItem = {
         key: `${en.music.id}_${en.chartIndex}`,
         musicId: en.music.id,
@@ -1178,7 +1321,7 @@ Page({
         plateBadgeExceeded: badge?.exceeded ?? false,
         todoScoreLabel: todoScore || '',
         todoStatusAsset: todoStatus?.asset || '',
-        detailItem,
+        detailLevel,
       }
       if (!levelMapAll[en.levelKey]) levelMapAll[en.levelKey] = []
       levelMapAll[en.levelKey].push(tile)
@@ -1197,9 +1340,7 @@ Page({
         key: lKey,
         levelKey: lKey,
         count: levelMapVis[lKey].length,
-        items: levelMapVis[lKey].sort(
-          (a, b) => b.detailItem.detailLevel - a.detailItem.detailLevel,
-        ),
+        items: levelMapVis[lKey].sort((a, b) => b.detailLevel - a.detailLevel),
       }))
 
     this.setData({
@@ -1701,7 +1842,22 @@ Page({
   },
 
   onToggleAllFilterPanel() {
-    this.setData({ allFilterOpen: !this.data.allFilterOpen })
+    const nextOpen = !this.data.allFilterOpen
+    if (nextOpen) {
+      this.ensureAllScoresIndex()
+      if (scoresAllFilterMetaPushedRev !== scoresLastLoadedRevision) {
+        scoresAllFilterMetaPushedRev = scoresLastLoadedRevision
+        this.setData({
+          allFilterOpen: true,
+          allAvailableCategories: scoresAllCategoriesCache,
+          allAvailableVersions: scoresAllVersionsCache,
+          allAvailableArtists: scoresAllArtistsCache,
+          allAvailableCharters: scoresAllChartersCache,
+        })
+        return
+      }
+    }
+    this.setData({ allFilterOpen: nextOpen })
   },
 
   onAllFilterChange(e: WechatMiniprogram.CustomEvent<{ filter: ScoreViewFilter }>) {
@@ -1764,9 +1920,17 @@ Page({
   },
 
   rebuildAllScoresView(resetPage: boolean) {
+    this.ensureAllScoresIndex()
     const f = this.data.allFilter
     const sortBy = this.data.allSortBy as ScoreViewSortBy
     const sortOrder = this.data.allSortAsc ? 'asc' : 'desc'
+    const pageSize = this.data.allPageSize
+    const targetPage = resetPage ? 1 : this.data.allPage
+    const sig = `${scoresLastLoadedRevision}|${sortBy}|${sortOrder}|${pageSize}|${targetPage}|${this.data.allFilterJson || JSON.stringify(f)}`
+    if (sig === scoresLastAllSig && this.data.allPageItems.length > 0) {
+      return
+    }
+    scoresLastAllSig = sig
 
     const evalRes = evaluateScoreView(allEvalRows, f, {
       aliasMap: aliasCatalog,
@@ -1775,7 +1939,6 @@ Page({
     })
 
     const filtered = evalRes.items
-    const pageSize = this.data.allPageSize
     const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
     const page = resetPage ? 1 : Math.min(this.data.allPage, totalPages)
     const start = (page - 1) * pageSize
@@ -1983,8 +2146,21 @@ Page({
     this.setData({ selectedScore: item, detailVisible: true })
   },
 
+  resolveDetailItemByKey(key: string): EnrichedScoreItem | null {
+    if (!key) return null
+    if (scoreByKey[key]) return scoreByKey[key]
+    const sep = key.lastIndexOf('_')
+    if (sep <= 0) return null
+    const musicId = key.slice(0, sep)
+    const chartIndex = Number(key.slice(sep + 1))
+    if (!Number.isFinite(chartIndex)) return null
+    return buildFallbackDetailItem(musicCatalog[musicId], musicId, chartIndex, scoreByKey[key])
+  },
+
   onTapTile(e: WechatMiniprogram.BaseEvent) {
-    const item = e.currentTarget.dataset.item as EnrichedScoreItem
+    const direct = e.currentTarget.dataset.item as EnrichedScoreItem | undefined
+    const key = String(e.currentTarget.dataset.key || '')
+    const item = direct || this.resolveDetailItemByKey(key)
     if (!item) return
     this.setData({ selectedScore: item, detailVisible: true })
   },

@@ -1,5 +1,4 @@
-import { ICONS } from '../utils/icons'
-import { resolveThemeClass } from '../utils/theme'
+import { resolveIsDark } from '../utils/theme'
 
 const TAB_PATHS = [
   '/pages/sync/index',
@@ -11,20 +10,22 @@ Component({
   data: {
     selected: 0,
     hidden: false,
-    isDark: false,
-    icons: ICONS,
+    isDark: resolveIsDark(),
   },
 
   lifetimes: {
     attached(this: WechatMiniprogram.Component.TrivialInstance) {
-      const tc = resolveThemeClass()
-      this.setData({ isDark: tc === 'theme-dark' })
+      const nextDark = resolveIsDark()
+      if (this.data.isDark !== nextDark) {
+        this.setData({ isDark: nextDark })
+      }
     },
   },
 
   methods: {
-    onSwitchTab(e: WechatMiniprogram.BaseEvent) {
+    onSwitchTab(this: WechatMiniprogram.Component.TrivialInstance, e: WechatMiniprogram.BaseEvent) {
       const idx = Number(e.currentTarget.dataset.index)
+      if (idx === this.data.selected) return
       const url = TAB_PATHS[idx]
       if (!url) return
       wx.switchTab({ url })

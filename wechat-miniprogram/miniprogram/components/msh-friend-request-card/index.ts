@@ -1,5 +1,5 @@
 import { formatFriendRequestSentAt } from '../../utils/errorMessages'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 
 const FRIEND_REQUEST_WAIT_SECONDS = 5 * 60
 const VERIFY_COOLDOWN_SECONDS = 5
@@ -56,7 +56,7 @@ Component({
     },
   },
   data: {
-    icons: { infoCircleBlue: ICONS.infoCircleBlue },
+    icons: pickIcons(['infoCircleBlue']),
     sentAtText: '',
     createdAtText: '',
     timeLeft: 0,

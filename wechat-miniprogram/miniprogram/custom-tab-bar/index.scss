@@ -8,6 +8,11 @@
   border-top: 1rpx solid #e9ecef;
   padding-bottom: env(safe-area-inset-bottom);
   box-sizing: border-box;
+  transform: translateZ(0);
+}
+
+.ctb-root.is-hidden {
+  display: none;
 }
 
 .ctb-root.is-dark {
@@ -40,10 +45,59 @@
   color: #909296;
 }
 
+/* Pre-mounted stacked PNG icon layers: zero src-swap decode blink */
+.ctb-ico-wrap {
+  position: relative;
+  width: 44rpx;
+  height: 44rpx;
+}
+
 .ctb-ico {
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 44rpx;
   height: 44rpx;
   display: block;
+  opacity: 0;
+}
+
+.ctb-ico-light {
+  opacity: 1;
+}
+
+.ctb-root.is-dark .ctb-ico-light {
+  opacity: 0;
+}
+.ctb-root.is-dark .ctb-ico-dark {
+  opacity: 1;
+}
+
+.ctb-item.active-sync .ctb-ico-light,
+.ctb-item.active-scores .ctb-ico-light,
+.ctb-item.active-settings .ctb-ico-light,
+.ctb-root.is-dark .ctb-item.active-sync .ctb-ico-dark,
+.ctb-root.is-dark .ctb-item.active-scores .ctb-ico-dark,
+.ctb-root.is-dark .ctb-item.active-settings .ctb-ico-dark {
+  opacity: 0;
+}
+
+.ctb-item.active-sync .ctb-ico-active-light,
+.ctb-item.active-scores .ctb-ico-active-light,
+.ctb-item.active-settings .ctb-ico-active-light {
+  opacity: 1;
+}
+
+.ctb-root.is-dark .ctb-item.active-sync .ctb-ico-active-light,
+.ctb-root.is-dark .ctb-item.active-scores .ctb-ico-active-light,
+.ctb-root.is-dark .ctb-item.active-settings .ctb-ico-active-light {
+  opacity: 0;
+}
+
+.ctb-root.is-dark .ctb-item.active-sync .ctb-ico-active-dark,
+.ctb-root.is-dark .ctb-item.active-scores .ctb-ico-active-dark,
+.ctb-root.is-dark .ctb-item.active-settings .ctb-ico-active-dark {
+  opacity: 1;
 }
 
 .ctb-txt {

@@ -1,5 +1,5 @@
 import { buildHeatmapGrid, HeatmapWeekView } from '../../utils/history'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import { ScoreHistoryDayOption } from '../../utils/types'
 
 Component({
@@ -41,7 +41,7 @@ Component({
     pageOffset: 0,
     canPageEarlier: false,
     canPageNewer: false,
-    icons: ICONS,
+    icons: pickIcons(['chevronLeft', 'chevronRight']),
   },
 
   observers: {

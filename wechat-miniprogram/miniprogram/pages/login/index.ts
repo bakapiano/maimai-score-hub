@@ -15,7 +15,7 @@ import {
   verifyFriendLoginRequest,
 } from '../../utils/api'
 import { STORAGE_KEYS } from '../../utils/config'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   clearAllPendingLogins,
   clearPendingFriendLogin,
@@ -32,6 +32,7 @@ import {
   getCachedBoundPrompt,
   probeMiniProgramBoundOnLaunch,
 } from '../../utils/mpAuth'
+import { trackPageView } from '../../utils/observability'
 import {
   chooseSingleImage,
   getMiniProgramProvider,
@@ -119,7 +120,29 @@ Page({
   data: {
     themeClass: '',
     isDark: false,
-    icons: ICONS,
+    icons: pickIcons([
+      'bookBlue',
+      'brandQqCyan',
+      'brandWechatGreen',
+      'chevronLeft',
+      'chevronRight',
+      'chevronRightBlue',
+      'id',
+      'idWhite',
+      'loginWhite',
+      'password',
+      'qrcode',
+      'qrcodeWhite',
+      'robot',
+      'robotWhite',
+      'send',
+      'sendWhite',
+      'uploadBlue',
+      'user',
+      'userWhite',
+      'x',
+      'xDark',
+    ]),
     activeTab: 'friendCode' as LoginTab,
     showGuide: true,
     guideTitle: '好友码使用教程',
@@ -179,6 +202,7 @@ Page({
 
   onShow() {
     pageActive = true
+    trackPageView('/login')
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
