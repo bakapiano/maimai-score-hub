@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -73,11 +75,22 @@ function makeHarness(options?: {
     ),
   };
 
+  const redisCounts = new Map<string, number>();
   const redis = {
     key: jest.fn((name: string) => `maimai:${name}`),
     getJson: jest.fn(async (k: string) => redisStore.get(k) ?? null),
     setJson: jest.fn(async (k: string, v: unknown) => {
       redisStore.set(k, v);
+    }),
+    getDelJson: jest.fn(async (k: string) => {
+      const val = redisStore.get(k) ?? null;
+      redisStore.delete(k);
+      return val;
+    }),
+    incrementWithExpiry: jest.fn(async (k: string) => {
+      const next = (redisCounts.get(k) ?? 0) + 1;
+      redisCounts.set(k, next);
+      return next;
     }),
     del: jest.fn(async (k: string) => {
       redisStore.delete(k);
@@ -125,6 +138,7 @@ function makeHarness(options?: {
     pg,
     redis,
     redisStore,
+    redisCounts,
     users,
     sessions,
     inserted,
@@ -168,6 +182,7 @@ describe('MiniProgramAuthService', () => {
         id: USER_A,
         friendCode: '123456789012345',
         username: 'bakapiano',
+        displayName: 'bakapiano',
       },
     });
     expect(sessions.createSession).toHaveBeenCalledWith(
@@ -320,5 +335,107 @@ describe('MiniProgramAuthService', () => {
         qq: { bound: false, boundAt: null },
       },
     });
+  });
+
+  it('returns loginTicket without creating a session when checkOnly=true and bound', async () => {
+    mockFetchJson({ openid: 'wx-openid-check' });
+    const { service, redis, redisStore, sessions } = makeHarness({
+      selectQueue: [[{ id: 'id-1', userId: USER_A }]],
+    });
+
+    const res = await service.loginWithCode(
+      'wechat',
+      'js-code-check-1',
+      { userAgent: 'WeChat' },
+      { checkOnly: true, clientIp: '127.0.0.1' },
+    );
+
+    expect(res.bound).toBe(true);
+    if (res.bound && 'loginTicket' in res && res.loginTicket) {
+      expect(res.loginTicket.length).toBeGreaterThanOrEqual(20);
+      expect(res.user.displayName).toBe('bakapiano');
+      expect(redis.setJson).toHaveBeenCalledWith(
+        `maimai:mp:login:${res.loginTicket}`,
+        { provider: 'wechat', userId: USER_A },
+        { ttlSeconds: 300 },
+      );
+      expect(redisStore.has(`maimai:mp:login:${res.loginTicket}`)).toBe(true);
+    } else {
+      throw new Error('Expected bound checkOnly response with loginTicket');
+    }
+    expect(sessions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('consumes loginTicket once and rejects reuse', async () => {
+    const { service, redisStore, sessions } = makeHarness();
+    redisStore.set('maimai:mp:login:login-ticket-1234567890', {
+      provider: 'wechat',
+      userId: USER_A,
+    });
+
+    const first = await service.loginWithTicket(
+      'login-ticket-1234567890',
+      { userAgent: 'WeChat' },
+      '127.0.0.1',
+    );
+    expect(first.bound).toBe(true);
+    expect(first.token).toBe('jwt-token');
+    expect(sessions.createSession).toHaveBeenCalledTimes(1);
+
+    await expect(
+      service.loginWithTicket('login-ticket-1234567890'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('returns bindTicket when checkOnly=true and unbound', async () => {
+    mockFetchJson({ openid: 'wx-openid-check-unbound' });
+    const { service, sessions } = makeHarness({ selectQueue: [[]] });
+
+    const res = await service.loginWithCode(
+      'wechat',
+      'js-code-unbound-1',
+      {},
+      { checkOnly: true },
+    );
+
+    expect(res.bound).toBe(false);
+    if (!res.bound) {
+      expect(res.bindTicket.length).toBeGreaterThanOrEqual(20);
+    }
+    expect(sessions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed code locally without calling upstream fetch', async () => {
+    const fetchSpy = jest.fn();
+    global.fetch = fetchSpy as unknown as typeof fetch;
+    const { service } = makeHarness();
+
+    await expect(service.loginWithCode('wechat', 'bad code!')).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.loginWithCode('wechat', 'ab')).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rate-limits public login requests per IP with HTTP 429 before calling fetch', async () => {
+    const fetchSpy = jest.fn();
+    global.fetch = fetchSpy as unknown as typeof fetch;
+    const { service, redis } = makeHarness();
+    redis.incrementWithExpiry.mockResolvedValueOnce(21);
+
+    await expect(
+      service.loginWithCode(
+        'wechat',
+        'valid-code-12345',
+        {},
+        { clientIp: '203.0.113.10' },
+      ),
+    ).rejects.toMatchObject({
+      status: HttpStatus.TOO_MANY_REQUESTS,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(HttpException).toBeDefined();
   });
 });

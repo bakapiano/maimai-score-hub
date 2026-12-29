@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -10,10 +12,11 @@ import { ConfigService } from '@nestjs/config';
 import type {
   MiniProgramBindBody,
   MiniProgramBindingsResponse,
+  MiniProgramLoginBody,
   MiniProgramProvider,
 } from '@maimai-score-hub/shared';
 import { and, eq } from 'drizzle-orm';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { isEntityId, newEntityId } from '../../../common/pg/ids';
 import { PgService } from '../../../common/pg/pg.service';
@@ -24,11 +27,19 @@ import type { UserRecord } from '../../users/user.types';
 import { AuthSessionService, type SessionMeta } from './auth-session.service';
 
 const BIND_TICKET_TTL_SECONDS = 15 * 60;
+const LOGIN_TICKET_TTL_SECONDS = 5 * 60;
+const PUBLIC_LOGIN_RATE_LIMIT = 20;
+const CODE_FORMAT_RE = /^[A-Za-z0-9_.-]{6,128}$/;
 const UPSTREAM_TIMEOUT_MS = 10_000;
 
 type BindTicketPayload = {
   provider: MiniProgramProvider;
   openid: string;
+};
+
+type LoginTicketPayload = {
+  provider: MiniProgramProvider;
+  userId: string;
 };
 
 type Code2SessionResponse = {
@@ -91,11 +102,55 @@ export class MiniProgramAuthService {
     return this.redis.key(`mp:bind:${ticket}`);
   }
 
+  private loginTicketKey(ticket: string): string {
+    return this.redis.key(`mp:login:${ticket}`);
+  }
+
+  private async enforcePublicRateLimit(clientIp: string): Promise<void> {
+    const ipHash = createHash('sha256')
+      .update(clientIp || 'unknown')
+      .digest('hex')
+      .slice(0, 24);
+    const bucket = Math.floor(Date.now() / 60_000);
+    const count = await this.redis.incrementWithExpiry(
+      this.redis.key(`rate:mp:login:${ipHash}:${bucket}`),
+      120,
+    );
+    if (count > PUBLIC_LOGIN_RATE_LIMIT) {
+      throw new HttpException(
+        {
+          code: 'MINIPROGRAM_RATE_LIMITED',
+          message: '请求过于频繁，请稍后再试',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private formatPublicUser(user: UserRecord) {
+    const profileName =
+      (user.profile as { username?: string | null } | null)?.username?.trim() ||
+      null;
+    const displayName = user.username?.trim() || profileName || user.friendCode;
+    return {
+      id: user.id,
+      friendCode: user.friendCode,
+      username: user.username ?? null,
+      displayName,
+    };
+  }
+
   protected async exchangeCodeForOpenId(
     provider: MiniProgramProvider,
     code: string,
   ): Promise<string> {
     const { appId, appSecret, endpoint } = this.getProviderConfig(provider);
+    if (!CODE_FORMAT_RE.test(code)) {
+      throw new BadRequestException({
+        code: 'MINIPROGRAM_CODE_INVALID',
+        message: '登录凭证无效或已过期，请重试',
+      });
+    }
     const url = new URL(endpoint);
     url.searchParams.set('appid', appId);
     url.searchParams.set('secret', appSecret);
@@ -154,11 +209,84 @@ export class MiniProgramAuthService {
     return data.openid;
   }
 
+  async handleLoginRequest(
+    body: MiniProgramLoginBody,
+    ctx: { userAgent?: string | null; clientIp?: string } = {},
+  ) {
+    if (body.loginTicket) {
+      return this.loginWithTicket(
+        body.loginTicket,
+        { userAgent: ctx.userAgent ?? null },
+        ctx.clientIp,
+      );
+    }
+    if (body.provider && body.code) {
+      return this.loginWithCode(
+        body.provider,
+        body.code,
+        { userAgent: ctx.userAgent ?? null },
+        { checkOnly: body.checkOnly, clientIp: ctx.clientIp },
+      );
+    }
+    throw new BadRequestException('Provide either loginTicket or provider + code');
+  }
+
+  async loginWithTicket(
+    loginTicket: string,
+    meta: SessionMeta = {},
+    clientIp?: string,
+  ) {
+    if (clientIp) {
+      await this.enforcePublicRateLimit(clientIp);
+    }
+    const cached = await this.redis.getDelJson<LoginTicketPayload>(
+      this.loginTicketKey(loginTicket),
+    );
+    if (!cached?.provider || !cached?.userId) {
+      throw new BadRequestException({
+        code: 'LOGIN_TICKET_EXPIRED',
+        message: '快捷登录凭证已过期，请重试',
+      });
+    }
+
+    let user: UserRecord | null = null;
+    try {
+      user = await this.users.getById(cached.userId);
+    } catch (err) {
+      if (!(err instanceof NotFoundException)) {
+        throw err;
+      }
+    }
+    if (!user) {
+      throw new BadRequestException({
+        code: 'LOGIN_TICKET_EXPIRED',
+        message: '快捷登录凭证已过期，请重试',
+      });
+    }
+
+    const session = await this.sessions.createSession(
+      user.id,
+      user.friendCode,
+      meta,
+    );
+    return {
+      bound: true as const,
+      provider: cached.provider,
+      token: session.token,
+      refreshToken: session.refreshToken,
+      user: this.formatPublicUser(user),
+    };
+  }
+
   async loginWithCode(
     provider: MiniProgramProvider,
     code: string,
     meta: SessionMeta = {},
+    options: { checkOnly?: boolean; clientIp?: string } = {},
   ) {
+    if (options.clientIp) {
+      await this.enforcePublicRateLimit(options.clientIp);
+    }
     const openid = await this.exchangeCodeForOpenId(provider, code);
     const [identity] = await this.pg.db
       .select({
@@ -184,6 +312,20 @@ export class MiniProgramAuthService {
         }
       }
       if (user) {
+        if (options.checkOnly) {
+          const loginTicket = randomBytes(24).toString('base64url');
+          await this.redis.setJson(
+            this.loginTicketKey(loginTicket),
+            { provider, userId: user.id } satisfies LoginTicketPayload,
+            { ttlSeconds: LOGIN_TICKET_TTL_SECONDS },
+          );
+          return {
+            bound: true as const,
+            provider,
+            loginTicket,
+            user: this.formatPublicUser(user),
+          };
+        }
         const session = await this.sessions.createSession(
           user.id,
           user.friendCode,
@@ -194,11 +336,7 @@ export class MiniProgramAuthService {
           provider,
           token: session.token,
           refreshToken: session.refreshToken,
-          user: {
-            id: user.id,
-            friendCode: user.friendCode,
-            username: user.username ?? null,
-          },
+          user: this.formatPublicUser(user),
         };
       }
     }

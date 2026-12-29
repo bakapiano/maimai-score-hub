@@ -19,8 +19,10 @@ export class MiniProgramAuthController {
     @Body(new ZodValidationPipe(MiniProgramLoginBodySchema))
     body: MiniProgramLoginBody,
   ) {
-    return this.miniProgramAuth.loginWithCode(body.provider, body.code, {
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    return this.miniProgramAuth.handleLoginRequest(body, {
       userAgent: req.headers['user-agent'] ?? null,
+      clientIp,
     });
   }
 }

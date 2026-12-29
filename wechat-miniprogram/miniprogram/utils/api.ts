@@ -312,7 +312,14 @@ export interface MiniProgramLoginBoundResponse {
   provider: 'wechat' | 'qq'
   token: string
   refreshToken?: string
-  user: UserProfile
+  user: UserProfile & { displayName?: string | null }
+}
+
+export interface MiniProgramLoginCheckBoundResponse {
+  bound: true
+  provider: 'wechat' | 'qq'
+  loginTicket: string
+  user: UserProfile & { displayName?: string | null }
 }
 
 export interface MiniProgramLoginUnboundResponse {
@@ -323,6 +330,10 @@ export interface MiniProgramLoginUnboundResponse {
 
 export type MiniProgramLoginResponse =
   | MiniProgramLoginBoundResponse
+  | MiniProgramLoginUnboundResponse
+
+export type MiniProgramLoginCheckResponse =
+  | MiniProgramLoginCheckBoundResponse
   | MiniProgramLoginUnboundResponse
 
 export interface MiniProgramBindingSummary {
@@ -342,6 +353,29 @@ export async function loginWithMiniProgram(
   return request<MiniProgramLoginResponse>('/auth/miniprogram/login', {
     method: 'POST',
     data: { provider, code },
+    auth: false,
+    timeout: 15000,
+  })
+}
+
+export async function checkMiniProgramLogin(
+  provider: 'wechat' | 'qq',
+  code: string,
+): Promise<MiniProgramLoginCheckResponse> {
+  return request<MiniProgramLoginCheckResponse>('/auth/miniprogram/login', {
+    method: 'POST',
+    data: { provider, code, checkOnly: true },
+    auth: false,
+    timeout: 15000,
+  })
+}
+
+export async function loginWithMiniProgramTicket(
+  loginTicket: string,
+): Promise<MiniProgramLoginBoundResponse> {
+  return request<MiniProgramLoginBoundResponse>('/auth/miniprogram/login', {
+    method: 'POST',
+    data: { loginTicket },
     auth: false,
     timeout: 15000,
   })

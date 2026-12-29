@@ -248,17 +248,9 @@
         <view wx:if="{{errorMsg}}" class="login-error-box">{{errorMsg}}</view>
       </view>
 
-      <!-- 微信 / QQ 一键登录（已绑定直进，未绑定提示先走主站登录并自动绑定） -->
-      <view class="mp-quick-wrap">
-        <button
-          class="btn-default mp-quick-btn"
-          loading="{{mpQuickLoading}}"
-          disabled="{{mpQuickLoading}}"
-          bindtap="handleQuickMiniProgramLogin"
-        >
-          <text>{{mpProviderLabel}}一键登录</text>
-        </button>
-        <view wx:if="{{mpBindHint}}" class="mp-bind-hint">{{mpBindHint}}</view>
+      <!-- 仅当检测到当前微信/QQ OpenID 已绑定时显示轻量快捷登录链接 -->
+      <view wx:if="{{mpBoundLabel}}" class="mp-bound-link-row" bindtap="handleQuickMiniProgramLogin">
+        <text class="mp-bound-link-txt">{{mpQuickLoading ? '正在登录...' : '使用已绑定的' + mpProviderLabel + '账号（' + mpBoundLabel + '）快捷登录 ›'}}</text>
       </view>
 
       <!-- 主站同款 inline 使用教程入口（好友码 / 二维码） -->
