@@ -472,30 +472,6 @@ Page({
   },
 
   recomputeStatusView() {
-    if (!this.data.isAuthenticated) {
-      this.setData({
-        selectedSyncing: false,
-        statusColor: 'gray',
-        statusState: 'idle',
-        statusSymbol: '↻',
-        statusLabel: '未登录',
-        statusBadge: '',
-        statusText: '登录后即可同步最新成绩',
-        syncActionLabel: '开始同步',
-        syncActionDisabled: false,
-        showProgress: false,
-        progressTitle: '',
-        progressPercent: 0,
-        hasDiffBadges: false,
-        progressDiffBadges: [],
-        dxnetStatusError: '',
-        dxnetFriendLimitAlert: false,
-        cabinetStatusError: '',
-        showFriendAcceptanceAlert: false,
-      })
-      return
-    }
-
     const {
       syncMethod,
       cabinetJob,
@@ -586,7 +562,8 @@ Page({
         statusBadge: badge,
         statusText: text,
         syncActionLabel: cabinetSyncing ? '更新中' : '更新成绩',
-        syncActionDisabled: cabinetSyncing || !hasCabinetUserId || !qrText.trim(),
+        syncActionDisabled:
+          this.data.isAuthenticated && (cabinetSyncing || !hasCabinetUserId || !qrText.trim()),
         showProgress,
         progressTitle,
         progressPercent,

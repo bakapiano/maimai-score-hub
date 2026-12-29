@@ -111,10 +111,7 @@
 
       <!-- 模式 A：二维码更新 (cabinet_qr) -->
       <block wx:if="{{syncMethod === 'cabinet_qr'}}">
-        <view wx:if="{{!isAuthenticated}}" class="mantine-alert alert-blue-guest" bindtap="navigateToLogin">
-          登录后绑定二维码即可同步完整成绩 ›
-        </view>
-        <view wx:elif="{{!hasCabinetUserId}}" class="mantine-alert alert-orange">
+        <view wx:if="{{isAuthenticated && !hasCabinetUserId}}" class="mantine-alert alert-orange">
           请先在下方完成二维码绑定后再使用。
         </view>
         <block wx:else>
@@ -396,7 +393,7 @@
           bindtap="handleSubmitBindQr"
         >
           <image wx:if="{{bindingBusy !== 'bind'}}" class="btn-ico" src="{{icons.linkWhite}}" mode="aspectFit" />
-          <text>{{isAuthenticated ? '提交绑定' : '登录后绑定'}}</text>
+          <text>提交绑定</text>
         </button>
       </block>
     </view>
