@@ -15,6 +15,7 @@ import {
 import type { Request, Response } from 'express';
 
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { DisallowQqBotActorGuard } from '../../modules/auth/guards/disallow-qq-bot-actor.guard';
 import {
   OAuthBearerGuard,
   RequireOAuthAnyScope,
@@ -69,7 +70,7 @@ export class OAuthController {
   }
 
   @Post('authorize')
-  @UseGuards(AuthGuard)
+  @UseGuards(AuthGuard, DisallowQqBotActorGuard)
   @HttpCode(200)
   async authorize(
     @Req() req: SessionAuthedRequest,

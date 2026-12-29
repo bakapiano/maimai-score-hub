@@ -24,6 +24,7 @@ import type { Request } from 'express';
 
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { DisallowQqBotActorGuard } from '../../modules/auth/guards/disallow-qq-bot-actor.guard';
 import { PasskeyService } from '../../modules/auth/services/passkey.service';
 
 type AuthedRequest = Request & { user?: { sub?: string } };
@@ -37,7 +38,7 @@ function userIdFrom(req: AuthedRequest): string {
 }
 
 @Controller('me/passkeys')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, DisallowQqBotActorGuard)
 export class MePasskeysController {
   constructor(private readonly passkeys: PasskeyService) {}
 

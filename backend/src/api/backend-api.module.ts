@@ -31,6 +31,7 @@ import { CoverModule } from '../modules/cover/cover.module';
 import { JobModule } from '../modules/job/job.module';
 import { MeController } from './me/me.controller';
 import { MeMiniProgramController } from './me/me-mini-program.controller';
+import { MeQqBotController } from './me/me-qq-bot.controller';
 import { MePasskeysController } from './me/me-passkeys.controller';
 import { MeSessionsController } from './me/me-sessions.controller';
 import { MeCabinetScoreJobsController } from './me/me-cabinet-score-jobs.controller';
@@ -43,6 +44,7 @@ import { MeSyncController } from './me/me-sync.controller';
 import { MusicCatalogController } from './catalog/music-catalog.controller';
 import { MusicAliasModule } from '../modules/music-alias/music-alias.module';
 import { MusicModule } from '../modules/music/music.module';
+import { InternalQqBotController } from './internal/internal-qq-bot.controller';
 import {
   InternalMetricsController,
   MetricsScrapeGuard,
@@ -104,6 +106,8 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     PasskeyAuthController,
     MeController,
     MeMiniProgramController,
+    MeQqBotController,
+    InternalQqBotController,
     MePasskeysController,
     MeSessionsController,
     MeCabinetScoreJobsController,

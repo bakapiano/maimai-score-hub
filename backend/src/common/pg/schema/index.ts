@@ -18,6 +18,7 @@ export const pgSchema = {
   authSessions: core.authSessions,
   passkeyCredentials: core.passkeyCredentials,
   miniProgramIdentities: core.miniProgramIdentities,
+  qqBotIdentities: core.qqBotIdentities,
   qrLoginAttempts: core.qrLoginAttempts,
   musics: core.musics,
   musicAliases: core.musicAliases,
@@ -58,6 +59,8 @@ export type MiniProgramIdentityRow =
   typeof core.miniProgramIdentities.$inferSelect;
 export type NewMiniProgramIdentityRow =
   typeof core.miniProgramIdentities.$inferInsert;
+export type QqBotIdentityRow = typeof core.qqBotIdentities.$inferSelect;
+export type NewQqBotIdentityRow = typeof core.qqBotIdentities.$inferInsert;
 export type QrLoginAttemptRow = typeof core.qrLoginAttempts.$inferSelect;
 export type NewQrLoginAttemptRow = typeof core.qrLoginAttempts.$inferInsert;
 export type MusicRow = typeof core.musics.$inferSelect;
