@@ -46,6 +46,7 @@ import {
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
+import { recordPageLoad, trackPageView } from '../../utils/observability'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption } from '../../utils/types'
@@ -113,6 +114,7 @@ let friendWaitTimer: number | null = null
 let verifyCooldownTimer: number | null = null
 let syncPageActive = false
 let pendingLoginPollTimer: number | null = null
+let syncFirstLoadReported = false
 let syncLastRenderedRevision = -1
 let syncLastAuthRendered: boolean | null = null
 let syncLastHeatmapFetchAt = 0
@@ -280,6 +282,7 @@ Page({
 
   onShow() {
     syncPageActive = true
+    trackPageView('/sync')
     const tc = resolveThemeClass()
     const isDark = tc === 'theme-dark' || (tc === '' && resolveIsDark())
     if (this.data.themeClass !== tc || this.data.isDark !== (tc === 'theme-dark')) {
@@ -604,8 +607,13 @@ Page({
   },
 
   async loadState(force: boolean) {
+    const t0 = Date.now()
     try {
       const snap = await loadAppData(force)
+      if (!syncFirstLoadReported) {
+        syncFirstLoadReported = true
+        recordPageLoad('/sync', Date.now() - t0)
+      }
       const now = Date.now()
       if (force) {
         syncLastHeatmapFetchAt = 0

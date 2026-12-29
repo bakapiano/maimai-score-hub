@@ -157,4 +157,16 @@ describe('MetricsService', () => {
     expect(sanitizeLabel('bad\nvalue!@#', 16, 'fallback')).toBe('bad_value_@_');
     expect(sanitizeLabel('', 16, 'fallback')).toBe('fallback');
   });
+
+  it('preserves wechat_miniprogram and qq_miniprogram displayMode labels', async () => {
+    const metrics = new MetricsService();
+    metrics.incPageView('/scores', 'wechat_miniprogram');
+    metrics.incPageView('/sync', 'qq_miniprogram');
+    metrics.incProductEvent('score_sync_start', 'frontend', 'wechat_miniprogram');
+    metrics.incProductEvent('page_view', 'frontend', 'qq_miniprogram');
+
+    const text = await metrics.getMetricsText();
+    expect(text).toContain('display_mode="wechat_miniprogram"');
+    expect(text).toContain('display_mode="qq_miniprogram"');
+  });
 });

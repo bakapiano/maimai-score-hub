@@ -15,7 +15,13 @@ export const ObservabilityIngestResponseSchema = z.object({
   accepted: z.number().int().nonnegative(),
 });
 
-export const DisplayModeSchema = z.enum(["pwa", "browser", "unknown"]);
+export const DisplayModeSchema = z.enum([
+  "pwa",
+  "browser",
+  "wechat_miniprogram",
+  "qq_miniprogram",
+  "unknown",
+]);
 
 export const RumEventSchema = z.object({
   ts: z.string().optional(),
