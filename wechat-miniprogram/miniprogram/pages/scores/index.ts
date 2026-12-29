@@ -22,6 +22,11 @@ import {
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
 import {
+  recordPageLoad,
+  trackPageView,
+  trackScoreTabDwell,
+} from '../../utils/observability'
+import {
   BadgeFilter,
   computeSummaryPayload,
   formatPlatePercent,
@@ -252,6 +257,8 @@ const DEFAULT_COLUMNS: ColumnVisState = {
 
 const PAGE_SIZE_OPTIONS = [12, 24, 60, 120]
 let scoresPageActive = false
+let scoresTabEnteredAt = 0
+let scoresFirstLoadReported = false
 
 function formatShortTruncated(scoreNum: number, decimals: number): string {
   const factor = Math.pow(10, Math.max(0, Math.min(4, decimals)))
@@ -551,6 +558,8 @@ Page({
 
   onShow() {
     scoresPageActive = true
+    scoresTabEnteredAt = Date.now()
+    trackPageView('/scores')
     const themeClass = resolveThemeClass()
     this.setData({ themeClass, isDark: themeClass === 'theme-dark' })
     applyNavigationBarTheme()
@@ -574,10 +583,18 @@ Page({
 
   onHide() {
     scoresPageActive = false
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, Date.now() - scoresTabEnteredAt)
+      scoresTabEnteredAt = 0
+    }
   },
 
   onUnload() {
     scoresPageActive = false
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, Date.now() - scoresTabEnteredAt)
+      scoresTabEnteredAt = 0
+    }
   },
 
   async checkLaunchMpPrompt() {
@@ -620,9 +637,14 @@ Page({
   },
 
   async loadAll(force: boolean) {
+    const t0 = Date.now()
     this.setData({ loading: allEnriched.length === 0 })
     try {
       const snap = await loadAppData(force)
+      if (!scoresFirstLoadReported) {
+        scoresFirstLoadReported = true
+        recordPageLoad('/scores', Date.now() - t0)
+      }
       if (!snap.isAuthenticated) {
         historyDayCache = {}
       }
@@ -724,6 +746,11 @@ Page({
   onTapScoreTab(e: WechatMiniprogram.BaseEvent) {
     const tab = e.currentTarget.dataset.tab as ScoreTabKey
     if (!tab || tab === this.data.activeTab) return
+    const now = Date.now()
+    if (scoresTabEnteredAt > 0) {
+      trackScoreTabDwell(this.data.activeTab, now - scoresTabEnteredAt)
+    }
+    scoresTabEnteredAt = now
     this.setData({ activeTab: tab, exportedImagePath: '' })
     this.refreshCurrentSubTab()
   },

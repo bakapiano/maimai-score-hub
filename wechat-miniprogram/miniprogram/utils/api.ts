@@ -1,4 +1,5 @@
 import { DEFAULT_CDN_BASE_URL, getApiBaseUrl, STORAGE_KEYS } from './config'
+import { recordApiMetric } from './observability'
 import {
   AuthSessionSummary,
   CabinetScoreJob,
@@ -192,13 +193,38 @@ export async function request<T>(
       })
     })
 
-  let res = await exec()
-  if (res.statusCode === 401 && auth && !path.includes('/auth/')) {
-    const refreshed = await tryRefreshToken()
-    if (refreshed) {
-      res = await exec(refreshed)
+  const t0 = Date.now()
+  let res: { statusCode: number; data: unknown }
+  try {
+    res = await exec()
+    if (res.statusCode === 401 && auth && !path.includes('/auth/')) {
+      const refreshed = await tryRefreshToken()
+      if (refreshed) {
+        res = await exec(refreshed)
+      }
     }
+  } catch (err) {
+    const apiErr = err instanceof ApiError ? err : null
+    recordApiMetric({
+      path,
+      method,
+      statusCode: apiErr?.status ?? 0,
+      durationMs: Date.now() - t0,
+      networkError: true,
+      errorName: 'NetworkError',
+      errorMessage: err instanceof Error ? err.message : String(err),
+    })
+    throw err
   }
+
+  recordApiMetric({
+    path,
+    method,
+    statusCode: res.statusCode,
+    durationMs: Date.now() - t0,
+    errorMessage:
+      res.statusCode >= 500 ? extractErrorMessage(res.data, res.statusCode).message : undefined,
+  })
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     const parsed = extractErrorMessage(res.data, res.statusCode)

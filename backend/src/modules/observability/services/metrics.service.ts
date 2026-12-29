@@ -18,7 +18,27 @@ export type AuthLoginMethod =
 export type AuthRegisterMethod = 'dxnet_qr' | 'cabinet_qr';
 export type ProberProviderLabel = 'diving_fish' | 'lxns';
 export type JobMetricKind = 'dxnet' | 'cabinet_qr' | 'auto_update' | 'ocr';
-export type DisplayModeLabel = 'pwa' | 'browser' | 'unknown';
+export type DisplayModeLabel =
+  | 'pwa'
+  | 'browser'
+  | 'wechat_miniprogram'
+  | 'qq_miniprogram'
+  | 'unknown';
+
+function normalizeDisplayMode(
+  displayMode?: string | null,
+  fallback: DisplayModeLabel = 'unknown',
+): DisplayModeLabel {
+  if (
+    displayMode === 'pwa' ||
+    displayMode === 'browser' ||
+    displayMode === 'wechat_miniprogram' ||
+    displayMode === 'qq_miniprogram'
+  ) {
+    return displayMode;
+  }
+  return fallback;
+}
 export type CleanupStatusLabel =
   | 'succeeded'
   | 'pending'
@@ -468,7 +488,7 @@ export class MetricsService {
   // ---- Page & Feature Counters ----
 
   incPageView(route: string, displayMode?: string | null): void {
-    const mode = displayMode === 'pwa' ? 'pwa' : 'browser';
+    const mode = normalizeDisplayMode(displayMode, 'browser');
     this.pageViewsTotal.inc({
       route: sanitizeFrontendRoute(route),
       display_mode: mode,
@@ -482,10 +502,7 @@ export class MetricsService {
   ): void {
     const normalizedSource =
       source === 'backend' || source === 'android' ? source : 'frontend';
-    const normalizedMode: DisplayModeLabel =
-      displayMode === 'pwa' || displayMode === 'browser'
-        ? displayMode
-        : 'unknown';
+    const normalizedMode = normalizeDisplayMode(displayMode, 'unknown');
     this.productEventsTotal.inc({
       event: sanitizeLabel(event, 64, 'other'),
       source: normalizedSource,

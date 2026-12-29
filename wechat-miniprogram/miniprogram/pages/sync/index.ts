@@ -46,6 +46,7 @@ import {
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
+import { recordPageLoad, trackPageView } from '../../utils/observability'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
 import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption } from '../../utils/types'
@@ -113,6 +114,7 @@ let friendWaitTimer: number | null = null
 let verifyCooldownTimer: number | null = null
 let syncPageActive = false
 let pendingLoginPollTimer: number | null = null
+let syncFirstLoadReported = false
 
 function getRatingGradient(rating: number): string {
   if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
@@ -251,6 +253,7 @@ Page({
 
   onShow() {
     syncPageActive = true
+    trackPageView('/sync')
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
@@ -561,8 +564,13 @@ Page({
   },
 
   async loadState(force: boolean) {
+    const t0 = Date.now()
     try {
       const snap = await loadAppData(force)
+      if (!syncFirstLoadReported) {
+        syncFirstLoadReported = true
+        recordPageLoad('/sync', Date.now() - t0)
+      }
       if (!snap.isAuthenticated) {
         this.setData({
           loading: false,

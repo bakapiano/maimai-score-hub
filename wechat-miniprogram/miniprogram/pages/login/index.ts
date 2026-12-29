@@ -32,6 +32,7 @@ import {
   getCachedBoundPrompt,
   probeMiniProgramBoundOnLaunch,
 } from '../../utils/mpAuth'
+import { trackPageView } from '../../utils/observability'
 import {
   chooseSingleImage,
   getMiniProgramProvider,
@@ -175,6 +176,7 @@ Page({
 
   onShow() {
     pageActive = true
+    trackPageView('/login')
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()

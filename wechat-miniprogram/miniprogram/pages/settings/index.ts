@@ -22,6 +22,7 @@ import {
   getPendingLaunchBoundPrompt,
   markLoggedOutSession,
 } from '../../utils/mpAuth'
+import { trackPageView } from '../../utils/observability'
 import {
   getMiniProgramProvider,
   getMiniProgramProviderLabel,
@@ -114,6 +115,7 @@ Page({
 
   onShow() {
     settingsPageActive = true
+    trackPageView('/settings')
     const pref = getThemePref()
     const tc = resolveThemeClass(pref)
     this.setData({
