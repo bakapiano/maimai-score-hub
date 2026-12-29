@@ -1,4 +1,4 @@
-const CACHE_NAME = "maimai-score-hub-app-v8";
+const CACHE_NAME = "maimai-score-hub-app-v9";
 const CDN_ORIGIN = "https://cdn.maiscorehub.bakapiano.com";
 const APP_SHELL_URLS = [
   "/",

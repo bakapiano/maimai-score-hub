@@ -29,7 +29,7 @@ function createWorker(response = new Response("main shell")) {
           writes.push({ cacheName, key, response: cachedResponse });
         },
       }),
-      keys: async () => ["maimai-score-hub-app-v7", "maimai-score-hub-app-v8"],
+      keys: async () => ["maimai-score-hub-app-v8", "maimai-score-hub-app-v9"],
       delete: async (key: string) => {
         deleted.push(key);
         return true;
@@ -94,7 +94,7 @@ for (const { status, redirected, shouldCache } of [
     assert.equal(await result, response);
     assert.equal(writes.length, shouldCache ? 1 : 0);
     if (shouldCache) {
-      assert.equal(writes[0].cacheName, "maimai-score-hub-app-v8");
+      assert.equal(writes[0].cacheName, "maimai-score-hub-app-v9");
       assert.equal(writes[0].key, "/index.html");
       assert.notEqual(writes[0].response, response);
       assert.equal(await writes[0].response.text(), "main shell");
@@ -111,7 +111,7 @@ test("service worker activation evicts the previous shell cache", async () => {
     },
   });
   await activation;
-  assert.deepEqual(deleted, ["maimai-score-hub-app-v7"]);
+  assert.deepEqual(deleted, ["maimai-score-hub-app-v8"]);
 });
 
 function createWorkerWithCustomFetch(
