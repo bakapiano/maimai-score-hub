@@ -18,6 +18,10 @@ import {
 } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
 import {
+  dismissLaunchBoundPrompt,
+  getPendingLaunchBoundPrompt,
+} from '../../utils/mpAuth'
+import {
   BadgeFilter,
   computeSummaryPayload,
   formatPlatePercent,
@@ -247,6 +251,7 @@ const DEFAULT_COLUMNS: ColumnVisState = {
 }
 
 const PAGE_SIZE_OPTIONS = [12, 24, 60, 120]
+let scoresPageActive = false
 
 function formatShortTruncated(scoreNum: number, decimals: number): string {
   const factor = Math.pow(10, Math.max(0, Math.min(4, decimals)))
@@ -537,9 +542,15 @@ Page({
       [{ width: '100%', height: '160rpx', borderRadius: '16rpx' }],
       [{ width: '100%', height: '160rpx', borderRadius: '16rpx' }],
     ],
+
+    mpSheetVisible: false,
+    mpBoundLabel: '',
+    mpBoundFriendCode: '',
+    mpLoginTicket: '',
   },
 
   onShow() {
+    scoresPageActive = true
     const themeClass = resolveThemeClass()
     this.setData({ themeClass, isDark: themeClass === 'theme-dark' })
     applyNavigationBarTheme()
@@ -556,6 +567,45 @@ Page({
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
     void this.loadAll(force)
+    if (!getAccessToken()) {
+      void this.checkLaunchMpPrompt()
+    }
+  },
+
+  onHide() {
+    scoresPageActive = false
+  },
+
+  onUnload() {
+    scoresPageActive = false
+  },
+
+  async checkLaunchMpPrompt() {
+    const prompt = await getPendingLaunchBoundPrompt()
+    if (!prompt || !scoresPageActive || getAccessToken()) return
+    this.setData({
+      mpSheetVisible: true,
+      mpBoundLabel: prompt.label,
+      mpBoundFriendCode: prompt.friendCode,
+      mpLoginTicket: prompt.loginTicket,
+    })
+  },
+
+  onCloseMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+  },
+
+  onOtherMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+    wx.navigateTo({ url: '/pages/login/index?skipPrompt=1' })
+  },
+
+  onMpSheetSuccess() {
+    this.setData({ mpSheetVisible: false })
+    historyDayCache = {}
+    void this.loadAll(true)
   },
 
   navigateToLogin() {

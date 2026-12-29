@@ -263,4 +263,17 @@
       </block>
     </view>
   </msh-popup>
+
+  <msh-mp-login-sheet
+    visible="{{mpSheetVisible}}"
+    themeClass="{{themeClass}}"
+    isDark="{{isDark}}"
+    accountLabel="{{mpBoundLabel}}"
+    friendCode="{{mpBoundFriendCode}}"
+    loginTicket="{{mpLoginTicket}}"
+    bind:close="onCloseMpSheet"
+    bind:other="onOtherMpSheet"
+    bind:success="onMpSheetSuccess"
+    bind:unbound="onCloseMpSheet"
+  />
 </view>

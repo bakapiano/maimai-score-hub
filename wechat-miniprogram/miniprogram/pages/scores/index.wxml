@@ -1006,4 +1006,17 @@
 
   <!-- 成绩详情全屏弹窗 -->
   <msh-score-detail-popup id="score-detail-popup" visible="{{detailVisible}}" item="{{selectedScore}}" isDark="{{isDark}}" bind:close="onCloseDetail" />
+
+  <msh-mp-login-sheet
+    visible="{{mpSheetVisible}}"
+    themeClass="{{themeClass}}"
+    isDark="{{isDark}}"
+    accountLabel="{{mpBoundLabel}}"
+    friendCode="{{mpBoundFriendCode}}"
+    loginTicket="{{mpLoginTicket}}"
+    bind:close="onCloseMpSheet"
+    bind:other="onOtherMpSheet"
+    bind:success="onMpSheetSuccess"
+    bind:unbound="onCloseMpSheet"
+  />
 </view>

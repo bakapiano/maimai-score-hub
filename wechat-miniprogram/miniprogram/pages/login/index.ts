@@ -1,5 +1,4 @@
 import {
-  checkMiniProgramLogin,
   createFriendLoginRequest,
   getAccessToken,
   loginWithMiniProgram,
@@ -16,7 +15,13 @@ import {
 } from '../../utils/api'
 import { STORAGE_KEYS } from '../../utils/config'
 import { ICONS } from '../../utils/icons'
-import { autoBindCurrentMiniProgramAfterLogin } from '../../utils/mpAuth'
+import {
+  autoBindCurrentMiniProgramAfterLogin,
+  consumeLaunchBoundPromptSuccess,
+  dismissLaunchBoundPrompt,
+  getCachedBoundPrompt,
+  probeMiniProgramBoundOnLaunch,
+} from '../../utils/mpAuth'
 import {
   chooseSingleImage,
   getMiniProgramProvider,
@@ -33,6 +38,7 @@ type PwdIdentifier = 'username' | 'friendCode'
 let loginPollTimer: number | null = null
 let mpPromptChecked = false
 let pageActive = false
+let skipAutoMpSheet = false
 
 interface TutorialStep {
   shortLabel: string
@@ -148,8 +154,9 @@ Page({
     mpSheetVisible: false,
   },
 
-  onLoad() {
+  onLoad(options?: Record<string, string | undefined>) {
     mpPromptChecked = false
+    skipAutoMpSheet = options?.skipPrompt === '1'
     const lastFc = String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || '')
     const lastUser = String(wx.getStorageSync(STORAGE_KEYS.LAST_USERNAME) || '')
     this.setData({
@@ -532,18 +539,31 @@ Page({
 
   closeMpSheet() {
     if (this.data.mpQuickLoading) return
+    dismissLaunchBoundPrompt()
     this.setData({ mpSheetVisible: false })
+  },
+
+  onMpSheetSuccess() {
+    this.setData({ mpSheetVisible: false })
+    wx.switchTab({ url: '/pages/sync/index' })
+  },
+
+  onMpSheetUnbound() {
+    this.setData({
+      mpBoundLabel: '',
+      mpBoundFriendCode: '',
+      mpLoginTicket: '',
+      mpSheetVisible: false,
+      errorMsg: `该${this.data.mpProviderLabel}当前未绑定主站账号，请使用上方方式登录`,
+    })
   },
 
   async checkBoundMiniProgram() {
     try {
-      const code = await miniProgramLogin()
-      const provider = getMiniProgramProvider()
-      const res = await checkMiniProgramLogin(provider, code)
+      const prompt = await probeMiniProgramBoundOnLaunch(!getCachedBoundPrompt())
       if (!pageActive || getAccessToken()) return
 
-      if (!res.bound) {
-        getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket || ''
+      if (!prompt) {
         this.setData({
           mpBoundLabel: '',
           mpBoundFriendCode: '',
@@ -553,16 +573,14 @@ Page({
         return
       }
 
-      if (!res.loginTicket) return
-      const label =
-        res.user.displayName || res.user.username || res.user.friendCode || '已绑定账号'
       this.setData({
-        mpBoundLabel: label,
-        mpBoundFriendCode: res.user.friendCode || '',
-        mpLoginTicket: res.loginTicket,
+        mpBoundLabel: prompt.label,
+        mpBoundFriendCode: prompt.friendCode,
+        mpLoginTicket: prompt.loginTicket,
       })
 
       if (
+        skipAutoMpSheet ||
         this.data.friendPolling ||
         this.data.friendLoading ||
         this.data.qrBusy ||
@@ -609,9 +627,8 @@ Page({
         this.setData({ mpSheetVisible: false })
         saveAuthTokens(res.token, res.refreshToken)
         persistLastAccount(res.user)
+        consumeLaunchBoundPromptSuccess()
         const app = getApp<IAppOption>()
-        app.globalData.pendingBindTicket = ''
-        app.globalData.mpSilentChecked = true
         app.globalData.needRefresh = true
         invalidateDataCache()
         wx.showToast({ title: '登录成功', icon: 'success' })

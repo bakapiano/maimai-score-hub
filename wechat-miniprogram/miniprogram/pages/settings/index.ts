@@ -4,6 +4,7 @@ import {
   changeStatsCardState,
   clearNonSessionCache,
   deleteMyAccount,
+  getAccessToken,
   getMiniProgramBindings,
   getStatsCardState,
   listMySessions,
@@ -11,12 +12,16 @@ import {
   persistLastAccount,
   revokeMySession,
   revokeOtherMySessions,
-  setMpAutoLoginPaused,
   unbindMiniProgramIdentity,
   updateMyPassword,
 } from '../../utils/api'
 import { DEFAULT_WEB_ORIGIN, STORAGE_KEYS } from '../../utils/config'
 import { ICONS } from '../../utils/icons'
+import {
+  dismissLaunchBoundPrompt,
+  getPendingLaunchBoundPrompt,
+  markLoggedOutSession,
+} from '../../utils/mpAuth'
 import {
   getMiniProgramProvider,
   getMiniProgramProviderLabel,
@@ -47,6 +52,8 @@ function formatRelTime(iso: string): string {
   if (sec >= 60) return `${Math.floor(sec / 60)}分钟前`
   return '刚刚'
 }
+
+let settingsPageActive = false
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso)
@@ -98,9 +105,15 @@ Page({
     mpBindingSupported: false,
     mpBound: false,
     mpBindingBusy: false,
+
+    mpSheetVisible: false,
+    mpBoundLabel: '',
+    mpBoundFriendCode: '',
+    mpLoginTicket: '',
   },
 
   onShow() {
+    settingsPageActive = true
     const pref = getThemePref()
     const tc = resolveThemeClass(pref)
     this.setData({
@@ -111,6 +124,44 @@ Page({
     applyNavigationBarTheme(pref)
     const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
     if (tb) tb.setData({ selected: 2, hidden: false, isDark: tc === 'theme-dark' })
+    void this.loadSettingsData()
+    if (!getAccessToken()) {
+      void this.checkLaunchMpPrompt()
+    }
+  },
+
+  onHide() {
+    settingsPageActive = false
+  },
+
+  onUnload() {
+    settingsPageActive = false
+  },
+
+  async checkLaunchMpPrompt() {
+    const prompt = await getPendingLaunchBoundPrompt()
+    if (!prompt || !settingsPageActive || getAccessToken()) return
+    this.setData({
+      mpSheetVisible: true,
+      mpBoundLabel: prompt.label,
+      mpBoundFriendCode: prompt.friendCode,
+      mpLoginTicket: prompt.loginTicket,
+    })
+  },
+
+  onCloseMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+  },
+
+  onOtherMpSheet() {
+    dismissLaunchBoundPrompt()
+    this.setData({ mpSheetVisible: false })
+    wx.navigateTo({ url: '/pages/login/index?skipPrompt=1' })
+  },
+
+  onMpSheetSuccess() {
+    this.setData({ mpSheetVisible: false })
     void this.loadSettingsData()
   },
 
@@ -462,12 +513,11 @@ Page({
       content: '退出后需重新登录以同步最新成绩，确定继续？',
       success: async (res) => {
         if (!res.confirm) return
-        setMpAutoLoginPaused(true)
+        markLoggedOutSession()
         await logoutSession()
         invalidateDataCache()
         const app = getApp<IAppOption>()
         app.globalData.needRefresh = true
-        app.globalData.mpSilentChecked = true
         wx.reLaunch({ url: '/pages/sync/index' })
       },
     })
