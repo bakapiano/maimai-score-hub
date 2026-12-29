@@ -1,7 +1,9 @@
 import {
+  checkMiniProgramLogin,
   createFriendLoginRequest,
   getAccessToken,
   loginWithMiniProgram,
+  loginWithMiniProgramTicket,
   loginWithPassword,
   loginWithQrCode,
   loginWithQrImage,
@@ -29,6 +31,8 @@ type FriendMethod = 'bot_sends_request' | 'user_sends_request'
 type PwdIdentifier = 'username' | 'friendCode'
 
 let loginPollTimer: number | null = null
+let mpPromptChecked = false
+let pageActive = false
 
 interface TutorialStep {
   shortLabel: string
@@ -134,13 +138,15 @@ Page({
     guideExpanded: false,
     errorMsg: '',
 
-    // Mini program OpenID quick login
+    // Mini program OpenID quick login (shown only when current OpenID is bound)
     mpProviderLabel: getMiniProgramProviderLabel(),
     mpQuickLoading: false,
-    mpBindHint: '',
+    mpBoundLabel: '',
+    mpLoginTicket: '',
   },
 
   onLoad() {
+    mpPromptChecked = false
     const lastFc = String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || '')
     const lastUser = String(wx.getStorageSync(STORAGE_KEYS.LAST_USERNAME) || '')
     this.setData({
@@ -151,6 +157,7 @@ Page({
   },
 
   onShow() {
+    pageActive = true
     const tc = resolveThemeClass()
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
@@ -159,13 +166,20 @@ Page({
       return
     }
     this.setData({ pwdLoading: false, friendLoading: false, qrBusy: false })
+    if (!mpPromptChecked) {
+      mpPromptChecked = true
+      void this.checkBoundMiniProgram()
+    }
   },
 
   onHide() {
+    pageActive = false
     this.stopPoll()
   },
 
   onUnload() {
+    pageActive = false
+    mpPromptChecked = false
     this.stopPoll()
   },
 
@@ -513,16 +527,76 @@ Page({
     }, 1500) as unknown as number
   },
 
+  async checkBoundMiniProgram() {
+    try {
+      const code = await miniProgramLogin()
+      const provider = getMiniProgramProvider()
+      const res = await checkMiniProgramLogin(provider, code)
+      if (!pageActive || getAccessToken()) return
+
+      if (!res.bound) {
+        getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket || ''
+        this.setData({ mpBoundLabel: '', mpLoginTicket: '' })
+        return
+      }
+
+      if (!res.loginTicket) return
+      const label =
+        res.user.displayName || res.user.username || res.user.friendCode || '已绑定账号'
+      this.setData({ mpBoundLabel: label, mpLoginTicket: res.loginTicket })
+
+      if (
+        this.data.friendPolling ||
+        this.data.friendLoading ||
+        this.data.qrBusy ||
+        this.data.pwdLoading
+      ) {
+        return
+      }
+
+      wx.showModal({
+        title: '检测到已绑定账号',
+        content: `当前${this.data.mpProviderLabel}已绑定账号「${label}」，是否直接登录？`,
+        confirmText: '立即登录',
+        cancelText: '其他账号',
+        success: (modalRes) => {
+          if (modalRes.confirm && pageActive && !getAccessToken()) {
+            void this.handleQuickMiniProgramLogin()
+          }
+        },
+      })
+    } catch {
+      // Silently ignore probe failures so main login flows remain unaffected.
+    }
+  },
+
   async handleQuickMiniProgramLogin() {
     if (this.data.mpQuickLoading) return
     this.stopPoll()
     setMpAutoLoginPaused(false)
-    this.setData({ mpQuickLoading: true, errorMsg: '', mpBindHint: '' })
+    this.setData({ mpQuickLoading: true, errorMsg: '' })
     let loggedIn = false
     try {
-      const code = await miniProgramLogin()
-      const provider = getMiniProgramProvider()
-      const res = await loginWithMiniProgram(provider, code)
+      let res: Awaited<ReturnType<typeof loginWithMiniProgram>>
+      if (this.data.mpLoginTicket) {
+        try {
+          res = await loginWithMiniProgramTicket(this.data.mpLoginTicket)
+        } catch (err) {
+          const code = (err as { code?: string; statusCode?: number })?.code
+          const statusCode = (err as { statusCode?: number })?.statusCode
+          if (code === 'LOGIN_TICKET_EXPIRED' || statusCode === 400) {
+            this.setData({ mpLoginTicket: '' })
+            const freshCode = await miniProgramLogin()
+            res = await loginWithMiniProgram(getMiniProgramProvider(), freshCode)
+          } else {
+            throw err
+          }
+        }
+      } else {
+        const freshCode = await miniProgramLogin()
+        res = await loginWithMiniProgram(getMiniProgramProvider(), freshCode)
+      }
+
       if (res.bound && res.token) {
         loggedIn = true
         saveAuthTokens(res.token, res.refreshToken)
@@ -538,8 +612,9 @@ Page({
       }
       if (!res.bound && res.bindTicket) {
         getApp<IAppOption>().globalData.pendingBindTicket = res.bindTicket
+        this.setData({ mpBoundLabel: '', mpLoginTicket: '' })
         this.setData({
-          mpBindHint: `该${this.data.mpProviderLabel}暂未绑定主站账号，请先用上方好友码、二维码或密码登录一次，登录成功后将自动绑定。`,
+          errorMsg: `该${this.data.mpProviderLabel}当前未绑定主站账号，请使用上方方式登录`,
         })
       }
     } catch (err) {

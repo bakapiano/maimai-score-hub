@@ -163,10 +163,16 @@ export type LogoutBody = z.infer<typeof LogoutBodySchema>;
 
 export const MiniProgramProviderSchema = z.enum(["wechat", "qq"]);
 
-export const MiniProgramLoginBodySchema = z.object({
-  provider: MiniProgramProviderSchema,
-  code: z.string().trim().min(1).max(256),
-});
+export const MiniProgramLoginBodySchema = z
+  .object({
+    provider: MiniProgramProviderSchema.optional(),
+    code: z.string().trim().min(1).max(256).optional(),
+    checkOnly: z.boolean().optional(),
+    loginTicket: z.string().trim().min(16).max(128).optional(),
+  })
+  .refine((b) => Boolean(b.loginTicket) !== Boolean(b.provider && b.code), {
+    message: "Provide either loginTicket or provider + code",
+  });
 
 export const MiniProgramBindBodySchema = z
   .object({
