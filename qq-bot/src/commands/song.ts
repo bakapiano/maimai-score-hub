@@ -157,7 +157,7 @@ export async function handleScoreLineCommand(
 ): Promise<void> {
   const m = arg
     .trim()
-    .match(/^([绿黄红紫白]|bas|adv|exp|mas|rem)?\s*(.+?)(?:\s+(\d+(?:\.\d+)?))?$/i);
+    .match(/^(?:([绿黄红紫白])\s*|(bas|adv|exp|mas|rem)\s+)?(.+?)(?:\s+(\d+(?:\.\d+)?))?$/i);
   if (!m) {
     await deps.qq.replyText(
       ctx,
@@ -166,9 +166,10 @@ export async function handleScoreLineCommand(
     return;
   }
 
-  const diffIndex = m[1] ? (parseDifficultyChar(m[1]) ?? 3) : 3;
-  const query = m[2].trim();
-  const targetRate = m[3] ? Math.min(101, Math.max(50, Number(m[3]))) : 100.5;
+  const diffToken = m[1] ?? m[2];
+  const diffIndex = diffToken ? (parseDifficultyChar(diffToken) ?? 3) : 3;
+  const query = m[3].trim();
+  const targetRate = m[4] ? Math.min(101, Math.max(50, Number(m[4]))) : 100.5;
 
   await deps.catalog.ensureLoaded();
   const hits = deps.catalog.search(query, 1);
@@ -210,6 +211,7 @@ export async function handleConstantSearchCommand(
   const nums = arg
     .trim()
     .split(/[\s~-]+/)
+    .filter(Boolean)
     .map(Number)
     .filter((n) => Number.isFinite(n));
   if (nums.length === 0) {

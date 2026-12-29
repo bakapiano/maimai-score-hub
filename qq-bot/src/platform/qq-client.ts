@@ -91,7 +91,7 @@ export class QqClient {
           clientSecret: this.appSecret,
         }),
       },
-      3,
+      5,
       this.timeoutMs,
     );
     const data = (await res.json()) as {
@@ -129,7 +129,7 @@ export class QqClient {
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       },
-      2,
+      5,
       this.timeoutMs,
     );
     const text = await res.text();

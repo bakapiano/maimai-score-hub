@@ -177,6 +177,10 @@ const COMMAND_HANDLERS: Record<string, CommandHandler> = {
   push: (deps, ctx) => handlePushCommand(deps, ctx),
 };
 
+export const REGISTERED_COMMANDS = Object.keys(
+  COMMAND_HANDLERS,
+) as readonly string[];
+
 async function dispatchCallback(
   deps: BotRuntimeDeps,
   ctx: MessageContext,

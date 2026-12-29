@@ -1,4 +1,5 @@
 import dns from 'node:dns';
+import net from 'node:net';
 
 import { BotRuntimeState } from './commands/context.js';
 import { createEventHandler } from './commands/router.js';
@@ -10,8 +11,10 @@ import { WsTransport } from './platform/ws-transport.js';
 import { MusicCatalog } from './scorehub/catalog.js';
 import { ScoreHubClient } from './scorehub/client.js';
 
-// Windows TUN / dual-stack safety: prefer IPv4 to avoid TLS handshake ECONNRESET
+// Windows TUN / dual-stack safety: prefer IPv4 and disable Happy Eyeballs
+// to avoid TLS handshake ECONNRESET against api.bot.qq.com.
 dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
 
 async function main(): Promise<void> {
   loadDotEnv();

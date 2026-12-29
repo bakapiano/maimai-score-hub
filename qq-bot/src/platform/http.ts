@@ -1,7 +1,15 @@
+import dns from 'node:dns';
+import net from 'node:net';
+
+// Windows TUN / dual-stack safety: prefer IPv4 and disable Happy Eyeballs
+// to avoid TLS handshake ECONNRESET / timeouts against api.bot.qq.com.
+dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
+
 export async function fetchWithRetry(
   url: string,
   init: RequestInit = {},
-  attempts = 3,
+  attempts = 5,
   timeoutMs = 12_000,
 ): Promise<Response> {
   let lastErr: unknown;
@@ -14,7 +22,7 @@ export async function fetchWithRetry(
     } catch (err) {
       lastErr = err;
       if (i < attempts) {
-        await new Promise((r) => setTimeout(r, 350 * i));
+        await new Promise((r) => setTimeout(r, 200 * i));
       }
     }
   }
