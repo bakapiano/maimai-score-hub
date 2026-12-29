@@ -1,6 +1,6 @@
 import { fetchScoreChangeHistory, getAccessToken } from '../../utils/api'
 import { computeRankBadge, parseScoreNumber } from '../../utils/b50'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   buildBudgetTable,
   buildLegacyTable,
@@ -85,7 +85,20 @@ Component({
   },
 
   data: {
-    icons: ICONS,
+    icons: pickIcons([
+      'brandBilibiliWhite',
+      'brandYoutubeWhite',
+      'category',
+      'chevronDown',
+      'chevronUp',
+      'clock',
+      'hash',
+      'tags',
+      'user',
+      'versions',
+      'x',
+      'xDark',
+    ]),
     aliases: [] as string[],
     dxGotText: '',
     dxMaxText: '',

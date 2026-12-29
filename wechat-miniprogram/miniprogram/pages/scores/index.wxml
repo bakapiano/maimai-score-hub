@@ -231,7 +231,7 @@
             wx:key="key"
             class="minimal-tile"
             style="border-color: {{tile.levelColor}}; background-color: {{tile.levelColor}};"
-            data-item="{{tile.detailItem}}"
+            data-key="{{tile.key}}"
             bindtap="onTapTile"
           >
             <view class="minimal-inner">
@@ -361,7 +361,7 @@
             wx:key="key"
             class="plate-tile"
             style="border-color: {{tile.levelColor}};"
-            data-item="{{tile.detailItem}}"
+            data-key="{{tile.key}}"
             bindtap="onTapTile"
           >
             <image

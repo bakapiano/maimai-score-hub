@@ -14,6 +14,7 @@ import { STORAGE_KEYS } from './config'
 import { EnrichedScoreItem, LatestSyncData, MusicRow, UserProfile } from './types'
 
 export interface AppDataSnapshot {
+  revision: number
   isAuthenticated: boolean
   profile: UserProfile | null
   sync: LatestSyncData | null
@@ -24,9 +25,15 @@ export interface AppDataSnapshot {
 }
 
 let cachedSnapshot: AppDataSnapshot | null = null
+let snapshotRevision = 0
+
+export function getSnapshotRevision(): number {
+  return snapshotRevision
+}
 
 export function invalidateDataCache(): void {
   cachedSnapshot = null
+  snapshotRevision += 1
 }
 
 export function getCachedSnapshot(): AppDataSnapshot | null {
@@ -44,7 +51,9 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
       fetchMusicCatalogMap(false).catch(() => ({} as Record<string, MusicRow>)),
       fetchMusicAliasesMap().catch(() => ({} as Record<string, string[]>)),
     ])
+    snapshotRevision += 1
     cachedSnapshot = {
+      revision: snapshotRevision,
       isAuthenticated: false,
       profile: null,
       sync: null,
@@ -80,7 +89,9 @@ export async function loadAppData(force = false): Promise<AppDataSnapshot> {
   ])
 
   const enrichedScores = enrichScores(sync?.scores || [], musicMap)
+  snapshotRevision += 1
   cachedSnapshot = {
+    revision: snapshotRevision,
     isAuthenticated: !!profile || !!sync,
     profile,
     sync,
