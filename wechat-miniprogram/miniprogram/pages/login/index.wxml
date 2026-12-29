@@ -257,7 +257,7 @@
                 mode="aspectFit"
               />
             </view>
-            <text class="mp-bound-provider">{{mpProviderLabel}} ·</text>
+            <text class="mp-bound-provider">{{mpProviderLabel}}已绑定</text>
             <text class="mp-bound-name">{{mpBoundLabel}}</text>
           </view>
           <text class="mp-bound-action">{{mpQuickLoading ? '登录中...' : '快捷登录 ›'}}</text>
@@ -346,18 +346,4 @@
       </view>
     </view>
   </msh-popup>
-
-  <!-- 方案 1：微信原生风底部半屏已绑定账号确认弹窗 -->
-  <msh-mp-login-sheet
-    visible="{{mpSheetVisible}}"
-    themeClass="{{themeClass}}"
-    isDark="{{isDark}}"
-    accountLabel="{{mpBoundLabel}}"
-    friendCode="{{mpBoundFriendCode}}"
-    loginTicket="{{mpLoginTicket}}"
-    bind:close="closeMpSheet"
-    bind:other="closeMpSheet"
-    bind:success="onMpSheetSuccess"
-    bind:unbound="onMpSheetUnbound"
-  />
 </view>

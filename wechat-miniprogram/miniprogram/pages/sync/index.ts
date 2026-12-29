@@ -1,4 +1,5 @@
 import {
+  ApiError,
   bindCabinetByText,
   createCabinetScoreJobByImage,
   createCabinetScoreJobByText,
@@ -11,11 +12,15 @@ import {
   getActiveDxnetScoreJob,
   getCabinetScoreJob,
   getDxnetScoreJob,
+  pollFriendLoginRequest,
+  pollQrLoginAttempt,
   recognizeScoreOcrImage,
+  saveAuthTokens,
   triggerProberExport,
   unbindCabinet,
   updateMyProfile,
   verifyDxnetScoreJob,
+  verifyFriendLoginRequest,
 } from '../../utils/api'
 import { formatRelativeTime } from '../../utils/b50'
 import { normalizeMaimaiImgUrl } from '../../utils/config'
@@ -27,6 +32,16 @@ import {
 import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
 import {
+  clearAllPendingLogins,
+  clearPendingFriendLogin,
+  clearPendingQrLogin,
+  readPendingFriendLogin,
+  readPendingQrLogin,
+  updatePendingFriendLogin,
+} from '../../utils/loginTaskCache'
+import {
+  autoBindCurrentMiniProgramAfterLogin,
+  consumeLaunchBoundPromptSuccess,
   dismissLaunchBoundPrompt,
   getPendingLaunchBoundPrompt,
 } from '../../utils/mpAuth'
@@ -97,6 +112,7 @@ function readStoredAllDiffs(): boolean {
 let friendWaitTimer: number | null = null
 let verifyCooldownTimer: number | null = null
 let syncPageActive = false
+let pendingLoginPollTimer: number | null = null
 
 function getRatingGradient(rating: number): string {
   if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
@@ -222,6 +238,15 @@ Page({
     mpBoundLabel: '',
     mpBoundFriendCode: '',
     mpLoginTicket: '',
+
+    // In-place pending login takeover card (zero redirect when returning from DX NET)
+    pendingLoginMode: '' as '' | 'friend' | 'qr',
+    pendingJobId: '',
+    pendingBotCode: '',
+    pendingLoginStage: '',
+    pendingLoginTitle: '',
+    pendingLoginDesc: '',
+    pendingVerifying: false,
   },
 
   onShow() {
@@ -231,16 +256,245 @@ Page({
     applyNavigationBarTheme()
     const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
     if (tb) tb.setData({ selected: 0, hidden: false, isDark: tc === 'theme-dark' })
-    if (!this.data.loading && !this.data.isAuthenticated && !this.data.scoreCount) {
-      // Allow immediate guest state render without flashing a full-screen spinner after visiting login
-    }
     const app = getApp<IAppOption>()
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
     void this.loadState(force)
     if (!getAccessToken()) {
-      void this.checkLaunchMpPrompt()
+      this.syncPendingLoginOnShow()
+    } else {
+      this.stopPendingLoginPoll()
+      if (this.data.pendingLoginMode) {
+        this.setData({
+          pendingLoginMode: '',
+          pendingJobId: '',
+          pendingBotCode: '',
+          pendingLoginStage: '',
+          pendingVerifying: false,
+        })
+      }
     }
+  },
+
+  stopPendingLoginPoll() {
+    if (pendingLoginPollTimer !== null) {
+      clearTimeout(pendingLoginPollTimer)
+      pendingLoginPollTimer = null
+    }
+  },
+
+  applyPendingFriendUi(jobId: string, stage: string, status: string, botCode: string) {
+    let title = '正在发起好友码登录...'
+    let desc =
+      status === 'queued'
+        ? '任务排队中，即将为你发送好友申请'
+        : '正在处理好友申请（约 30-60 秒），完成后将自动登录'
+    if (stage === 'wait_acceptance') {
+      title = '请通过 Bot 的好友申请'
+      desc = '请在微信「舞萌丨中二」→ 好友中同意 Bot 的申请，回来后点下方按钮加速确认。'
+    } else if (stage === 'wait_user_request' || stage === 'accept_request') {
+      title = '请向 Bot 发送好友申请'
+      desc = '请在「舞萌丨中二」→ 添加好友，向下方 Bot 好友码发送申请。'
+    }
+    this.setData({
+      pendingLoginMode: 'friend',
+      pendingJobId: jobId,
+      pendingBotCode: botCode,
+      pendingLoginStage: stage,
+      pendingLoginTitle: title,
+      pendingLoginDesc: desc,
+      mpSheetVisible: false,
+    })
+  },
+
+  syncPendingLoginOnShow() {
+    const pendingFriend = readPendingFriendLogin()
+    if (pendingFriend) {
+      this.applyPendingFriendUi(
+        pendingFriend.jobId,
+        pendingFriend.stage,
+        pendingFriend.status,
+        pendingFriend.botFriendCode,
+      )
+      this.pollPendingFriendOnHome(pendingFriend.jobId, pendingFriend.expiresAt, 0)
+      return
+    }
+
+    const pendingQr = readPendingQrLogin()
+    if (pendingQr) {
+      this.setData({
+        pendingLoginMode: 'qr',
+        pendingJobId: pendingQr.attemptId,
+        pendingBotCode: '',
+        pendingLoginStage: '',
+        pendingLoginTitle: '正在验证二维码登录...',
+        pendingLoginDesc: '后台正在匹配好友档案，请稍候',
+        mpSheetVisible: false,
+      })
+      this.pollPendingQrOnHome(pendingQr.attemptId, pendingQr.expiresAt, 0)
+      return
+    }
+
+    this.stopPendingLoginPoll()
+    if (this.data.pendingLoginMode) {
+      this.setData({
+        pendingLoginMode: '',
+        pendingJobId: '',
+        pendingBotCode: '',
+        pendingLoginStage: '',
+        pendingVerifying: false,
+      })
+    }
+    void this.checkLaunchMpPrompt()
+  },
+
+  pollPendingFriendOnHome(jobId: string, expiresAt: number, initialDelayMs = 1500) {
+    this.stopPendingLoginPoll()
+    const tick = async () => {
+      if (!syncPageActive || getAccessToken()) return
+      if (Date.now() > expiresAt) {
+        this.clearPendingLoginUi('登录请求已超过 5 分钟，请重新发起')
+        return
+      }
+      try {
+        const res = await pollFriendLoginRequest(jobId)
+        if (!syncPageActive || getAccessToken()) return
+        if (res.token) {
+          this.stopPendingLoginPoll()
+          clearAllPendingLogins()
+          saveAuthTokens(res.token, res.refreshToken)
+          consumeLaunchBoundPromptSuccess()
+          void autoBindCurrentMiniProgramAfterLogin()
+          invalidateDataCache()
+          this.setData({
+            pendingLoginMode: '',
+            pendingJobId: '',
+            pendingBotCode: '',
+            pendingLoginStage: '',
+            pendingVerifying: false,
+          })
+          wx.showToast({ title: '登录成功', icon: 'success' })
+          await this.loadState(true)
+          return
+        }
+        const stage = String(res.job?.stage || '')
+        const status = String(res.job?.status || res.status || '')
+        const botCode = String(res.job?.botUserFriendCode || this.data.pendingBotCode || '')
+        if (status === 'failed' || status === 'canceled') {
+          this.clearPendingLoginUi(res.job?.error || res.error || '登录请求失败或已取消')
+          return
+        }
+        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status })
+        this.applyPendingFriendUi(jobId, stage, status, botCode)
+        pendingLoginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+      } catch (err) {
+        if (!syncPageActive || getAccessToken()) return
+        if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+          this.clearPendingLoginUi('登录任务不存在或已过期，请重新发起')
+          return
+        }
+        pendingLoginPollTimer = setTimeout(() => void tick(), 2500) as unknown as number
+      }
+    }
+    pendingLoginPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
+  },
+
+  pollPendingQrOnHome(attemptId: string, expiresAt: number, initialDelayMs = 1500) {
+    this.stopPendingLoginPoll()
+    const tick = async () => {
+      if (!syncPageActive || getAccessToken()) return
+      if (Date.now() > expiresAt) {
+        this.clearPendingLoginUi('二维码登录已超时，请重试', 'qr')
+        return
+      }
+      try {
+        const res = await pollQrLoginAttempt(attemptId)
+        if (!syncPageActive || getAccessToken()) return
+        if (res.status === 'matched' && res.token) {
+          this.stopPendingLoginPoll()
+          clearAllPendingLogins()
+          saveAuthTokens(res.token, res.refreshToken)
+          consumeLaunchBoundPromptSuccess()
+          void autoBindCurrentMiniProgramAfterLogin()
+          invalidateDataCache()
+          this.setData({
+            pendingLoginMode: '',
+            pendingJobId: '',
+            pendingBotCode: '',
+            pendingLoginStage: '',
+          })
+          wx.showToast({ title: '登录成功', icon: 'success' })
+          await this.loadState(true)
+          return
+        }
+        if (res.status === 'failed') {
+          this.clearPendingLoginUi(res.error || '二维码验证失败', 'qr')
+          return
+        }
+        const labelMap: Record<string, string> = {
+          pending: '等待机台服务响应...',
+          adding_rival: '正在验证好友档案...',
+          waiting_snapshot: '正在拉取初始资料...',
+        }
+        this.setData({ pendingLoginDesc: labelMap[res.status] || '后台处理中...' })
+        pendingLoginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+      } catch (err) {
+        if (!syncPageActive || getAccessToken()) return
+        if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+          this.clearPendingLoginUi('二维码登录已过期，请重试', 'qr')
+          return
+        }
+        pendingLoginPollTimer = setTimeout(() => void tick(), 2000) as unknown as number
+      }
+    }
+    pendingLoginPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
+  },
+
+  clearPendingLoginUi(toastMsg = '', mode: 'friend' | 'qr' | 'all' = 'all') {
+    this.stopPendingLoginPoll()
+    if (mode === 'friend') clearPendingFriendLogin()
+    else if (mode === 'qr') clearPendingQrLogin()
+    else clearAllPendingLogins()
+    this.setData({
+      pendingLoginMode: '',
+      pendingJobId: '',
+      pendingBotCode: '',
+      pendingLoginStage: '',
+      pendingLoginTitle: '',
+      pendingLoginDesc: '',
+      pendingVerifying: false,
+    })
+    if (toastMsg) {
+      wx.showToast({ title: toastMsg, icon: 'none' })
+    }
+  },
+
+  async handleVerifyPendingFriend() {
+    if (!this.data.pendingJobId || this.data.pendingVerifying) return
+    this.setData({ pendingVerifying: true })
+    try {
+      await verifyFriendLoginRequest(this.data.pendingJobId)
+      wx.showToast({ title: '已通知后台立即验证', icon: 'none' })
+    } catch (err) {
+      wx.showToast({
+        title: err instanceof Error ? err.message : '触发验证失败',
+        icon: 'none',
+      })
+    } finally {
+      this.setData({ pendingVerifying: false })
+    }
+  },
+
+  handleCopyPendingBotCode() {
+    if (!this.data.pendingBotCode) return
+    wx.setClipboardData({
+      data: this.data.pendingBotCode,
+      success: () => wx.showToast({ title: '已复制 Bot 好友码', icon: 'success' }),
+    })
+  },
+
+  handleCancelPendingLogin() {
+    this.clearPendingLoginUi('')
   },
 
   async checkLaunchMpPrompt() {
@@ -262,7 +516,7 @@ Page({
   onOtherMpSheet() {
     dismissLaunchBoundPrompt()
     this.setData({ mpSheetVisible: false })
-    wx.navigateTo({ url: '/pages/login/index?skipPrompt=1' })
+    wx.navigateTo({ url: '/pages/login/index' })
   },
 
   onMpSheetSuccess() {
@@ -290,12 +544,14 @@ Page({
     syncPageActive = false
     this.stopPolling()
     this.stopFriendWaitTimer()
+    this.stopPendingLoginPoll()
   },
 
   onUnload() {
     syncPageActive = false
     this.stopPolling()
     this.stopFriendWaitTimer()
+    this.stopPendingLoginPoll()
   },
 
   async onPullDownRefresh() {

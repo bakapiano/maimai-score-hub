@@ -1,4 +1,5 @@
 import {
+  ApiError,
   createFriendLoginRequest,
   getAccessToken,
   loginWithMiniProgram,
@@ -16,9 +17,18 @@ import {
 import { STORAGE_KEYS } from '../../utils/config'
 import { ICONS } from '../../utils/icons'
 import {
+  clearAllPendingLogins,
+  clearPendingFriendLogin,
+  clearPendingQrLogin,
+  persistPendingFriendLogin,
+  persistPendingQrLogin,
+  readPendingFriendLogin,
+  readPendingQrLogin,
+  updatePendingFriendLogin,
+} from '../../utils/loginTaskCache'
+import {
   autoBindCurrentMiniProgramAfterLogin,
   consumeLaunchBoundPromptSuccess,
-  dismissLaunchBoundPrompt,
   getCachedBoundPrompt,
   probeMiniProgramBoundOnLaunch,
 } from '../../utils/mpAuth'
@@ -38,7 +48,6 @@ type PwdIdentifier = 'username' | 'friendCode'
 let loginPollTimer: number | null = null
 let mpPromptChecked = false
 let pageActive = false
-let skipAutoMpSheet = false
 
 interface TutorialStep {
   shortLabel: string
@@ -144,19 +153,17 @@ Page({
     guideExpanded: false,
     errorMsg: '',
 
-    // Mini program OpenID quick login (shown only when current OpenID is bound)
+    // Mini program OpenID quick login (footer inside login card only; no auto popup here)
     mpProvider: getMiniProgramProvider(),
     mpProviderLabel: getMiniProgramProviderLabel(),
     mpQuickLoading: false,
     mpBoundLabel: '',
     mpBoundFriendCode: '',
     mpLoginTicket: '',
-    mpSheetVisible: false,
   },
 
-  onLoad(options?: Record<string, string | undefined>) {
+  onLoad() {
     mpPromptChecked = false
-    skipAutoMpSheet = options?.skipPrompt === '1'
     const lastFc = String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || '')
     const lastUser = String(wx.getStorageSync(STORAGE_KEYS.LAST_USERNAME) || '')
     this.setData({
@@ -172,10 +179,47 @@ Page({
     this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
     applyNavigationBarTheme()
     if (getAccessToken()) {
+      clearAllPendingLogins()
       wx.switchTab({ url: '/pages/sync/index' })
       return
     }
-    this.setData({ pwdLoading: false, friendLoading: false, qrBusy: false })
+
+    const pendingFriend = readPendingFriendLogin()
+    if (pendingFriend) {
+      this.syncTutorialState('friendCode', pendingFriend.method)
+      this.setData({
+        activeTab: 'friendCode',
+        friendCode: pendingFriend.friendCode || this.data.friendCode,
+        friendMethod: pendingFriend.method,
+        friendJobId: pendingFriend.jobId,
+        assignedBotCode: pendingFriend.botFriendCode,
+        friendStage: pendingFriend.stage,
+        friendStatus: pendingFriend.status,
+        friendPolling: true,
+        friendLoading: false,
+        pwdLoading: false,
+        qrBusy: false,
+        errorMsg: '',
+      })
+      this.pollFriendJob(pendingFriend.jobId, pendingFriend.expiresAt, 0)
+    } else {
+      const pendingQr = readPendingQrLogin()
+      if (pendingQr) {
+        this.syncTutorialState('qr', this.data.friendMethod)
+        this.setData({
+          activeTab: 'qr',
+          qrBusy: true,
+          qrStatusText: '正在恢复登录状态...',
+          friendLoading: false,
+          pwdLoading: false,
+          errorMsg: '',
+        })
+        this.pollQrAttempt(pendingQr.attemptId, pendingQr.expiresAt, 0)
+      } else {
+        this.setData({ pwdLoading: false, friendLoading: false, qrBusy: false })
+      }
+    }
+
     if (!mpPromptChecked) {
       mpPromptChecked = true
       void this.checkBoundMiniProgram()
@@ -265,6 +309,7 @@ Page({
       const res = await createFriendLoginRequest(code, this.data.friendMethod)
       if (res.skipAuth && res.token) {
         loggedIn = true
+        clearAllPendingLogins()
         saveAuthTokens(res.token, res.refreshToken)
         void autoBindCurrentMiniProgramAfterLogin()
         invalidateDataCache()
@@ -276,14 +321,27 @@ Page({
       if (!res.jobId) {
         throw new Error('创建登录任务成功，但响应缺少任务编号')
       }
+      const botCode = String(res.botFriendCode || res.job?.botUserFriendCode || '')
+      const stage = String(res.job?.stage || '')
+      const status = String(res.job?.status || 'queued')
+      const createdAt = String(res.createdAt || res.job?.createdAt || '')
+      const pending = persistPendingFriendLogin({
+        jobId: res.jobId,
+        botFriendCode: botCode,
+        createdAt,
+        friendCode: code,
+        method: this.data.friendMethod,
+        stage,
+        status,
+      })
       this.setData({
         friendJobId: res.jobId,
-        assignedBotCode: String(res.botFriendCode || res.job?.botUserFriendCode || ''),
-        friendStage: String(res.job?.stage || ''),
-        friendStatus: String(res.job?.status || 'queued'),
+        assignedBotCode: botCode,
+        friendStage: stage,
+        friendStatus: status,
         friendPolling: true,
       })
-      this.pollFriendJob(res.jobId, Date.now() + 5 * 60 * 1000)
+      this.pollFriendJob(res.jobId, pending.expiresAt, 1200)
     } catch (err) {
       this.setData({ errorMsg: err instanceof Error ? err.message : '创建登录任务失败' })
     } finally {
@@ -293,18 +351,21 @@ Page({
     }
   },
 
-  pollFriendJob(jobId: string, expiresAt: number) {
+  pollFriendJob(jobId: string, expiresAt: number, initialDelayMs = 1200) {
     this.stopPoll()
     const tick = async () => {
+      if (!pageActive) return
       if (Date.now() > expiresAt) {
         this.resetFriendPending('登录请求已超过 5 分钟，请重新发起登录')
         return
       }
       try {
         const res = await pollFriendLoginRequest(jobId)
+        if (!pageActive) return
         const stage = String(res.job?.stage || '')
         const status = String(res.job?.status || res.status || '')
         const botCode = String(res.job?.botUserFriendCode || this.data.assignedBotCode || '')
+        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status })
         this.setData({
           friendStage: stage,
           friendStatus: status,
@@ -312,6 +373,7 @@ Page({
         })
         if (res.token) {
           this.stopPoll()
+          clearAllPendingLogins()
           saveAuthTokens(res.token, res.refreshToken)
           void autoBindCurrentMiniProgramAfterLogin()
           invalidateDataCache()
@@ -325,15 +387,21 @@ Page({
           return
         }
         loginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
-      } catch {
+      } catch (err) {
+        if (!pageActive) return
+        if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+          this.resetFriendPending('登录任务不存在或已过期，请重新发起登录')
+          return
+        }
         loginPollTimer = setTimeout(() => void tick(), 2500) as unknown as number
       }
     }
-    loginPollTimer = setTimeout(() => void tick(), 1200) as unknown as number
+    loginPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
   },
 
   resetFriendPending(msg = '') {
     this.stopPoll()
+    clearPendingFriendLogin()
     this.setData({
       friendPolling: false,
       friendJobId: '',
@@ -412,6 +480,7 @@ Page({
     try {
       await loginWithPassword(account, pwdPassword, pwdIdentifier)
       loggedIn = true
+      clearAllPendingLogins()
       void autoBindCurrentMiniProgramAfterLogin()
       invalidateDataCache()
       getApp<IAppOption>().globalData.needRefresh = true
@@ -482,6 +551,7 @@ Page({
 
   handleQrResult(res: { kind: 'fast'; token: string; refreshToken?: string } | { kind: 'async'; attemptId: string }) {
     if (res.kind === 'fast' && res.token) {
+      clearAllPendingLogins()
       saveAuthTokens(res.token, res.refreshToken)
       void autoBindCurrentMiniProgramAfterLogin()
       invalidateDataCache()
@@ -492,21 +562,26 @@ Page({
       return
     }
     if (res.kind === 'async' && res.attemptId) {
+      const pending = persistPendingQrLogin(res.attemptId)
       this.setData({ qrStatusText: '首次登录匹配好友档案中，请稍候...' })
-      this.pollQrAttempt(res.attemptId, 0)
+      this.pollQrAttempt(res.attemptId, pending.expiresAt, 1500)
     }
   },
 
-  pollQrAttempt(attemptId: string, tries: number) {
+  pollQrAttempt(attemptId: string, expiresAt: number, initialDelayMs = 1500) {
     this.stopPoll()
-    if (tries > 45) {
-      this.setData({ qrBusy: false, qrStatusText: '', errorMsg: '二维码登录超时，请重试' })
-      return
-    }
-    loginPollTimer = setTimeout(async () => {
+    const tick = async () => {
+      if (!pageActive) return
+      if (Date.now() > expiresAt) {
+        clearPendingQrLogin()
+        this.setData({ qrBusy: false, qrStatusText: '', errorMsg: '二维码登录超时，请重试' })
+        return
+      }
       try {
         const res = await pollQrLoginAttempt(attemptId)
+        if (!pageActive) return
         if (res.status === 'matched' && res.token) {
+          clearAllPendingLogins()
           saveAuthTokens(res.token, res.refreshToken)
           void autoBindCurrentMiniProgramAfterLogin()
           invalidateDataCache()
@@ -517,6 +592,7 @@ Page({
           return
         }
         if (res.status === 'failed') {
+          clearPendingQrLogin()
           this.setData({
             qrBusy: false,
             qrStatusText: '',
@@ -530,32 +606,18 @@ Page({
           waiting_snapshot: '正在拉取初始资料...',
         }
         this.setData({ qrStatusText: labelMap[res.status] || '处理中...' })
-        this.pollQrAttempt(attemptId, tries + 1)
-      } catch {
-        this.pollQrAttempt(attemptId, tries + 1)
+        loginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+      } catch (err) {
+        if (!pageActive) return
+        if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+          clearPendingQrLogin()
+          this.setData({ qrBusy: false, qrStatusText: '', errorMsg: '二维码登录已过期，请重试' })
+          return
+        }
+        loginPollTimer = setTimeout(() => void tick(), 2000) as unknown as number
       }
-    }, 1500) as unknown as number
-  },
-
-  closeMpSheet() {
-    if (this.data.mpQuickLoading) return
-    dismissLaunchBoundPrompt()
-    this.setData({ mpSheetVisible: false })
-  },
-
-  onMpSheetSuccess() {
-    this.setData({ mpSheetVisible: false })
-    wx.switchTab({ url: '/pages/sync/index' })
-  },
-
-  onMpSheetUnbound() {
-    this.setData({
-      mpBoundLabel: '',
-      mpBoundFriendCode: '',
-      mpLoginTicket: '',
-      mpSheetVisible: false,
-      errorMsg: `该${this.data.mpProviderLabel}当前未绑定主站账号，请使用上方方式登录`,
-    })
+    }
+    loginPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
   },
 
   async checkBoundMiniProgram() {
@@ -568,28 +630,16 @@ Page({
           mpBoundLabel: '',
           mpBoundFriendCode: '',
           mpLoginTicket: '',
-          mpSheetVisible: false,
         })
         return
       }
 
+      // Only populate Option A footer inside login card; never auto-pop sheet on login page.
       this.setData({
         mpBoundLabel: prompt.label,
         mpBoundFriendCode: prompt.friendCode,
         mpLoginTicket: prompt.loginTicket,
       })
-
-      if (
-        skipAutoMpSheet ||
-        this.data.friendPolling ||
-        this.data.friendLoading ||
-        this.data.qrBusy ||
-        this.data.pwdLoading
-      ) {
-        return
-      }
-
-      this.setData({ mpSheetVisible: true })
     } catch {
       // Silently ignore probe failures so main login flows remain unaffected.
     }
@@ -624,7 +674,7 @@ Page({
 
       if (res.bound && res.token) {
         loggedIn = true
-        this.setData({ mpSheetVisible: false })
+        clearAllPendingLogins()
         saveAuthTokens(res.token, res.refreshToken)
         persistLastAccount(res.user)
         consumeLaunchBoundPromptSuccess()
@@ -641,13 +691,11 @@ Page({
           mpBoundLabel: '',
           mpBoundFriendCode: '',
           mpLoginTicket: '',
-          mpSheetVisible: false,
           errorMsg: `该${this.data.mpProviderLabel}当前未绑定主站账号，请使用上方方式登录`,
         })
       }
     } catch (err) {
       this.setData({
-        mpSheetVisible: false,
         errorMsg: err instanceof Error ? err.message : `${this.data.mpProviderLabel}登录失败`,
       })
     } finally {
