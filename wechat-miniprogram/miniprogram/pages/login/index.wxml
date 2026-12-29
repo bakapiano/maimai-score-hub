@@ -257,7 +257,7 @@
                 mode="aspectFit"
               />
             </view>
-            <text class="mp-bound-provider">{{mpProviderLabel}} ·</text>
+            <text class="mp-bound-provider">{{mpProviderLabel}}已绑定</text>
             <text class="mp-bound-name">{{mpBoundLabel}}</text>
           </view>
           <text class="mp-bound-action">{{mpQuickLoading ? '登录中...' : '快捷登录 ›'}}</text>
