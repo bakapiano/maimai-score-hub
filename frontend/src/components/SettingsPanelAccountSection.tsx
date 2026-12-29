@@ -30,6 +30,7 @@ import { useAuth } from "../providers/AuthContext";
 import { useNavigate } from "react-router-dom";
 import { usersApi } from "../api/appClient";
 import { PasskeyManagementSection } from "./PasskeyManagementSection";
+import { QqBotBindingSection } from "./QqBotBindingSection";
 import { SessionManagementSection } from "./SessionManagementSection";
 import dangerClasses from "./SettingsDangerControl.module.css";
 
@@ -552,6 +553,7 @@ export function AccountSettingsSection({
                 token={token!}
                 refreshSignal={sessionRefreshSignal}
               />
+              <QqBotBindingSection token={token!} />
               <Divider />
               <SettingRow
                 title="快速登录链接"

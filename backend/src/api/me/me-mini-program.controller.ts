@@ -19,6 +19,7 @@ import type { Request } from 'express';
 
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { DisallowQqBotActorGuard } from '../../modules/auth/guards/disallow-qq-bot-actor.guard';
 import { MiniProgramAuthService } from '../../modules/auth/services/mini-program-auth.service';
 
 type AuthedRequest = Request & { user?: { sub?: string } };
@@ -32,7 +33,7 @@ function userIdFrom(req: AuthedRequest): string {
 }
 
 @Controller('me/miniprogram-bindings')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, DisallowQqBotActorGuard)
 export class MeMiniProgramController {
   constructor(private readonly miniProgramAuth: MiniProgramAuthService) {}
 

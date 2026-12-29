@@ -20,6 +20,7 @@ export type AuthTokenPayload = {
   friendCode?: string;
   sid?: string;
   typ?: string;
+  actor?: 'user' | 'qq_bot';
   iat?: number;
   exp?: number;
 };
@@ -224,6 +225,32 @@ export class AuthService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Issue a short-lived (5 min) restricted JWT for the official QQ Bot bridge.
+   * Does not create an `auth_sessions` row, so it never pollutes the user's
+   * login-device list. Revocation uses Redis marker `sid = qqbot:<bindingId>`.
+   */
+  async issueQqBotToken(
+    userId: string,
+    friendCode: string,
+    bindingId: string,
+  ): Promise<{ token: string; expiresInSeconds: number }> {
+    const expiresInSeconds = 300;
+    const now = Math.floor(Date.now() / 1000);
+    const token = await this.jwt.signAsync(
+      {
+        sub: userId,
+        friendCode,
+        sid: `qqbot:${bindingId}`,
+        typ: 'access',
+        actor: 'qq_bot',
+        iat: now,
+      },
+      { expiresIn: expiresInSeconds },
+    );
+    return { token, expiresInSeconds };
   }
 
   /**

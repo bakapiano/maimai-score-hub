@@ -1,0 +1,18 @@
+{
+  "op": 0,
+  "t": "INTERACTION_CREATE",
+  "id": "EVT_IX_001",
+  "d": {
+    "id": "53c10b6d-9f0f-46c7-a089-5ce4ed2031b6",
+    "type": 11,
+    "chat_type": 2,
+    "user_openid": "B7C6REDACTED1682",
+    "data": {
+      "resolved": {
+        "button_id": "btn_qr_confirm",
+        "button_data": "qr_confirm:sample",
+        "message_id": "MSG_C2C_QR_001"
+      }
+    }
+  }
+}

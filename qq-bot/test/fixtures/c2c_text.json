@@ -1,0 +1,14 @@
+{
+  "op": 0,
+  "t": "C2C_MESSAGE_CREATE",
+  "id": "EVT_C2C_TEXT_001",
+  "d": {
+    "id": "MSG_C2C_001",
+    "content": "/help",
+    "timestamp": "2026-12-29T12:00:00+08:00",
+    "author": {
+      "id": "B7C6REDACTED1682",
+      "user_openid": "B7C6REDACTED1682"
+    }
+  }
+}

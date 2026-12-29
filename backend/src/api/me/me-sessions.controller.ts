@@ -12,6 +12,7 @@ import {
 import type { Request } from 'express';
 
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { DisallowQqBotActorGuard } from '../../modules/auth/guards/disallow-qq-bot-actor.guard';
 import { AuthSessionService } from '../../modules/auth/services/auth-session.service';
 
 type AuthedRequest = Request & { user?: { sub?: string; sid?: string } };
@@ -25,7 +26,7 @@ function userIdFrom(req: AuthedRequest): string {
 }
 
 @Controller('me/sessions')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, DisallowQqBotActorGuard)
 export class MeSessionsController {
   constructor(private readonly sessions: AuthSessionService) {}
 

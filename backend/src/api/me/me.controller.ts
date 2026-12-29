@@ -33,6 +33,7 @@ import type { Request, Response } from 'express';
 
 import { AccountDeletionService } from '../../modules/users/services/account-deletion.service';
 import { AuthGuard } from '../../modules/auth/guards/auth.guard';
+import { DisallowQqBotActorGuard } from '../../modules/auth/guards/disallow-qq-bot-actor.guard';
 import { AuthSessionService } from '../../modules/auth/services/auth-session.service';
 import { CabinetService } from '../../modules/users/services/cabinet.service';
 import { UsersService } from '../../modules/users/services/users.service';
@@ -187,6 +188,7 @@ export class MeController {
   }
 
   @Put('password')
+  @UseGuards(DisallowQqBotActorGuard)
   @HttpCode(200)
   async setPassword(
     @Req() req: AuthedRequest,
@@ -214,6 +216,7 @@ export class MeController {
    * 如果用户已有 import token 则直接返回，不会生成新的
    */
   @Post('prober-tokens/diving-fish')
+  @UseGuards(DisallowQqBotActorGuard)
   async getDivingFishToken(
     @Body(new ZodValidationPipe(DivingFishTokenBodySchema))
     body: DivingFishTokenBody,
@@ -367,6 +370,7 @@ export class MeController {
    * turns auto-update off (it can't fire without cabinetUserId).
    */
   @Delete('cabinet')
+  @UseGuards(DisallowQqBotActorGuard)
   @HttpCode(200)
   async unbindCabinet(@Req() req: AuthedRequest) {
     const userId = extractUserId(req);
@@ -385,6 +389,7 @@ export class MeController {
   }
 
   @Delete()
+  @UseGuards(DisallowQqBotActorGuard)
   @HttpCode(200)
   async deleteMyAccount(@Req() req: AuthedRequest) {
     const userId = extractUserId(req);

@@ -1,0 +1,50 @@
+name: build qq-bot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "qq-bot/**"
+      - "shared/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "qq-bot/**"
+      - "shared/**"
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: qq-bot
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+
+      - name: Install shared dependencies
+        run: npm --prefix ../shared install
+
+      - name: Build shared package
+        run: npm --prefix ../shared run build
+
+      - name: Install qq-bot dependencies
+        run: npm install --install-links=true
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Run L1 unit & L2 mock E2E tests
+        run: npm test
+
+      - name: Build
+        run: npm run build

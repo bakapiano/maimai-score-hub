@@ -1,0 +1,14 @@
+{
+  "op": 0,
+  "t": "GROUP_AT_MESSAGE_CREATE",
+  "id": "EVT_GROUP_AT_001",
+  "d": {
+    "id": "MSG_GROUP_001",
+    "group_openid": "5F3CREDACTED97D9",
+    "content": " b50",
+    "timestamp": "2026-12-29T12:00:05+08:00",
+    "author": {
+      "member_openid": "B7C6REDACTED1682"
+    }
+  }
+}

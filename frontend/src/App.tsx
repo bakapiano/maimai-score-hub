@@ -32,6 +32,7 @@ import {
   loadAboutPage,
   loadLoginPage,
   loadOAuthAuthorizePage,
+  loadQqBindPage,
   loadScorePage,
   loadSettingsPage,
   loadSyncPage,
@@ -44,6 +45,7 @@ const ScorePage = lazy(loadScorePage);
 const SettingsPage = lazy(loadSettingsPage);
 const AboutPage = lazy(loadAboutPage);
 const OAuthAuthorizePage = lazy(loadOAuthAuthorizePage);
+const QqBindPage = lazy(loadQqBindPage);
 
 function PageLoadingFallback() {
   return (
@@ -153,6 +155,18 @@ function AppRoutes() {
             <Route path="/app/scores" element={<ScorePage />} />
             <Route path="/app/settings" element={<SettingsPage />} />
             <Route path="/app/about" element={<AboutPage />} />
+          </Route>
+          <Route
+            path="/app/qq-bind"
+            element={
+              <RequireAuth allowOffline={false}>
+                <MusicProvider>
+                  <AuthedLayout />
+                </MusicProvider>
+              </RequireAuth>
+            }
+          >
+            <Route index element={<QqBindPage />} />
           </Route>
           <Route path="/about" element={<PublicAboutRoute />} />
           <Route path="*" element={<DefaultRedirect />} />

@@ -169,6 +169,36 @@ export const miniProgramIdentities = pgTable(
   ],
 );
 
+export type QqBotIdTypeRow = 'openid' | 'guild_user';
+
+export const qqBotIdentities = pgTable(
+  'qq_bot_identities',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    botAppId: text('bot_app_id').notNull(),
+    idType: text('id_type').$type<QqBotIdTypeRow>().notNull().default('openid'),
+    externalId: text('external_id').notNull(),
+    notifyEnabled: boolean('notify_enabled').notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('qq_bot_identities_app_ext_key').on(
+      t.botAppId,
+      t.idType,
+      t.externalId,
+    ),
+    uniqueIndex('qq_bot_identities_user_app_type_key').on(
+      t.userId,
+      t.botAppId,
+      t.idType,
+    ),
+  ],
+);
+
 export type QrLoginStatus =
   | 'pending'
   | 'adding_rival'

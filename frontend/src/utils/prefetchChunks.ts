@@ -138,6 +138,10 @@ export const loadOAuthAuthorizePage = ensureDefaultExport(
   () => import("../pages/OAuthAuthorizePage"),
   "OAuthAuthorizePage",
 );
+export const loadQqBindPage = ensureDefaultExport(
+  () => import("../pages/QqBindPage"),
+  "QqBindPage",
+);
 
 // ScorePage non-default tab chunk loaders
 export const loadAllScoresTab = ensureNamedExport(
