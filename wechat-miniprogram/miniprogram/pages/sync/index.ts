@@ -30,7 +30,7 @@ import {
   formatUserFacingError,
 } from '../../utils/errorMessages'
 import { initialCalendarRange } from '../../utils/history'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   clearAllPendingLogins,
   clearPendingFriendLogin,
@@ -48,7 +48,7 @@ import {
 import { chooseSingleImage } from '../../utils/platform'
 import { recordPageLoad, trackPageView } from '../../utils/observability'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
-import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
+import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption } from '../../utils/types'
 
 type SyncMethod = 'dxnet_bot' | 'cabinet_qr' | 'image_ocr'
@@ -115,6 +115,11 @@ let verifyCooldownTimer: number | null = null
 let syncPageActive = false
 let pendingLoginPollTimer: number | null = null
 let syncFirstLoadReported = false
+let syncLastRenderedRevision = -1
+let syncLastAuthRendered: boolean | null = null
+let syncLastHeatmapFetchAt = 0
+let syncLastStatsFetchAt = 0
+let syncLastActiveJobCheckAt = 0
 
 function getRatingGradient(rating: number): string {
   if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
@@ -149,7 +154,30 @@ Page({
   data: {
     themeClass: '',
     isDark: false,
-    icons: ICONS,
+    icons: pickIcons([
+      'alertTriangleOrange',
+      'chartBar',
+      'checkGreen',
+      'clock',
+      'cloudUpload',
+      'cloudUploadDark',
+      'infoCircleBlue',
+      'key',
+      'linkOffRed',
+      'linkWhite',
+      'photo',
+      'qrcode',
+      'qrcodeDark',
+      'qrcodeHeading',
+      'refreshBlue',
+      'refreshGray',
+      'refreshGreen',
+      'send',
+      'sendDark',
+      'sendHeading',
+      'uploadBlue',
+      'xRed',
+    ]),
     loading: true,
     isAuthenticated: false,
     attendanceDays: [] as ScoreHistoryDayOption[],
@@ -159,6 +187,7 @@ Page({
     playerName: '-',
     friendCode: '',
     avatarUrl: '',
+    avatarLoaded: false,
     courseRankUrl: '',
     classRankUrl: '',
     profileTitle: '',
@@ -255,10 +284,12 @@ Page({
     syncPageActive = true
     trackPageView('/sync')
     const tc = resolveThemeClass()
-    this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
+    const isDark = tc === 'theme-dark' || (tc === '' && resolveIsDark())
+    if (this.data.themeClass !== tc || this.data.isDark !== (tc === 'theme-dark')) {
+      this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
+    }
     applyNavigationBarTheme()
-    const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
-    if (tb) tb.setData({ selected: 0, hidden: false, isDark: tc === 'theme-dark' })
+    syncCustomTabBar(this, 0, isDark)
     const app = getApp<IAppOption>()
     const force = Boolean(app.globalData.needRefresh)
     if (force) app.globalData.needRefresh = false
@@ -563,6 +594,18 @@ Page({
     wx.stopPullDownRefresh()
   },
 
+  onAvatarLoad() {
+    if (!this.data.avatarLoaded) {
+      this.setData({ avatarLoaded: true })
+    }
+  },
+
+  onAvatarError() {
+    if (this.data.avatarLoaded) {
+      this.setData({ avatarLoaded: false })
+    }
+  },
+
   async loadState(force: boolean) {
     const t0 = Date.now()
     try {
@@ -571,6 +614,39 @@ Page({
         syncFirstLoadReported = true
         recordPageLoad('/sync', Date.now() - t0)
       }
+      const now = Date.now()
+      if (force) {
+        syncLastHeatmapFetchAt = 0
+        syncLastStatsFetchAt = 0
+        syncLastActiveJobCheckAt = 0
+      }
+
+      if (
+        !force &&
+        !this.data.loading &&
+        syncLastRenderedRevision === snap.revision &&
+        syncLastAuthRendered === snap.isAuthenticated
+      ) {
+        if (snap.isAuthenticated) {
+          if (now - syncLastActiveJobCheckAt >= 15_000) {
+            syncLastActiveJobCheckAt = now
+            void this.restoreActiveJobs()
+          }
+          if (now - syncLastHeatmapFetchAt >= 60_000) {
+            syncLastHeatmapFetchAt = now
+            void this.loadAttendanceHeatmap()
+          }
+          if (this.data.syncMethod === 'dxnet_bot' && now - syncLastStatsFetchAt >= 15_000) {
+            syncLastStatsFetchAt = now
+            void this.loadDxnetStats()
+          }
+        }
+        return
+      }
+
+      syncLastRenderedRevision = snap.revision
+      syncLastAuthRendered = snap.isAuthenticated
+
       if (!snap.isAuthenticated) {
         this.setData({
           loading: false,
@@ -578,6 +654,7 @@ Page({
           playerName: '未登录',
           friendCode: '',
           avatarUrl: '',
+          avatarLoaded: false,
           courseRankUrl: '',
           classRankUrl: '',
           profileTitle: '',
@@ -632,12 +709,16 @@ Page({
         autoExp?.lxns?.status || (providers?.lxns?.enabled ? 'success' : null),
       )
 
+      const nextAvatarUrl = normalizeMaimaiImgUrl(rawProfile?.avatarUrl as string | null)
+      const keepAvatarLoaded = Boolean(nextAvatarUrl && nextAvatarUrl === this.data.avatarUrl && this.data.avatarLoaded)
+
       this.setData({
         loading: false,
         isAuthenticated: true,
         playerName,
         friendCode: p?.friendCode || '',
-        avatarUrl: normalizeMaimaiImgUrl(rawProfile?.avatarUrl as string | null),
+        avatarUrl: nextAvatarUrl,
+        avatarLoaded: keepAvatarLoaded,
         courseRankUrl: normalizeMaimaiImgUrl(rawProfile?.courseRankUrl as string | null),
         classRankUrl: normalizeMaimaiImgUrl(rawProfile?.classRankUrl as string | null),
         profileTitle: (rawProfile?.title as string) || '',
@@ -662,9 +743,12 @@ Page({
         lxnsExportTone: lxTone,
       })
 
+      syncLastActiveJobCheckAt = now
+      syncLastHeatmapFetchAt = now
       void this.restoreActiveJobs()
       void this.loadAttendanceHeatmap()
       if (this.data.syncMethod === 'dxnet_bot') {
+        syncLastStatsFetchAt = now
         void this.loadDxnetStats()
       }
       this.recomputeStatusView()

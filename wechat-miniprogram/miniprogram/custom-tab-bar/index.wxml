@@ -1,15 +1,16 @@
-<view wx:if="{{!hidden}}" class="ctb-root {{isDark ? 'is-dark' : ''}}">
+<view class="ctb-root {{isDark ? 'is-dark' : ''}} {{hidden ? 'is-hidden' : ''}}">
   <view class="ctb-inner">
     <view
       class="ctb-item {{selected === 0 ? 'active-sync' : ''}}"
       data-index="0"
       bindtap="onSwitchTab"
     >
-      <image
-        class="ctb-ico"
-        src="{{selected === 0 ? (isDark ? icons.tabSyncActiveDark : icons.tabSyncActive) : (isDark ? icons.tabSyncInactiveDark : icons.tabSyncInactive)}}"
-        mode="aspectFit"
-      />
+      <view class="ctb-ico-wrap">
+        <image class="ctb-ico ctb-ico-light" src="/assets/icons/tab-sync.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-dark" src="/assets/icons/tab-sync-dark.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-light" src="/assets/icons/tab-sync-active.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-dark" src="/assets/icons/tab-sync-active-dark.png" mode="aspectFit" />
+      </view>
       <text class="ctb-txt">更新</text>
     </view>
 
@@ -18,11 +19,12 @@
       data-index="1"
       bindtap="onSwitchTab"
     >
-      <image
-        class="ctb-ico"
-        src="{{selected === 1 ? (isDark ? icons.tabScoresActiveDark : icons.tabScoresActive) : (isDark ? icons.tabScoresInactiveDark : icons.tabScoresInactive)}}"
-        mode="aspectFit"
-      />
+      <view class="ctb-ico-wrap">
+        <image class="ctb-ico ctb-ico-light" src="/assets/icons/tab-scores.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-dark" src="/assets/icons/tab-scores-dark.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-light" src="/assets/icons/tab-scores-active.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-dark" src="/assets/icons/tab-scores-active-dark.png" mode="aspectFit" />
+      </view>
       <text class="ctb-txt">成绩</text>
     </view>
 
@@ -31,11 +33,12 @@
       data-index="2"
       bindtap="onSwitchTab"
     >
-      <image
-        class="ctb-ico"
-        src="{{selected === 2 ? (isDark ? icons.tabSettingsActiveDark : icons.tabSettingsActive) : (isDark ? icons.tabSettingsInactiveDark : icons.tabSettingsInactive)}}"
-        mode="aspectFit"
-      />
+      <view class="ctb-ico-wrap">
+        <image class="ctb-ico ctb-ico-light" src="/assets/icons/tab-settings.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-dark" src="/assets/icons/tab-settings-dark.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-light" src="/assets/icons/tab-settings-active.png" mode="aspectFit" />
+        <image class="ctb-ico ctb-ico-active-dark" src="/assets/icons/tab-settings-active-dark.png" mode="aspectFit" />
+      </view>
       <text class="ctb-txt">设置</text>
     </view>
   </view>

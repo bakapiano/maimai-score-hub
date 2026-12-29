@@ -153,3 +153,11 @@ export const ICONS = {
 } as const
 
 export type IconKey = keyof typeof ICONS
+
+export function pickIcons<K extends IconKey>(keys: readonly K[]): Pick<typeof ICONS, K> {
+  const out = {} as Pick<typeof ICONS, K>
+  for (let i = 0; i < keys.length; i++) {
+    out[keys[i]] = ICONS[keys[i]]
+  }
+  return out
+}

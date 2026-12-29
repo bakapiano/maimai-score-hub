@@ -16,7 +16,7 @@ import {
   updateMyPassword,
 } from '../../utils/api'
 import { DEFAULT_WEB_ORIGIN, STORAGE_KEYS } from '../../utils/config'
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 import {
   dismissLaunchBoundPrompt,
   getPendingLaunchBoundPrompt,
@@ -32,8 +32,10 @@ import { invalidateDataCache, loadAppData } from '../../utils/store'
 import {
   applyNavigationBarTheme,
   getThemePref,
+  resolveIsDark,
   resolveThemeClass,
   setThemePref,
+  syncCustomTabBar,
   ThemePref,
 } from '../../utils/theme'
 import { AuthSessionSummary, StatsCardState } from '../../utils/types'
@@ -55,6 +57,8 @@ function formatRelTime(iso: string): string {
 }
 
 let settingsPageActive = false
+let settingsLastRevision = -1
+let settingsLastMetaFetchAt = 0
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso)
@@ -66,7 +70,30 @@ Page({
   data: {
     themeClass: '',
     isDark: false,
-    icons: ICONS,
+    icons: pickIcons([
+      'alertTriangle',
+      'alertTriangleRed',
+      'chevronDown',
+      'chevronUp',
+      'copyWhite',
+      'deviceDesktop',
+      'deviceDesktopBlue',
+      'deviceMobile',
+      'deviceMobileBlue',
+      'linkWhite',
+      'moon',
+      'moonBlue',
+      'refreshGray',
+      'settings',
+      'settingsDark',
+      'sun',
+      'sunAmber',
+      'userCog',
+      'userCogDark',
+      'worldOffRed',
+      'x',
+      'xDark',
+    ]),
     themePref: 'auto' as ThemePref,
     isAuthenticated: false,
     friendCode: '',
@@ -118,15 +145,17 @@ Page({
     trackPageView('/settings')
     const pref = getThemePref()
     const tc = resolveThemeClass(pref)
-    this.setData({
-      themePref: pref,
-      themeClass: tc,
-      isDark: tc === 'theme-dark',
-    })
+    const isDark = tc === 'theme-dark' || (pref === 'auto' && resolveIsDark(pref))
+    if (this.data.themePref !== pref || this.data.themeClass !== tc || this.data.isDark !== (tc === 'theme-dark')) {
+      this.setData({
+        themePref: pref,
+        themeClass: tc,
+        isDark: tc === 'theme-dark',
+      })
+    }
     applyNavigationBarTheme(pref)
-    const tb = typeof this.getTabBar === 'function' ? this.getTabBar() : null
-    if (tb) tb.setData({ selected: 2, hidden: false, isDark: tc === 'theme-dark' })
-    void this.loadSettingsData()
+    syncCustomTabBar(this, 2, isDark)
+    void this.loadSettingsData(false)
     if (!getAccessToken()) {
       void this.checkLaunchMpPrompt()
     }
@@ -164,16 +193,27 @@ Page({
 
   onMpSheetSuccess() {
     this.setData({ mpSheetVisible: false })
-    void this.loadSettingsData()
+    settingsLastMetaFetchAt = 0
+    void this.loadSettingsData(true)
   },
 
   navigateToLogin() {
     wx.navigateTo({ url: '/pages/login/index' })
   },
 
-  async loadSettingsData() {
-    const snap = await loadAppData(false)
+  async loadSettingsData(force = false) {
+    const snap = await loadAppData(force)
+    const now = Date.now()
+    if (
+      !force &&
+      settingsLastRevision === snap.revision &&
+      now - settingsLastMetaFetchAt < 30_000
+    ) {
+      return
+    }
+    settingsLastRevision = snap.revision
     if (!snap.isAuthenticated) {
+      settingsLastMetaFetchAt = now
       this.setData({
         isAuthenticated: false,
         friendCode: '',
@@ -187,6 +227,7 @@ Page({
       })
       return
     }
+    settingsLastMetaFetchAt = now
     const p = snap.profile
     const uname = p?.username || ''
     this.setData({

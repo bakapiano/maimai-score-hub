@@ -1,4 +1,4 @@
-import { ICONS } from '../../utils/icons'
+import { pickIcons } from '../../utils/icons'
 
 Component({
   properties: {
@@ -21,7 +21,7 @@ Component({
   },
 
   data: {
-    icons: ICONS,
+    icons: pickIcons(['lock', 'lockDark', 'user', 'userDark']),
   },
 
   methods: {
