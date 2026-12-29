@@ -9,6 +9,7 @@ import { JobModule } from '../job/job.module';
 import { JwtModule } from '@nestjs/jwt';
 import { QrLoginService } from './services/qr-login.service';
 import { PasskeyService } from './services/passkey.service';
+import { MiniProgramAuthService } from './services/mini-program-auth.service';
 import { CabinetIdentityMatcherService } from './services/cabinet-identity-matcher.service';
 import { SdgbWorkerModule } from '../sdgb-worker/sdgb-worker.module';
 import { SyncModule } from '../sync/sync.module';
@@ -41,6 +42,7 @@ import { randomBytes } from 'node:crypto';
     CabinetIdentityMatcherService,
     QrLoginService,
     PasskeyService,
+    MiniProgramAuthService,
   ],
   exports: [
     AuthService,
@@ -49,6 +51,7 @@ import { randomBytes } from 'node:crypto';
     CabinetIdentityMatcherService,
     QrLoginService,
     PasskeyService,
+    MiniProgramAuthService,
   ],
 })
 export class AuthModule {}

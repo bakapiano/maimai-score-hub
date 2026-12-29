@@ -15,6 +15,7 @@ import {
   autoUpdateProbeStates,
   autoUpdateTasks,
   jobs,
+  miniProgramIdentities,
   passkeyCredentials,
   proberExportJobs,
   proberExportStates,
@@ -102,6 +103,9 @@ export class AccountDeletionService {
           const passkeyRes = await tx
             .delete(passkeyCredentials)
             .where(eq(passkeyCredentials.userId, userId));
+          await tx
+            .delete(miniProgramIdentities)
+            .where(eq(miniProgramIdentities.userId, userId));
           await tx
             .delete(autoUpdateFcfsStaged)
             .where(eq(autoUpdateFcfsStaged.friendCode, fc));
