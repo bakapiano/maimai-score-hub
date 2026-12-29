@@ -1,0 +1,153 @@
+.msh-pp-card {
+  padding: 24rpx;
+}
+
+.msh-pp-body {
+  display: flex;
+  align-items: stretch;
+  gap: 20rpx;
+}
+
+.msh-pp-avatar-frame {
+  position: relative;
+  width: 156rpx;
+  height: 156rpx;
+  border-radius: 16rpx;
+  overflow: hidden;
+  background: var(--msh-surface-subtle);
+  flex-shrink: 0;
+  align-self: flex-start;
+}
+
+.msh-pp-avatar-img {
+  width: 156rpx;
+  height: 156rpx;
+  display: block;
+}
+
+.msh-pp-avatar-placeholder {
+  position: relative;
+  z-index: 1;
+}
+
+.msh-pp-avatar-remote {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.16s ease-out;
+
+  &.loaded {
+    opacity: 1;
+  }
+}
+
+.msh-pp-summary {
+  flex: 1;
+  min-width: 0;
+  height: 156rpx;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.msh-pp-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  min-width: 0;
+}
+
+.msh-pp-title-badge {
+  flex: 1;
+  min-width: 0;
+  height: 44rpx;
+  line-height: 44rpx;
+  padding: 0 14rpx;
+  border-radius: 16rpx;
+  font-size: 21rpx;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.msh-pp-title-text {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.msh-pp-rating-pill {
+  flex-shrink: 0;
+  height: 44rpx;
+  line-height: 44rpx;
+  padding: 0 16rpx;
+  border-radius: 16rpx;
+  color: #ffffff;
+  font-size: 21rpx;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.msh-pp-username {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: var(--msh-text);
+  line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.msh-pp-divider {
+  height: 0;
+  border-bottom: 2rpx dashed var(--msh-border-strong);
+  background: transparent;
+}
+
+.msh-pp-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  height: 50rpx;
+}
+
+.msh-pp-ranks {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.msh-pp-course-img {
+  height: 48rpx;
+  width: 112rpx;
+}
+
+.msh-pp-class-img {
+  height: 48rpx;
+  width: 92rpx;
+}
+
+.msh-pp-star-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4rpx;
+  flex-shrink: 0;
+}
+
+.msh-pp-star-ico {
+  height: 36rpx;
+  width: 36rpx;
+  display: block;
+}
+
+.msh-pp-star-cnt {
+  font-size: 26rpx;
+  font-weight: 500;
+  color: var(--msh-text);
+  font-variant-numeric: tabular-nums;
+}

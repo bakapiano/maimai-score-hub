@@ -5,6 +5,8 @@
     "msh-heatmap": "/components/msh-heatmap/index",
     "msh-skeleton": "/components/msh-skeleton/index",
     "msh-brand-loader": "/components/msh-brand-loader/index",
-    "msh-mp-login-sheet": "/components/msh-mp-login-sheet/index"
+    "msh-mp-login-sheet": "/components/msh-mp-login-sheet/index",
+    "msh-profile-preview": "/components/msh-profile-preview/index",
+    "msh-friend-request-card": "/components/msh-friend-request-card/index"
   }
 }

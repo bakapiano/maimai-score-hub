@@ -24,13 +24,10 @@ import {
 } from '../../utils/api'
 import { formatRelativeTime } from '../../utils/b50'
 import { normalizeMaimaiImgUrl } from '../../utils/config'
-import {
-  formatDxnetErrorMessage,
-  formatFriendRequestSentAt,
-  formatUserFacingError,
-} from '../../utils/errorMessages'
+import { formatDxnetErrorMessage, formatUserFacingError } from '../../utils/errorMessages'
 import { initialCalendarRange } from '../../utils/history'
 import { ICONS } from '../../utils/icons'
+import { getRatingGradient, getTitleColors } from '../../utils/profileView'
 import {
   clearAllPendingLogins,
   clearPendingFriendLogin,
@@ -48,7 +45,7 @@ import {
 import { chooseSingleImage } from '../../utils/platform'
 import { invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
-import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption } from '../../utils/types'
+import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption, UserProfile } from '../../utils/types'
 
 type SyncMethod = 'dxnet_bot' | 'cabinet_qr' | 'image_ocr'
 
@@ -86,8 +83,6 @@ const DIFFICULTY_BADGES: Record<number, { label: string; bg: string }> = {
 
 const DXNET_STATS_MIN_TERMINAL_COUNT = 5
 const DXNET_LOW_SUCCESS_RATE_THRESHOLD = 80
-const FRIEND_REQUEST_WAIT_SECONDS = 5 * 60
-const VERIFY_COOLDOWN_SECONDS = 5
 
 const SYNC_METHOD_STORAGE_KEY = 'sync_update_method'
 const DXNET_ALL_DIFFS_STORAGE_KEY = 'dxnet_update_all_difficulties_v2'
@@ -109,29 +104,8 @@ function readStoredAllDiffs(): boolean {
   return true
 }
 
-let friendWaitTimer: number | null = null
-let verifyCooldownTimer: number | null = null
 let syncPageActive = false
 let pendingLoginPollTimer: number | null = null
-
-function getRatingGradient(rating: number): string {
-  if (rating >= 15000) return 'linear-gradient(135deg, #228be6 0%, #be4bdb 50%, #f06595 100%)'
-  if (rating >= 14500) return 'linear-gradient(135deg, #15aabf 0%, #228be6 100%)'
-  if (rating >= 14000) return 'linear-gradient(135deg, #f59f00 0%, #e67700 100%)'
-  if (rating >= 13000) return 'linear-gradient(135deg, #495057 0%, #868e96 100%)'
-  if (rating >= 12000) return 'linear-gradient(135deg, #d9480f 0%, #a61e4d 100%)'
-  if (rating >= 10000) return 'linear-gradient(135deg, #9c36b5 0%, #6741d9 100%)'
-  return 'linear-gradient(135deg, #228be6 0%, #1971c2 100%)'
-}
-
-function getTitleColors(color?: string | null): { bg: string; fg: string } {
-  const norm = (color || '').trim().toLowerCase()
-  if (norm === 'gold') return { bg: 'rgba(255, 171, 9, 0.14)', fg: '#d97706' }
-  if (norm === 'silver') return { bg: 'rgba(9, 184, 255, 0.14)', fg: '#0284c7' }
-  if (norm === 'bronze' || norm === 'copper') return { bg: 'rgba(240, 100, 24, 0.14)', fg: '#ea580c' }
-  if (norm === 'normal') return { bg: 'rgba(101, 106, 126, 0.13)', fg: '#656a7e' }
-  return { bg: 'rgba(137, 49, 178, 0.13)', fg: '#8931b2' }
-}
 
 function mapExportTone(status?: string | null): string {
   if (status === 'success') return 'green'
@@ -189,11 +163,8 @@ Page({
 
     // Friend request acceptance alert
     showFriendAcceptanceAlert: false,
-    friendRequestSentAtText: '',
-    friendWaitLeftSec: 0,
-    friendWaitPercent: 0,
+    dxnetFriendRequestSentAt: '',
     verifyLoading: false,
-    verifyCooldownSec: 0,
 
     // Status summary
     statusColor: 'gray',
@@ -244,6 +215,9 @@ Page({
     pendingJobId: '',
     pendingBotCode: '',
     pendingLoginStage: '',
+    pendingFriendSentAt: '',
+    pendingFriendCreatedAt: '',
+    pendingFriendProfile: null as UserProfile['profile'] | null,
     pendingLoginTitle: '',
     pendingLoginDesc: '',
     pendingVerifying: false,
@@ -270,6 +244,9 @@ Page({
           pendingJobId: '',
           pendingBotCode: '',
           pendingLoginStage: '',
+          pendingFriendSentAt: '',
+          pendingFriendCreatedAt: '',
+          pendingFriendProfile: null,
           pendingVerifying: false,
         })
       }
@@ -283,7 +260,13 @@ Page({
     }
   },
 
-  applyPendingFriendUi(jobId: string, stage: string, status: string, botCode: string) {
+  applyPendingFriendUi(
+    jobId: string,
+    stage: string,
+    status: string,
+    botCode: string,
+    extra?: { friendRequestSentAt?: string; createdAt?: string; profile?: UserProfile['profile'] | null },
+  ) {
     let title = '正在发起好友码登录...'
     let desc =
       status === 'queued'
@@ -301,6 +284,9 @@ Page({
       pendingJobId: jobId,
       pendingBotCode: botCode,
       pendingLoginStage: stage,
+      pendingFriendSentAt: extra?.friendRequestSentAt !== undefined ? extra.friendRequestSentAt : this.data.pendingFriendSentAt,
+      pendingFriendCreatedAt: extra?.createdAt !== undefined ? extra.createdAt : this.data.pendingFriendCreatedAt,
+      pendingFriendProfile: extra?.profile !== undefined ? extra.profile : this.data.pendingFriendProfile,
       pendingLoginTitle: title,
       pendingLoginDesc: desc,
       mpSheetVisible: false,
@@ -315,6 +301,11 @@ Page({
         pendingFriend.stage,
         pendingFriend.status,
         pendingFriend.botFriendCode,
+        {
+          friendRequestSentAt: pendingFriend.friendRequestSentAt || '',
+          createdAt: pendingFriend.createdAt || '',
+          profile: pendingFriend.profile || null,
+        },
       )
       this.pollPendingFriendOnHome(pendingFriend.jobId, pendingFriend.expiresAt, 0)
       return
@@ -380,12 +371,15 @@ Page({
         const stage = String(res.job?.stage || '')
         const status = String(res.job?.status || res.status || '')
         const botCode = String(res.job?.botUserFriendCode || this.data.pendingBotCode || '')
+        const sentAt = typeof res.job?.friendRequestSentAt === 'string' ? res.job.friendRequestSentAt : this.data.pendingFriendSentAt
+        const createdAt = typeof res.job?.createdAt === 'string' ? res.job.createdAt : this.data.pendingFriendCreatedAt
+        const profilePreview = res.profile ?? res.job?.profile ?? this.data.pendingFriendProfile
         if (status === 'failed' || status === 'canceled') {
           this.clearPendingLoginUi(res.job?.error || res.error || '登录请求失败或已取消')
           return
         }
-        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status })
-        this.applyPendingFriendUi(jobId, stage, status, botCode)
+        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status, friendRequestSentAt: sentAt, profile: profilePreview })
+        this.applyPendingFriendUi(jobId, stage, status, botCode, { friendRequestSentAt: sentAt, createdAt, profile: profilePreview })
         pendingLoginPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
       } catch (err) {
         if (!syncPageActive || getAccessToken()) return
@@ -460,6 +454,9 @@ Page({
       pendingJobId: '',
       pendingBotCode: '',
       pendingLoginStage: '',
+      pendingFriendSentAt: '',
+      pendingFriendCreatedAt: '',
+      pendingFriendProfile: null,
       pendingLoginTitle: '',
       pendingLoginDesc: '',
       pendingVerifying: false,
@@ -473,11 +470,15 @@ Page({
     if (!this.data.pendingJobId || this.data.pendingVerifying) return
     this.setData({ pendingVerifying: true })
     try {
-      await verifyFriendLoginRequest(this.data.pendingJobId)
-      wx.showToast({ title: '已通知后台立即验证', icon: 'none' })
+      const res = await verifyFriendLoginRequest(this.data.pendingJobId)
+      const stage = res.job?.stage ? String(res.job.stage) : this.data.pendingLoginStage
+      const sentAt = typeof res.job?.friendRequestSentAt === 'string' ? res.job.friendRequestSentAt : this.data.pendingFriendSentAt
+      updatePendingFriendLogin(this.data.pendingJobId, { stage, friendRequestSentAt: sentAt })
+      this.setData({ pendingLoginStage: stage, pendingFriendSentAt: sentAt })
+      wx.showToast({ title: '后台正在确认好友状态，请稍候', icon: 'none' })
     } catch (err) {
       wx.showToast({
-        title: err instanceof Error ? err.message : '触发验证失败',
+        title: err instanceof Error ? err.message : '触发检查失败',
         icon: 'none',
       })
     } finally {
@@ -543,14 +544,12 @@ Page({
   onHide() {
     syncPageActive = false
     this.stopPolling()
-    this.stopFriendWaitTimer()
     this.stopPendingLoginPoll()
   },
 
   onUnload() {
     syncPageActive = false
     this.stopPolling()
-    this.stopFriendWaitTimer()
     this.stopPendingLoginPoll()
   },
 
@@ -736,42 +735,6 @@ Page({
     }
   },
 
-  stopFriendWaitTimer() {
-    if (friendWaitTimer !== null) {
-      clearInterval(friendWaitTimer)
-      friendWaitTimer = null
-    }
-    if (verifyCooldownTimer !== null) {
-      clearTimeout(verifyCooldownTimer)
-      verifyCooldownTimer = null
-    }
-  },
-
-  syncFriendWaitCountdown(sentAt: string | null | undefined) {
-    if (friendWaitTimer !== null) {
-      clearInterval(friendWaitTimer)
-      friendWaitTimer = null
-    }
-    if (!sentAt) {
-      this.setData({ friendWaitLeftSec: 0, friendWaitPercent: 0, friendRequestSentAtText: '' })
-      return
-    }
-    const update = () => {
-      const ts = new Date(sentAt).getTime()
-      const left = Number.isFinite(ts)
-        ? Math.max(0, Math.ceil((ts + FRIEND_REQUEST_WAIT_SECONDS * 1000 - Date.now()) / 1000))
-        : 0
-      const pct = Math.min(100, Math.max(0, (left / FRIEND_REQUEST_WAIT_SECONDS) * 100))
-      this.setData({
-        friendRequestSentAtText: formatFriendRequestSentAt(sentAt),
-        friendWaitLeftSec: left,
-        friendWaitPercent: pct,
-      })
-    }
-    update()
-    friendWaitTimer = setInterval(update, 1000) as unknown as number
-  },
-
   recomputeStatusView() {
     const {
       syncMethod,
@@ -936,7 +899,6 @@ Page({
           text = '正在从 maimai DX NET 更新成绩'
           if (dxnetJob.stage === 'wait_acceptance' && dxnetSyncing) {
             showFriendAcceptanceAlert = true
-            this.syncFriendWaitCountdown(dxnetJob.friendRequestSentAt)
           }
           if (
             dxnetJob.stage === 'update_score' &&
@@ -954,11 +916,6 @@ Page({
             }))
           }
         }
-      }
-
-      if (!showFriendAcceptanceAlert && friendWaitTimer !== null) {
-        clearInterval(friendWaitTimer)
-        friendWaitTimer = null
       }
 
       this.setData({
@@ -980,6 +937,7 @@ Page({
         dxnetFriendLimitAlert,
         cabinetStatusError: '',
         showFriendAcceptanceAlert,
+        dxnetFriendRequestSentAt: showFriendAcceptanceAlert ? dxnetJob?.friendRequestSentAt || '' : '',
       })
     }
   },
@@ -1044,21 +1002,13 @@ Page({
   async handleVerifyDxnetFriend() {
     if (!this.requireAuth()) return
     const jobId = this.data.dxnetJob?.id
-    if (!jobId || this.data.verifyLoading || this.data.verifyCooldownSec > 0) return
-    this.setData({ verifyLoading: true, verifyCooldownSec: VERIFY_COOLDOWN_SECONDS })
-    const tickCd = () => {
-      const next = Math.max(0, this.data.verifyCooldownSec - 1)
-      this.setData({ verifyCooldownSec: next })
-      if (next > 0) {
-        verifyCooldownTimer = setTimeout(tickCd, 1000) as unknown as number
-      }
-    }
-    verifyCooldownTimer = setTimeout(tickCd, 1000) as unknown as number
+    if (!jobId || this.data.verifyLoading) return
+    this.setData({ verifyLoading: true })
     try {
       const res = await verifyDxnetScoreJob(jobId)
       this.setData({ dxnetJob: res.job, dxnetSyncing: true })
       this.recomputeStatusView()
-      wx.showToast({ title: '后台正在确认好友状态', icon: 'success' })
+      wx.showToast({ title: '后台正在确认好友状态，请稍候', icon: 'success' })
     } catch (err) {
       wx.showToast({
         title: err instanceof Error ? err.message : '触发检查失败',

@@ -1,0 +1,74 @@
+<view class="msh-fr-root {{themeClass === 'theme-dark' ? 'is-dark' : (themeClass === 'theme-light' ? 'is-light' : '')}}">
+  <!-- bot_sends_request: waiting for bot to send friend request -->
+  <view wx:if="{{mode === 'bot_sends_request' && !friendRequestSentAt}}" class="msh-fr-sending">
+    <msh-brand-loader barsOnly="{{true}}" size="sm" />
+    <text class="msh-fr-sending-txt">Bot 正在发送好友请求，请稍候...</text>
+  </view>
+
+  <!-- Mantine Alert variant="outline" radius="md" color="blue" -->
+  <view wx:else class="msh-fr-alert">
+    <view class="msh-fr-wrapper">
+      <image class="msh-fr-icon" src="{{icons.infoCircleBlue}}" mode="aspectFit" />
+      <view class="msh-fr-body">
+        <text class="msh-fr-title">{{mode === 'bot_sends_request' ? '好友请求已发送！' : '请向 Bot 发送好友申请'}}</text>
+
+        <!-- bot_sends_request (FriendRequestAcceptanceAlert) -->
+        <block wx:if="{{mode === 'bot_sends_request'}}">
+          <text class="msh-fr-text">Bot 已发送好友申请，请登录 NET 核对时间后同意。</text>
+          <text class="msh-fr-warn">如申请时间与 {{sentAtText}} 不符，请勿同意。</text>
+
+          <view class="msh-fr-progress-root">
+            <view class="msh-fr-progress-bar" style="width: {{remainingPercent}}%;">
+              <text wx:if="{{remainingPercent >= 24}}" class="msh-fr-progress-lbl">{{timeLeft}} 秒后过期</text>
+            </view>
+            <text wx:if="{{remainingPercent < 24}}" class="msh-fr-progress-lbl-center">{{timeLeft}} 秒后过期</text>
+          </view>
+
+          <button
+            class="msh-fr-verify-btn {{(disabled || verifying || cooldownSeconds > 0) ? 'is-disabled' : ''}}"
+            loading="{{verifying}}"
+            disabled="{{disabled || verifying || cooldownSeconds > 0}}"
+            bindtap="onTapVerify"
+          >
+            {{cooldownSeconds > 0 ? '正在检查（' + cooldownSeconds + 's）' : '我已接受请求'}}
+          </button>
+        </block>
+
+        <!-- user_sends_request (LoginPage isUserSendsRequestStage) -->
+        <block wx:else>
+          <text class="msh-fr-text">请登录 maimai NET，向以下 Bot 好友码发送好友申请：</text>
+
+          <view class="msh-fr-paper">
+            <text class="msh-fr-bot-code">{{botFriendCode || '等待分配 Bot...'}}</text>
+            <button
+              wx:if="{{botFriendCode}}"
+              class="msh-fr-copy-btn"
+              bindtap="onTapCopyBotCode"
+            >复制</button>
+          </view>
+
+          <text wx:if="{{createdAtText}}" class="msh-fr-created">登录请求创建时间：{{createdAtText}}</text>
+
+          <view class="msh-fr-user-actions">
+            <button
+              class="msh-fr-verify-btn msh-fr-inline-btn {{(disabled || stage === 'accept_request' || verifying || cooldownSeconds > 0) ? 'is-disabled' : ''}}"
+              loading="{{verifying}}"
+              disabled="{{disabled || stage === 'accept_request' || verifying || cooldownSeconds > 0}}"
+              bindtap="onTapVerify"
+            >
+              {{cooldownSeconds > 0 ? '正在检查（' + cooldownSeconds + 's）' : '我已发送请求'}}
+            </button>
+            <view class="msh-fr-auto-row">
+              <msh-brand-loader barsOnly="{{true}}" size="sm" />
+              <text class="msh-fr-auto-txt">后台也会自动检查好友申请</text>
+            </view>
+          </view>
+        </block>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{showCancel}}" class="msh-fr-cancel-row">
+    <text class="msh-fr-cancel-link" bindtap="onTapCancel">取消本次登录</text>
+  </view>
+</view>

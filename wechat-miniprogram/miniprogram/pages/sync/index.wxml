@@ -7,8 +7,29 @@
   />
 
   <block wx:else>
-    <!-- 1. 登录任务进行中时原地接管展示，否则展示主站同款 ProfileCard -->
-    <view wx:if="{{!isAuthenticated && pendingLoginMode}}" class="card pending-login-card">
+    <!-- 1. 登录任务进行中时原地接管展示（wait_acceptance/wait_user_request 1:1 复刻 Web ProfileCard + FriendRequestVerification），否则展示主站同款 ProfileCard -->
+    <view wx:if="{{!isAuthenticated && pendingLoginMode === 'friend' && (pendingLoginStage === 'wait_acceptance' || pendingLoginStage === 'wait_user_request' || pendingLoginStage === 'accept_request')}}" class="friend-wait-stack">
+      <msh-profile-preview
+        wx:if="{{pendingFriendProfile}}"
+        profile="{{pendingFriendProfile}}"
+        themeClass="{{themeClass}}"
+      ></msh-profile-preview>
+      <msh-friend-request-card
+        mode="{{pendingLoginStage === 'wait_acceptance' ? 'bot_sends_request' : 'user_sends_request'}}"
+        stage="{{pendingLoginStage}}"
+        friendRequestSentAt="{{pendingFriendSentAt}}"
+        createdAt="{{pendingFriendCreatedAt}}"
+        botFriendCode="{{pendingBotCode}}"
+        disabled="{{!pendingJobId}}"
+        verifying="{{pendingVerifying}}"
+        showCancel="{{true}}"
+        themeClass="{{themeClass}}"
+        bind:verify="handleVerifyPendingFriend"
+        bind:cancel="handleCancelPendingLogin"
+      ></msh-friend-request-card>
+    </view>
+
+    <view wx:elif="{{!isAuthenticated && pendingLoginMode}}" class="card pending-login-card">
       <view class="pending-head">
         <view class="pending-head-left">
           <view class="pending-dot"></view>
@@ -24,20 +45,7 @@
         <button class="btn-outline-blue pending-copy-btn" bindtap="handleCopyPendingBotCode">复制</button>
       </view>
 
-      <view
-        wx:if="{{pendingLoginMode === 'friend' && (pendingLoginStage === 'wait_acceptance' || pendingLoginStage === 'wait_user_request' || pendingLoginStage === 'accept_request')}}"
-        class="pending-btn-row"
-      >
-        <button
-          class="btn-primary pending-half-btn"
-          loading="{{pendingVerifying}}"
-          bindtap="handleVerifyPendingFriend"
-        >
-          {{pendingLoginStage === 'wait_acceptance' ? '我已同意申请' : '我已发送请求'}}
-        </button>
-        <button class="btn-default pending-half-btn" bindtap="handleCancelPendingLogin">取消</button>
-      </view>
-      <view wx:else class="pending-foot-row">
+      <view class="pending-foot-row">
         <text class="pending-hint">后台自动轮询中，完成后将自动刷新</text>
         <text class="pending-cancel-link" bindtap="handleCancelPendingLogin">取消</text>
       </view>
@@ -337,35 +345,17 @@
     </view>
 
     <!-- FriendRequestAcceptanceAlert (DX Net wait_acceptance 1:1) -->
-    <view wx:if="{{showFriendAcceptanceAlert}}" class="card friend-accept-card">
-      <block wx:if="{{!friendRequestSentAtText}}">
-        <view class="friend-wait-row">
-          <msh-brand-loader barsOnly="{{true}}" size="sm" />
-          <text class="dimmed-note no-mb">Bot 正在发送好友请求，请稍候...</text>
-        </view>
-      </block>
-      <block wx:else>
-        <view class="alert-head-row">
-          <image class="alert-ico" src="{{icons.infoCircleBlue}}" mode="aspectFit" />
-          <text class="friend-accept-title">好友请求已发送！</text>
-        </view>
-        <text class="friend-accept-desc">Bot 已发送好友申请，请登录 NET 核对时间后同意。</text>
-        <text class="friend-accept-warn">如申请时间与 {{friendRequestSentAtText}} 不符，请勿同意。</text>
-        <view class="friend-progress-track">
-          <view class="friend-progress-bar" style="width: {{friendWaitPercent}}%;">
-            <text class="friend-progress-lbl">{{friendWaitLeftSec}} 秒后过期</text>
-          </view>
-        </view>
-        <button
-          class="btn-primary friend-verify-btn"
-          loading="{{verifyLoading}}"
-          disabled="{{verifyLoading || verifyCooldownSec > 0}}"
-          bindtap="handleVerifyDxnetFriend"
-        >
-          {{verifyCooldownSec > 0 ? '正在检查（' + verifyCooldownSec + 's）' : '我已接受请求'}}
-        </button>
-      </block>
-    </view>
+    <msh-friend-request-card
+      wx:if="{{showFriendAcceptanceAlert}}"
+      mode="bot_sends_request"
+      stage="wait_acceptance"
+      friendRequestSentAt="{{dxnetFriendRequestSentAt}}"
+      disabled="{{!dxnetJob || !dxnetJob.id}}"
+      verifying="{{verifyLoading}}"
+      showCancel="{{false}}"
+      themeClass="{{themeClass}}"
+      bind:verify="handleVerifyDxnetFriend"
+    ></msh-friend-request-card>
 
     <!-- 3. 主站同款 二维码绑定 CabinetBindingCard -->
     <view class="card">

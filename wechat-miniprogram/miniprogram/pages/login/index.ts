@@ -40,6 +40,7 @@ import {
 } from '../../utils/platform'
 import { invalidateDataCache } from '../../utils/store'
 import { applyNavigationBarTheme, resolveThemeClass } from '../../utils/theme'
+import type { UserProfile } from '../../utils/types'
 
 type LoginTab = 'friendCode' | 'password' | 'qr'
 type FriendMethod = 'bot_sends_request' | 'user_sends_request'
@@ -132,6 +133,9 @@ Page({
     friendJobId: '',
     friendStage: '',
     friendStatus: '',
+    friendRequestSentAt: '',
+    friendCreatedAt: '',
+    friendProfile: null as UserProfile['profile'] | null,
     assignedBotCode: '',
     friendPolling: false,
     friendLoading: false,
@@ -195,6 +199,9 @@ Page({
         assignedBotCode: pendingFriend.botFriendCode,
         friendStage: pendingFriend.stage,
         friendStatus: pendingFriend.status,
+        friendRequestSentAt: pendingFriend.friendRequestSentAt || '',
+        friendCreatedAt: pendingFriend.createdAt || '',
+        friendProfile: pendingFriend.profile || null,
         friendPolling: true,
         friendLoading: false,
         pwdLoading: false,
@@ -301,6 +308,9 @@ Page({
       friendJobId: '',
       friendStage: '',
       friendStatus: '',
+      friendRequestSentAt: '',
+      friendCreatedAt: '',
+      friendProfile: null,
       assignedBotCode: '',
     })
     persistLastAccount({ friendCode: code })
@@ -325,6 +335,8 @@ Page({
       const stage = String(res.job?.stage || '')
       const status = String(res.job?.status || 'queued')
       const createdAt = String(res.createdAt || res.job?.createdAt || '')
+      const sentAt = typeof res.job?.friendRequestSentAt === 'string' ? res.job.friendRequestSentAt : ''
+      const profilePreview = res.job?.profile ?? null
       const pending = persistPendingFriendLogin({
         jobId: res.jobId,
         botFriendCode: botCode,
@@ -333,12 +345,17 @@ Page({
         method: this.data.friendMethod,
         stage,
         status,
+        friendRequestSentAt: sentAt,
+        profile: profilePreview,
       })
       this.setData({
         friendJobId: res.jobId,
         assignedBotCode: botCode,
         friendStage: stage,
         friendStatus: status,
+        friendRequestSentAt: sentAt,
+        friendCreatedAt: createdAt,
+        friendProfile: profilePreview,
         friendPolling: true,
       })
       this.pollFriendJob(res.jobId, pending.expiresAt, 1200)
@@ -365,11 +382,17 @@ Page({
         const stage = String(res.job?.stage || '')
         const status = String(res.job?.status || res.status || '')
         const botCode = String(res.job?.botUserFriendCode || this.data.assignedBotCode || '')
-        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status })
+        const sentAt = typeof res.job?.friendRequestSentAt === 'string' ? res.job.friendRequestSentAt : this.data.friendRequestSentAt
+        const createdAt = typeof res.job?.createdAt === 'string' ? res.job.createdAt : this.data.friendCreatedAt
+        const profilePreview = res.profile ?? res.job?.profile ?? this.data.friendProfile
+        updatePendingFriendLogin(jobId, { botFriendCode: botCode, stage, status, friendRequestSentAt: sentAt, profile: profilePreview })
         this.setData({
           friendStage: stage,
           friendStatus: status,
           assignedBotCode: botCode,
+          friendRequestSentAt: sentAt,
+          friendCreatedAt: createdAt,
+          friendProfile: profilePreview,
         })
         if (res.token) {
           this.stopPoll()
@@ -407,6 +430,9 @@ Page({
       friendJobId: '',
       friendStage: '',
       friendStatus: '',
+      friendRequestSentAt: '',
+      friendCreatedAt: '',
+      friendProfile: null,
       assignedBotCode: '',
       errorMsg: msg,
     })
@@ -416,11 +442,15 @@ Page({
     if (!this.data.friendJobId || this.data.verifyingFriend) return
     this.setData({ verifyingFriend: true })
     try {
-      await verifyFriendLoginRequest(this.data.friendJobId)
-      wx.showToast({ title: '已通知后台立即验证', icon: 'none' })
+      const res = await verifyFriendLoginRequest(this.data.friendJobId)
+      const stage = res.job?.stage ? String(res.job.stage) : this.data.friendStage
+      const sentAt = typeof res.job?.friendRequestSentAt === 'string' ? res.job.friendRequestSentAt : this.data.friendRequestSentAt
+      updatePendingFriendLogin(this.data.friendJobId, { stage, friendRequestSentAt: sentAt })
+      this.setData({ friendStage: stage, friendRequestSentAt: sentAt })
+      wx.showToast({ title: '后台正在确认好友状态，请稍候', icon: 'none' })
     } catch (err) {
       wx.showToast({
-        title: err instanceof Error ? err.message : '触发验证失败',
+        title: err instanceof Error ? err.message : '触发检查失败',
         icon: 'none',
       })
     } finally {

@@ -1,0 +1,60 @@
+<view wx:if="{{view}}" class="card msh-pp-card">
+  <view class="msh-pp-body">
+    <view class="msh-pp-avatar-frame">
+      <image
+        class="msh-pp-avatar-img msh-pp-avatar-placeholder"
+        src="/assets/avatar-placeholder.png"
+        mode="aspectFill"
+      />
+      <image
+        wx:if="{{view.avatarUrl}}"
+        class="msh-pp-avatar-img msh-pp-avatar-remote {{avatarLoaded ? 'loaded' : ''}}"
+        src="{{view.avatarUrl}}"
+        mode="aspectFill"
+        bindload="onAvatarLoad"
+        binderror="onAvatarError"
+      />
+    </view>
+
+    <view class="msh-pp-summary">
+      <view class="msh-pp-meta-row">
+        <view
+          wx:if="{{view.profileTitle}}"
+          class="msh-pp-title-badge"
+          style="background: {{view.titleBg}}; color: {{view.titleColor}};"
+        >
+          <text class="msh-pp-title-text">{{view.profileTitle}}</text>
+        </view>
+        <view class="msh-pp-rating-pill" style="background: {{view.ratingGradient}};">
+          Rating: {{view.profileRating}}
+        </view>
+      </view>
+      <text class="msh-pp-username">{{view.playerName}}</text>
+      <view class="msh-pp-divider"></view>
+      <view class="msh-pp-bottom-row">
+        <view class="msh-pp-ranks">
+          <image
+            wx:if="{{view.courseRankUrl}}"
+            class="msh-pp-course-img"
+            src="{{view.courseRankUrl}}"
+            mode="heightFix"
+          />
+          <image
+            wx:if="{{view.classRankUrl}}"
+            class="msh-pp-class-img"
+            src="{{view.classRankUrl}}"
+            mode="heightFix"
+          />
+          <view wx:if="{{view.awakeningCount !== null}}" class="msh-pp-star-group">
+            <image
+              class="msh-pp-star-ico"
+              src="https://cdn.maiscorehub.bakapiano.com/maimai-mobile/img/icon_star.png"
+              mode="heightFix"
+            />
+            <text class="msh-pp-star-cnt">×{{view.awakeningCount}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+</view>
