@@ -73,10 +73,11 @@
 }
 
 .msh-nav-username {
+  display: block;
   font-size: 14px;
   font-weight: 500;
   color: var(--msh-text);
-  line-height: 1.25;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

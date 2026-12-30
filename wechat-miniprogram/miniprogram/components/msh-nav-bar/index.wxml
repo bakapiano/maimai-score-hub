@@ -31,9 +31,7 @@
             binderror="onAvatarError"
           />
         </view>
-        <text class="msh-nav-username {{!isAuthenticated ? 'guest' : ''}}">
-          {{isAuthenticated ? (username || '玩家') : '未登录'}}
-        </text>
+        <text class="msh-nav-username {{!isAuthenticated ? 'guest' : ''}}">{{isAuthenticated ? (username || '玩家') : '未登录'}}</text>
         <image
           wx:if="{{!isAuthenticated}}"
           class="msh-nav-guest-chev"
