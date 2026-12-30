@@ -106,6 +106,7 @@ Component({
     maxDxScore: 0,
 
     // Collapsible sections (origin/main default collapsed)
+    scrollTargetId: '',
     ratingCalcOpen: false,
     chartDetailOpen: false,
     historyOpen: false,
@@ -154,6 +155,7 @@ Component({
     ) {
       if (!visible || !item || !item.musicId) {
         this.setData({
+          scrollTargetId: '',
           ratingCalcOpen: false,
           chartDetailOpen: false,
           historyOpen: false,
@@ -185,6 +187,7 @@ Component({
         maxDxScore: noteStats.total > 0 ? noteStats.total * 3 : 0,
         hasNoteData: noteStats.hasBreakdown,
         totalNotes: noteStats.total,
+        scrollTargetId: '',
         ratingCalcOpen: false,
         chartDetailOpen: false,
         historyOpen: false,
@@ -240,12 +243,24 @@ Component({
       })
     },
 
+    scrollToSection(this: WechatMiniprogram.Component.TrivialInstance, id: string) {
+      this.setData({ scrollTargetId: '' }, () => {
+        this.setData({ scrollTargetId: id })
+      })
+    },
+
     onToggleRatingCalc(this: WechatMiniprogram.Component.TrivialInstance) {
-      this.setData({ ratingCalcOpen: !this.data.ratingCalcOpen })
+      const next = !this.data.ratingCalcOpen
+      this.setData({ ratingCalcOpen: next }, () => {
+        if (next) this.scrollToSection('sec-rating-calc')
+      })
     },
 
     onToggleChartDetail(this: WechatMiniprogram.Component.TrivialInstance) {
-      this.setData({ chartDetailOpen: !this.data.chartDetailOpen })
+      const next = !this.data.chartDetailOpen
+      this.setData({ chartDetailOpen: next }, () => {
+        if (next) this.scrollToSection('sec-chart-detail')
+      })
     },
 
     onSwitchCalcTableMode(
@@ -286,7 +301,9 @@ Component({
 
     async onToggleHistory(this: WechatMiniprogram.Component.TrivialInstance) {
       const next = !this.data.historyOpen
-      this.setData({ historyOpen: next })
+      this.setData({ historyOpen: next }, () => {
+        if (next) this.scrollToSection('sec-history')
+      })
       if (!next || this.data.historyLoaded) return
       await this.loadChartHistory(false)
     },

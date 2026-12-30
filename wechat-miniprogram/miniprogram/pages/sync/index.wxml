@@ -1,5 +1,6 @@
 <view class="sync-root {{themeClass}}">
 <msh-nav-bar
+  id="msh-nav-bar"
   mode="profile"
   isAuthenticated="{{isAuthenticated}}"
   avatarUrl="{{avatarUrl}}"

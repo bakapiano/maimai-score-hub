@@ -467,6 +467,7 @@ Page({
       'cornerDownLeftBlue',
       'download',
       'downloadDark',
+      'downloadWhite',
       'filter',
       'filterBlue',
       'filterDark',
@@ -478,6 +479,7 @@ Page({
       'settings',
       'settingsDark',
       'share',
+      'shareDark',
       'sparklesBlue',
       'table',
       'tableDark',
@@ -491,6 +493,7 @@ Page({
     // Shared export preview
     isAuthenticated: initialScoresNav.isAuthenticated,
     exporting: false,
+    exportPreviewVisible: false,
     exportedImagePath: '',
     exportedLabel: '',
 
@@ -876,7 +879,10 @@ Page({
     }
     scoresTabEnteredAt = now
     const patch: Record<string, unknown> = { activeTab: tab }
-    if (this.data.exportedImagePath) patch.exportedImagePath = ''
+    if (this.data.exportedImagePath || this.data.exportPreviewVisible) {
+      patch.exportedImagePath = ''
+      patch.exportPreviewVisible = false
+    }
     this.setData(patch)
     const token = ++scoresTabDeferredToken
     scheduleAfterPaint(() => {
@@ -942,6 +948,7 @@ Page({
       canLevelRight: idx >= 0 && idx < this.data.levelKeys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -959,6 +966,7 @@ Page({
       canLevelRight: next < keys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -976,6 +984,7 @@ Page({
       canLevelRight: next < keys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -1056,7 +1065,7 @@ Page({
     const maxVal = this.data.levelScoreMax.trim() ? Number(this.data.levelScoreMax) : null
     const decimals = this.data.levelScoreDecimals
     const pageFilter = this.data.levelPageFilter
-    const sig = `${scoresLastLoadedRevision}|${lvl}|${minVal ?? ''}|${maxVal ?? ''}|${decimals}|${pageFilter ?? ''}|${JSON.stringify(levelSectionFilters)}`
+    const sig = `${scoresLastLoadedRevision}|${lvl}|${minVal ?? ''}|${maxVal ?? ''}|${decimals}|${JSON.stringify(pageFilter)}|${JSON.stringify(levelSectionFilters)}`
     if (sig === scoresLastLevelSig && this.data.levelSections.length > 0) {
       return
     }
@@ -1239,14 +1248,14 @@ Page({
   onPickVersionFromModal(e: WechatMiniprogram.BaseEvent) {
     const vKey = e.currentTarget.dataset.version as string
     if (!vKey) return
-    this.setData({ selectedVersionKey: vKey, versionModalVisible: false, exportedImagePath: '' })
+    this.setData({ selectedVersionKey: vKey, versionModalVisible: false, exportedImagePath: '', exportPreviewVisible: false })
     this.rebuildVersionView()
   },
 
   onSelectPlatePlan(e: WechatMiniprogram.BaseEvent) {
     const plan = e.currentTarget.dataset.plan as PlatePlan
     if (!plan || plan === this.data.platePlan) return
-    this.setData({ platePlan: plan, exportedImagePath: '' })
+    this.setData({ platePlan: plan, exportedImagePath: '', exportPreviewVisible: false })
     this.rebuildVersionView()
   },
 
@@ -1677,6 +1686,28 @@ Page({
         afterStar > 0 ? `/assets/mai/UI_GAM_Gauge_DXScoreIcon_0${afterStar}.png` : ''
       const dxStarChanged = beforeStar > 0 && afterStar > 0 && beforeStar !== afterStar
 
+      const fallbackDetail = buildFallbackDetailItem(music, ch.musicId, ch.chartIndex, existing)
+      const detailItem: EnrichedScoreItem = existing
+        ? existing
+        : {
+            ...fallbackDetail,
+            scoreNum,
+            scoreText: scoreNum > 0 ? `${scoreNum.toFixed(4)}%` : ch.after.score || fallbackDetail.scoreText,
+            rankText: rank.text || fallbackDetail.rankText,
+            rankClass: rank.cls || fallbackDetail.rankClass,
+            rankAsset: rank.asset || fallbackDetail.rankAsset,
+            rating: ch.after.rating != null ? Math.round(ch.after.rating) : fallbackDetail.rating,
+            fc: afterFcKey || fallbackDetail.fc,
+            fcLabel: afterFcKey ? afterFcKey.toUpperCase() : fallbackDetail.fcLabel,
+            fcAsset: fcAsset || fallbackDetail.fcAsset,
+            fs: afterFsKey || fallbackDetail.fs,
+            fsLabel: afterFsKey ? afterFsKey.toUpperCase() : fallbackDetail.fsLabel,
+            fsAsset: fsAsset || fallbackDetail.fsAsset,
+            dxScore: ch.after.dxScore || fallbackDetail.dxScore,
+            dxStarAsset: dxStarAsset || fallbackDetail.dxStarAsset,
+            played: scoreNum > 0 || Boolean(ch.after.score) || fallbackDetail.played,
+          }
+
       return {
         id: ch.id,
         musicId: ch.musicId,
@@ -1707,7 +1738,7 @@ Page({
         fsAsset,
         fsChanged,
         timeText: formatHistoryTime(ch.observedAt),
-        detailItem: buildFallbackDetailItem(music, ch.musicId, ch.chartIndex, existing),
+        detailItem,
       }
     })
     this.setData({ historyCards: cards })
@@ -2171,8 +2202,8 @@ Page({
         exportedImagePath: filePath,
         exportedLabel: title,
         allExportModalVisible: false,
+        exportPreviewVisible: true,
       })
-      wx.previewImage({ urls: [filePath], current: filePath })
     } catch (err) {
       wx.showModal({
         title: '导出失败',
@@ -2223,8 +2254,11 @@ Page({
     wx.showLoading({ title: '正在生成图片...' })
     try {
       const filePath = await downloadScoreExportImage(path)
-      this.setData({ exportedImagePath: filePath, exportedLabel: label })
-      wx.previewImage({ urls: [filePath], current: filePath })
+      this.setData({
+        exportedImagePath: filePath,
+        exportedLabel: label,
+        exportPreviewVisible: true,
+      })
     } catch (err) {
       wx.showModal({
         title: '导出失败',
@@ -2237,6 +2271,37 @@ Page({
     }
   },
 
+  closeExportPreview() {
+    if (this.data.exportPreviewVisible) {
+      this.setData({ exportPreviewVisible: false })
+    }
+  },
+
+  shareExportedImage() {
+    const filePath = this.data.exportedImagePath
+    if (!filePath) return
+    const wxAny = wx as unknown as {
+      showShareImageMenu?: (opts: {
+        path: string
+        fail?: (err: { errMsg?: string }) => void
+      }) => void
+    }
+    if (typeof wxAny.showShareImageMenu === 'function') {
+      wxAny.showShareImageMenu({
+        path: filePath,
+        fail: (err) => {
+          const msg = String(err?.errMsg || '')
+          if (msg.includes('cancel')) return
+          wx.previewImage({ urls: [filePath], current: filePath })
+          wx.showToast({ title: '长按图片可转发给好友', icon: 'none' })
+        },
+      })
+      return
+    }
+    wx.previewImage({ urls: [filePath], current: filePath })
+    wx.showToast({ title: '长按图片可转发给好友', icon: 'none' })
+  },
+
   previewExportedImage() {
     if (!this.data.exportedImagePath) return
     wx.previewImage({ urls: [this.data.exportedImagePath], current: this.data.exportedImagePath })
@@ -2247,7 +2312,11 @@ Page({
     wx.saveImageToPhotosAlbum({
       filePath: this.data.exportedImagePath,
       success: () => wx.showToast({ title: '已保存到相册', icon: 'success' }),
-      fail: () => wx.showToast({ title: '请授权相册权限', icon: 'none' }),
+      fail: (err) => {
+        const msg = String((err as { errMsg?: string })?.errMsg || '')
+        if (msg.includes('cancel')) return
+        wx.showToast({ title: '请授权相册权限', icon: 'none' })
+      },
     })
   },
 

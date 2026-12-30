@@ -130,6 +130,7 @@ Page({
       'chevronRightBlue',
       'id',
       'idWhite',
+      'login',
       'loginWhite',
       'password',
       'qrcode',

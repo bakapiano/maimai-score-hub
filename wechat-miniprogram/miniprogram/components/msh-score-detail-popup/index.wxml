@@ -9,7 +9,7 @@
       </view>
     </view>
 
-    <scroll-view scroll-y class="modal-body" enhanced show-scrollbar="{{false}}">
+    <scroll-view scroll-y class="modal-body" enhanced show-scrollbar="{{false}}" scroll-into-view="{{scrollTargetId}}" scroll-with-animation>
       <!-- 1. Summary Section -->
       <view class="summary-sec">
         <!-- SummaryHeader -->
@@ -137,7 +137,7 @@
       </view>
 
       <!-- 3. Rating 计算器 -->
-      <view class="divider-sec">
+      <view id="sec-rating-calc" class="divider-sec">
         <view class="acc-head" bindtap="onToggleRatingCalc">
           <view class="acc-left">
             <text class="sec-bold-title">Rating 计算器</text>
@@ -164,7 +164,7 @@
       </view>
 
       <!-- 4. 谱面详细（旧表格 0+/100-/101- 与 目标容错 双模式 1:1） -->
-      <view class="divider-sec">
+      <view id="sec-chart-detail" class="divider-sec">
         <view class="acc-head" bindtap="onToggleChartDetail">
           <view class="acc-left">
             <text class="sec-bold-title">谱面详细</text>
@@ -265,7 +265,7 @@
       </view>
 
       <!-- 5. 成绩历史 -->
-      <view class="divider-sec">
+      <view id="sec-history" class="divider-sec">
         <view class="acc-head" bindtap="onToggleHistory">
           <view class="acc-left">
             <text class="sec-bold-title">成绩历史</text>

@@ -1,6 +1,7 @@
 <view class="login-root {{themeClass}}">
   <!-- 主站同款自定义顶部导航栏：返回箭头 + 透明 Logo + 登录 maimai score hub -->
   <msh-nav-bar
+    id="msh-nav-bar"
     mode="brand"
     title="登录 maimai score hub"
     showBack="{{canGoBack}}"
@@ -120,7 +121,7 @@
             disabled="{{friendCode.length !== 15 || friendLoading || friendPolling}}"
             bindtap="handleStartFriendLogin"
           >
-            <image wx:if="{{!friendLoading && !friendPolling}}" class="btn-ico" src="{{icons.loginWhite}}" mode="aspectFit" />
+            <image wx:if="{{!friendLoading && !friendPolling}}" class="btn-ico" src="{{friendCode.length === 15 ? icons.loginWhite : icons.login}}" mode="aspectFit" />
             <text>{{friendPolling ? '正在排队/发送好友请求...' : '登录账户'}}</text>
           </button>
 

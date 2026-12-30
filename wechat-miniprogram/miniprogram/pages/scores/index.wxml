@@ -1,5 +1,6 @@
 <view class="scores-root {{themeClass}}">
   <msh-nav-bar
+    id="msh-nav-bar"
     mode="profile"
     isAuthenticated="{{isAuthenticated}}"
     avatarUrl="{{navAvatarUrl}}"
@@ -18,18 +19,6 @@
   </view>
 
   <view class="page-wrap">
-    <!-- 已导出图片预览条 -->
-    <view wx:if="{{exportedImagePath}}" class="card preview-card">
-      <view class="preview-head">
-        <text class="preview-title">已导出 {{exportedLabel}}</text>
-        <view class="preview-acts">
-          <text class="act-link" bindtap="previewExportedImage">全屏</text>
-          <text class="act-link primary" bindtap="saveExportedToAlbum">保存相册</text>
-        </view>
-      </view>
-      <image class="preview-img" src="{{exportedImagePath}}" mode="widthFix" bindtap="previewExportedImage" />
-    </view>
-
     <!-- 加载中（1:1 主站居中 BrandLoader） -->
     <msh-brand-loader
       wx:if="{{loading}}"
@@ -212,6 +201,7 @@
 
       <!-- 主站 1:1 ScoreSummaryCard (真实评级/FC/FS图 + count/total + 蓝圆+/− + 均分) -->
       <msh-score-summary
+        id="level-summary"
         wx:if="{{levelSummary}}"
         mode="card"
         summary="{{levelSummary}}"
@@ -223,6 +213,7 @@
       <view wx:for="{{levelSections}}" wx:key="key" class="tile-section">
         <!-- 主站 1:1 ScoreSectionSummary (14.9 (12) + 紧凑统计块 + 蓝圆+/−) -->
         <msh-score-summary
+          id="level-section-summary-{{index}}"
           mode="section"
           title="{{item.title}}"
           summary="{{item.summary}}"
@@ -666,7 +657,7 @@
       </view>
 
       <!-- 主站 1:1 ScoreSummaryCard -->
-      <msh-score-summary wx:if="{{allSummary}}" mode="card" summary="{{allSummary}}" />
+      <msh-score-summary id="all-summary" wx:if="{{allSummary}}" mode="card" summary="{{allSummary}}" />
 
       <view wx:if="{{allPageItems.length === 0}}" class="empty-sub">暂无成绩数据。</view>
 
@@ -1001,7 +992,7 @@
 
   <!-- 7. 保存自定义视图 -->
   <msh-popup visible="{{allSaveModalVisible}}" placement="center" bind:visible-change="closeSaveViewModal">
-    <view class="center-modal {{themeClass}}">
+    <view class="center-modal">
       <text class="sheet-title">保存自定义视图</text>
       <input class="ds-input mt-12" placeholder="如 辉代 14+ 未鸟" value="{{allSaveNameDraft}}" bindinput="onSaveNameInput" />
       <view class="center-modal-btns">
@@ -1057,6 +1048,33 @@
       <view class="center-modal-btns">
         <button class="btn-default sm-btn" disabled="{{exporting}}" bindtap="closeAllExportModal">取消</button>
         <button class="btn-primary sm-pri-btn" loading="{{exporting}}" disabled="{{exporting || allExportCount <= 0 || !allExportTitleDraft}}" bindtap="onConfirmAllExport">导出图片</button>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 9. 导出图片预览抽屉 (Option 1A) -->
+  <msh-popup visible="{{exportPreviewVisible}}" placement="bottom" bind:visible-change="closeExportPreview">
+    <view class="export-preview-sheet">
+      <view class="export-sheet-handle"></view>
+      <view class="export-sheet-head">
+        <text class="export-sheet-title">{{exportedLabel}}已生成</text>
+        <view class="export-sheet-close" bindtap="closeExportPreview">
+          <image class="export-sheet-close-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
+        </view>
+      </view>
+      <view class="export-sheet-frame" bindtap="previewExportedImage">
+        <image wx:if="{{exportedImagePath}}" class="export-sheet-img" src="{{exportedImagePath}}" mode="aspectFit" />
+        <view class="export-sheet-zoom-pill">点击全屏查看</view>
+      </view>
+      <view class="export-sheet-actions">
+        <button class="btn-default export-act-btn" bindtap="shareExportedImage">
+          <image class="btn-ico" src="{{isDark ? icons.shareDark : icons.share}}" mode="aspectFit" />
+          <text>发送给朋友</text>
+        </button>
+        <button class="btn-primary export-act-btn export-act-pri" bindtap="saveExportedToAlbum">
+          <image class="btn-ico" src="{{icons.downloadWhite}}" mode="aspectFit" />
+          <text>保存相册</text>
+        </button>
       </view>
     </view>
   </msh-popup>
