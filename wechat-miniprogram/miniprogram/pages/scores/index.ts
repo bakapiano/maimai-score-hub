@@ -62,7 +62,8 @@ import {
   ScoreViewFilter,
   ScoreViewSortBy,
 } from '../../utils/scoreView'
-import { invalidateDataCache, loadAppData } from '../../utils/store'
+import { getNavBarMetrics } from '../../utils/platform'
+import { extractNavProfile, invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import {
   EnrichedScoreItem,
@@ -436,10 +437,16 @@ function scheduleAfterPaint(fn: () => void): void {
   }
 }
 
+const initialScoresNav = extractNavProfile()
+const initialScoresNavHeight = getNavBarMetrics().totalHeight
+
 Page({
   data: {
     themeClass: '',
     isDark: false,
+    navTotalHeight: initialScoresNavHeight,
+    navAvatarUrl: initialScoresNav.avatarUrl,
+    navUsername: initialScoresNav.username,
     loading: true,
     activeTab: 'best' as ScoreTabKey,
     icons: pickIcons([
@@ -480,7 +487,7 @@ Page({
     ]),
 
     // Shared export preview
-    isAuthenticated: false,
+    isAuthenticated: initialScoresNav.isAuthenticated,
     exporting: false,
     exportedImagePath: '',
     exportedLabel: '',
@@ -624,6 +631,18 @@ Page({
     }
     applyNavigationBarTheme()
     syncCustomTabBar(this, 1, isDark)
+    const curNav = extractNavProfile()
+    if (
+      this.data.isAuthenticated !== curNav.isAuthenticated ||
+      this.data.navAvatarUrl !== curNav.avatarUrl ||
+      this.data.navUsername !== curNav.username
+    ) {
+      this.setData({
+        isAuthenticated: curNav.isAuthenticated,
+        navAvatarUrl: curNav.avatarUrl,
+        navUsername: curNav.username,
+      })
+    }
 
     const app = getApp<IAppOption>()
     let tabChanged = false
@@ -751,10 +770,13 @@ Page({
       const rawP = snap.profile?.profile
       const b50 = snap.b50
       const displayRating = b50.totalSum > 0 ? b50.totalSum : Number(rawP?.rating || 0)
+      const navProfile = extractNavProfile(snap)
 
       this.setData({
         loading: false,
         isAuthenticated: snap.isAuthenticated,
+        navAvatarUrl: navProfile.avatarUrl,
+        navUsername: navProfile.username,
         allSavedViews: snap.isAuthenticated ? this.data.allSavedViews : [],
         displayRating,
         newSum: b50.newSum,

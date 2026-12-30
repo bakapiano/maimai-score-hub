@@ -1,6 +1,13 @@
 <view class="scores-root {{themeClass}}">
+  <msh-nav-bar
+    mode="profile"
+    isAuthenticated="{{isAuthenticated}}"
+    avatarUrl="{{navAvatarUrl}}"
+    username="{{navUsername}}"
+    isDark="{{isDark}}"
+  />
   <!-- 顶部主站同款贴地底线 5 Sub-Tabs：B50 | 等级 | 版本 | 历史 | 全部 -->
-  <view class="top-tabs-sticky">
+  <view class="top-tabs-sticky" style="top: {{navTotalHeight}}px;">
     <view class="mantine-line-tabs">
       <view class="line-tab {{activeTab === 'best' ? 'active' : ''}}" data-tab="best" bindtap="onTapScoreTab">B50</view>
       <view class="line-tab {{activeTab === 'levels' ? 'active' : ''}}" data-tab="levels" bindtap="onTapScoreTab">等级</view>

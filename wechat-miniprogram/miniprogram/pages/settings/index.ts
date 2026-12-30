@@ -28,7 +28,7 @@ import {
   getMiniProgramProviderLabel,
   miniProgramLogin,
 } from '../../utils/platform'
-import { invalidateDataCache, loadAppData } from '../../utils/store'
+import { extractNavProfile, invalidateDataCache, loadAppData } from '../../utils/store'
 import {
   applyNavigationBarTheme,
   getThemePref,
@@ -66,10 +66,14 @@ function formatShortDate(iso: string): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
 }
 
+const initialSettingsNav = extractNavProfile()
+
 Page({
   data: {
     themeClass: '',
     isDark: false,
+    navAvatarUrl: initialSettingsNav.avatarUrl,
+    navUsername: initialSettingsNav.username,
     icons: pickIcons([
       'alertTriangle',
       'alertTriangleRed',
@@ -95,7 +99,7 @@ Page({
       'xDark',
     ]),
     themePref: 'auto' as ThemePref,
-    isAuthenticated: false,
+    isAuthenticated: initialSettingsNav.isAuthenticated,
     friendCode: '',
 
     // Account password & username
@@ -155,6 +159,18 @@ Page({
     }
     applyNavigationBarTheme(pref)
     syncCustomTabBar(this, 2, isDark)
+    const curNav = extractNavProfile()
+    if (
+      this.data.isAuthenticated !== curNav.isAuthenticated ||
+      this.data.navAvatarUrl !== curNav.avatarUrl ||
+      this.data.navUsername !== curNav.username
+    ) {
+      this.setData({
+        isAuthenticated: curNav.isAuthenticated,
+        navAvatarUrl: curNav.avatarUrl,
+        navUsername: curNav.username,
+      })
+    }
     void this.loadSettingsData(false)
     if (!getAccessToken()) {
       void this.checkLaunchMpPrompt()
@@ -216,6 +232,8 @@ Page({
       settingsLastMetaFetchAt = now
       this.setData({
         isAuthenticated: false,
+        navAvatarUrl: '',
+        navUsername: '未登录',
         friendCode: '',
         hasPassword: false,
         initialUsername: '',
@@ -230,8 +248,11 @@ Page({
     settingsLastMetaFetchAt = now
     const p = snap.profile
     const uname = p?.username || ''
+    const navProfile = extractNavProfile(snap)
     this.setData({
       isAuthenticated: true,
+      navAvatarUrl: navProfile.avatarUrl,
+      navUsername: navProfile.username,
       friendCode: p?.friendCode || String(wx.getStorageSync(STORAGE_KEYS.LAST_FRIEND_CODE) || ''),
       hasPassword: Boolean(p?.hasPassword),
       initialUsername: uname,

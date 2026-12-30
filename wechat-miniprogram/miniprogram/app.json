@@ -8,6 +8,7 @@
   "darkmode": true,
   "themeLocation": "theme.json",
   "window": {
+    "navigationStyle": "custom",
     "backgroundColor": "@bgColor",
     "backgroundTextStyle": "@bgTxtStyle",
     "navigationBarBackgroundColor": "@navBgColor",

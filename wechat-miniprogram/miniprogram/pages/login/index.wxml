@@ -1,11 +1,11 @@
 <view class="login-root {{themeClass}}">
-  <!-- 主站同款顶部 AppHeader：Logo + 登录 maimai score hub + 帮助胶囊 -->
-  <view class="login-header">
-    <view class="header-left">
-      <image class="brand-logo-img" src="/assets/brand-logo.png" mode="aspectFill" />
-      <text class="brand-title">登录 maimai score hub</text>
-    </view>
-  </view>
+  <!-- 主站同款自定义顶部导航栏：返回箭头 + 透明 Logo + 登录 maimai score hub -->
+  <msh-nav-bar
+    mode="brand"
+    title="登录 maimai score hub"
+    showBack="{{canGoBack}}"
+    isDark="{{isDark}}"
+  />
 
   <view class="page-wrap">
     <!-- 好友码等待确认状态（1:1 复刻 Web ProfileCard + FriendRequestVerification） -->

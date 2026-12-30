@@ -8,36 +8,6 @@
   background: var(--msh-bg);
 }
 
-/* 主站同款顶部 AppHeader */
-.login-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 18rpx 28rpx;
-  background: var(--msh-surface);
-  border-bottom: 1rpx solid var(--msh-border);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-}
-
-.brand-logo-img {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 14rpx;
-  flex-shrink: 0;
-}
-
-.brand-title {
-  font-size: 32rpx;
-  font-weight: 800;
-  color: var(--msh-text);
-  letter-spacing: -0.4rpx;
-}
-
 .help-pill {
   display: inline-flex;
   align-items: center;

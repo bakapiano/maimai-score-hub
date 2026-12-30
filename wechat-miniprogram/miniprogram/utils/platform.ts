@@ -20,6 +20,90 @@ export function getMiniProgramProviderLabel(): string {
   return getMiniProgramProvider() === 'qq' ? 'QQ' : '微信'
 }
 
+export interface NavBarMetrics {
+  statusBarHeight: number
+  navBarHeight: number
+  totalHeight: number
+  capsuleHeight: number
+  rightSafeWidth: number
+}
+
+const DEFAULT_NAV_METRICS: NavBarMetrics = {
+  statusBarHeight: 44,
+  navBarHeight: 44,
+  totalHeight: 88,
+  capsuleHeight: 32,
+  rightSafeWidth: 100,
+}
+
+let cachedNavMetrics: NavBarMetrics | null = null
+
+export function getNavBarMetrics(): NavBarMetrics {
+  if (cachedNavMetrics) return cachedNavMetrics
+
+  let statusBarHeight = DEFAULT_NAV_METRICS.statusBarHeight
+  let windowWidth = 375
+  const wxAny = wx as unknown as Record<string, unknown>
+
+  try {
+    if (typeof wxAny.getWindowInfo === 'function') {
+      const info = (wxAny.getWindowInfo as () => { statusBarHeight?: number; windowWidth?: number })()
+      if (info && typeof info.statusBarHeight === 'number' && info.statusBarHeight >= 0) {
+        statusBarHeight = Math.round(info.statusBarHeight)
+      }
+      if (info && typeof info.windowWidth === 'number' && info.windowWidth > 0) {
+        windowWidth = Math.round(info.windowWidth)
+      }
+    } else if (typeof wxAny.getSystemInfoSync === 'function') {
+      const info = (wxAny.getSystemInfoSync as () => { statusBarHeight?: number; windowWidth?: number })()
+      if (info && typeof info.statusBarHeight === 'number' && info.statusBarHeight >= 0) {
+        statusBarHeight = Math.round(info.statusBarHeight)
+      }
+      if (info && typeof info.windowWidth === 'number' && info.windowWidth > 0) {
+        windowWidth = Math.round(info.windowWidth)
+      }
+    }
+  } catch {
+    // Fallback to safe iPhone defaults
+  }
+
+  let navBarHeight = DEFAULT_NAV_METRICS.navBarHeight
+  let capsuleHeight = DEFAULT_NAV_METRICS.capsuleHeight
+  let rightSafeWidth = DEFAULT_NAV_METRICS.rightSafeWidth
+
+  try {
+    if (typeof wxAny.getMenuButtonBoundingClientRect === 'function') {
+      const rect = (
+        wxAny.getMenuButtonBoundingClientRect as () => {
+          top?: number
+          height?: number
+          left?: number
+          width?: number
+        }
+      )()
+      if (rect && typeof rect.height === 'number' && rect.height > 0 && typeof rect.top === 'number' && rect.top > 0) {
+        const gap = Math.max(4, Math.round(rect.top - statusBarHeight))
+        capsuleHeight = Math.round(rect.height)
+        navBarHeight = Math.max(40, capsuleHeight + gap * 2)
+        if (typeof rect.left === 'number' && rect.left > 0 && windowWidth > rect.left) {
+          rightSafeWidth = Math.max(96, Math.round(windowWidth - rect.left + 8))
+        }
+      }
+    }
+  } catch {
+    // Fallback to safe capsule defaults
+  }
+
+  cachedNavMetrics = {
+    statusBarHeight,
+    navBarHeight,
+    totalHeight: statusBarHeight + navBarHeight,
+    capsuleHeight,
+    rightSafeWidth,
+  }
+  return cachedNavMetrics
+}
+
 export function miniProgramLogin(timeoutMs = 10000): Promise<string> {
   return new Promise((resolve, reject) => {
     wx.login({

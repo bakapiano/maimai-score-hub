@@ -2,6 +2,7 @@
   "navigationBarTitleText": "同步数据",
   "enablePullDownRefresh": true,
   "usingComponents": {
+    "msh-nav-bar": "/components/msh-nav-bar/index",
     "msh-heatmap": "/components/msh-heatmap/index",
     "msh-skeleton": "/components/msh-skeleton/index",
     "msh-brand-loader": "/components/msh-brand-loader/index",

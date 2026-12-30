@@ -44,7 +44,7 @@ import {
 } from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
 import { recordPageLoad, trackPageView } from '../../utils/observability'
-import { invalidateDataCache, loadAppData } from '../../utils/store'
+import { extractNavProfile, invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption, UserProfile } from '../../utils/types'
 
@@ -123,6 +123,7 @@ function mapExportTone(status?: string | null): string {
 }
 
 let pollTimer: number | null = null
+const initialSyncNav = extractNavProfile()
 
 Page({
   data: {
@@ -152,14 +153,14 @@ Page({
       'xRed',
     ]),
     loading: true,
-    isAuthenticated: false,
+    isAuthenticated: initialSyncNav.isAuthenticated,
     attendanceDays: [] as ScoreHistoryDayOption[],
     ocrBusy: false,
 
     // ProfileCard
-    playerName: '-',
+    playerName: initialSyncNav.username,
     friendCode: '',
-    avatarUrl: '',
+    avatarUrl: initialSyncNav.avatarUrl,
     avatarLoaded: false,
     courseRankUrl: '',
     classRankUrl: '',

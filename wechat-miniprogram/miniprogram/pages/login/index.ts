@@ -120,6 +120,7 @@ Page({
   data: {
     themeClass: '',
     isDark: false,
+    canGoBack: false,
     icons: pickIcons([
       'bookBlue',
       'brandQqCyan',
@@ -204,7 +205,8 @@ Page({
     pageActive = true
     trackPageView('/login')
     const tc = resolveThemeClass()
-    this.setData({ themeClass: tc, isDark: tc === 'theme-dark' })
+    const canGoBack = typeof getCurrentPages === 'function' ? getCurrentPages().length > 1 : false
+    this.setData({ themeClass: tc, isDark: tc === 'theme-dark', canGoBack })
     applyNavigationBarTheme()
     if (getAccessToken()) {
       clearAllPendingLogins()

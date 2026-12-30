@@ -2,6 +2,7 @@
   "navigationBarTitleText": "乐曲成绩",
   "enablePullDownRefresh": true,
   "usingComponents": {
+    "msh-nav-bar": "/components/msh-nav-bar/index",
     "msh-popup": "/components/msh-popup/index",
     "msh-skeleton": "/components/msh-skeleton/index",
     "msh-export-score-card": "/components/msh-export-score-card/index",

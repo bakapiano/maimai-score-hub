@@ -1,0 +1,106 @@
+<view class="msh-nav-wrap {{isDark ? 'is-dark' : 'is-light'}}">
+  <!-- Fixed custom top navigation bar (aligned vertically with WeChat/QQ capsule) -->
+  <view
+    class="msh-nav-fixed"
+    style="padding-top: {{statusBarHeight}}px; height: {{totalHeight}}px;"
+  >
+    <view
+      class="msh-nav-row"
+      style="height: {{navBarHeight}}px; padding-right: {{rightSafeWidth}}px;"
+    >
+      <!-- Profile mode (Main tab pages: 1:1 Web AppHeader + HeaderProfileCard) -->
+      <view
+        wx:if="{{mode === 'profile'}}"
+        class="msh-nav-profile-trigger {{menuOpen ? 'open' : ''}}"
+        hover-class="msh-nav-trigger-hover"
+        hover-stay-time="80"
+        bindtap="onTapProfileTrigger"
+      >
+        <view class="msh-nav-avatar-box">
+          <image
+            class="msh-nav-avatar-img"
+            src="/assets/avatar-placeholder.png"
+            mode="aspectFill"
+          />
+          <image
+            wx:if="{{isAuthenticated && avatarUrl}}"
+            class="msh-nav-avatar-img msh-nav-avatar-remote {{avatarLoaded ? 'loaded' : ''}}"
+            src="{{avatarUrl}}"
+            mode="aspectFill"
+            bindload="onAvatarLoad"
+            binderror="onAvatarError"
+          />
+        </view>
+        <text class="msh-nav-username {{!isAuthenticated ? 'guest' : ''}}">
+          {{isAuthenticated ? (username || '玩家') : '未登录'}}
+        </text>
+        <image
+          wx:if="{{!isAuthenticated}}"
+          class="msh-nav-guest-chev"
+          src="{{icons.chevronRight}}"
+          mode="aspectFit"
+        />
+      </view>
+
+      <!-- Brand mode (Login page: optional Back + transparent logo + title) -->
+      <view wx:else class="msh-nav-brand-row">
+        <view
+          wx:if="{{showBack}}"
+          class="msh-nav-back-btn"
+          hover-class="msh-nav-trigger-hover"
+          hover-stay-time="80"
+          bindtap="onTapBack"
+        >
+          <image class="msh-nav-back-ico" src="{{icons.chevronLeft}}" mode="aspectFit" />
+        </view>
+        <image
+          class="msh-nav-brand-logo"
+          src="/assets/brand-logo.png"
+          mode="aspectFit"
+        />
+        <text class="msh-nav-brand-title">{{title}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- Layout spacer reserving the exact height of the fixed navigation bar -->
+  <view class="msh-nav-spacer" style="height: {{totalHeight}}px;"></view>
+
+  <!-- Mantine-style floating profile dropdown menu (authenticated only) -->
+  <block wx:if="{{menuOpen && isAuthenticated}}">
+    <view
+      class="msh-nav-backdrop"
+      catchtap="closeMenu"
+      catchtouchmove="noop"
+    ></view>
+    <view class="msh-nav-dropdown" style="top: {{menuTop}}px;">
+      <view
+        class="msh-nav-menu-item"
+        hover-class="msh-nav-menu-item-hover"
+        hover-stay-time="60"
+        bindtap="onTapSettings"
+      >
+        <image
+          class="msh-nav-menu-ico"
+          src="{{isDark ? icons.settingsDark : icons.settings}}"
+          mode="aspectFit"
+        />
+        <text class="msh-nav-menu-label">网站设置</text>
+      </view>
+      <view class="msh-nav-menu-divider"></view>
+      <view
+        class="msh-nav-menu-item danger"
+        hover-class="msh-nav-menu-item-hover"
+        hover-stay-time="60"
+        bindtap="onTapLogout"
+      >
+        <image
+          class="msh-nav-menu-ico"
+          src="{{icons.logoutRed}}"
+          mode="aspectFit"
+        />
+        <text class="msh-nav-menu-label danger">退出登录</text>
+      </view>
+    </view>
+  </block>
+</view>

@@ -10,8 +10,14 @@ import {
   B50Summary,
   enrichScores,
 } from './b50'
-import { STORAGE_KEYS } from './config'
+import { normalizeMaimaiImgUrl, STORAGE_KEYS } from './config'
 import { EnrichedScoreItem, LatestSyncData, MusicRow, UserProfile } from './types'
+
+export interface NavProfileSummary {
+  isAuthenticated: boolean
+  username: string
+  avatarUrl: string
+}
 
 export interface AppDataSnapshot {
   revision: number
@@ -38,6 +44,44 @@ export function invalidateDataCache(): void {
 
 export function getCachedSnapshot(): AppDataSnapshot | null {
   return cachedSnapshot
+}
+
+function buildNavProfileFromUser(profile: UserProfile | null | undefined): NavProfileSummary {
+  const raw = profile?.profile
+  const username =
+    (raw?.username as string) ||
+    (raw?.playerName as string) ||
+    profile?.username ||
+    profile?.friendCode ||
+    '玩家'
+  const avatarUrl = normalizeMaimaiImgUrl(raw?.avatarUrl as string | null)
+  return {
+    isAuthenticated: true,
+    username,
+    avatarUrl,
+  }
+}
+
+export function extractNavProfile(snap?: AppDataSnapshot | null): NavProfileSummary {
+  const activeSnap = snap !== undefined ? snap : cachedSnapshot
+  if (activeSnap) {
+    if (!activeSnap.isAuthenticated) {
+      return { isAuthenticated: false, username: '未登录', avatarUrl: '' }
+    }
+    return buildNavProfileFromUser(activeSnap.profile)
+  }
+  if (!getAccessToken()) {
+    return { isAuthenticated: false, username: '未登录', avatarUrl: '' }
+  }
+  try {
+    const stored = wx.getStorageSync(STORAGE_KEYS.USER_PROFILE) as UserProfile | null
+    if (stored && typeof stored === 'object') {
+      return buildNavProfileFromUser(stored)
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { isAuthenticated: true, username: '玩家', avatarUrl: '' }
 }
 
 export async function loadAppData(force = false): Promise<AppDataSnapshot> {
