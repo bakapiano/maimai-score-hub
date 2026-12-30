@@ -746,25 +746,299 @@ export async function submitRecognizedScores(
   })
 }
 
-export async function downloadScoreExportImage(relativePath: string): Promise<string> {
-  const token = getAccessToken()
+let lastExportTempFilePath = ''
+
+function arrayBufferToUtf8(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let out = ''
+  let i = 0
+  while (i < bytes.length) {
+    const b0 = bytes[i++]
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0)
+    } else if (b0 < 0xe0 && i < bytes.length) {
+      const b1 = bytes[i++]
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f))
+    } else if (b0 < 0xf0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++]
+      const b2 = bytes[i++]
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f))
+    } else if (i + 2 < bytes.length) {
+      const b1 = bytes[i++]
+      const b2 = bytes[i++]
+      const b3 = bytes[i++]
+      const cp =
+        (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+    }
+  }
+  return out
+}
+
+function getHeaderCaseInsensitive(
+  headers: Record<string, unknown> | undefined,
+  name: string,
+): string {
+  if (!headers || typeof headers !== 'object') return ''
+  const target = name.toLowerCase()
+  const keys = Object.keys(headers)
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === target) {
+      const val = headers[keys[i]]
+      return typeof val === 'string' ? val : String(val ?? '')
+    }
+  }
+  return ''
+}
+
+function bufferStartsWithJsonObject(buf: ArrayBuffer): boolean {
+  const bytes = new Uint8Array(buf)
+  for (let i = 0; i < Math.min(bytes.length, 16); i++) {
+    const b = bytes[i]
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) continue
+    return b === 0x7b
+  }
+  return false
+}
+
+function writeArrayBufferToTempImage(buf: ArrayBuffer, ext: 'jpg' | 'png'): Promise<string> {
   return new Promise((resolve, reject) => {
-    wx.downloadFile({
-      url: buildUrl(relativePath),
-      header: token ? { Authorization: `Bearer ${token}` } : {},
-      timeout: 35000,
-      success(res) {
-        if (res.statusCode === 200 && res.tempFilePath) {
-          resolve(res.tempFilePath)
-          return
+    const userDataPath =
+      typeof wx.env === 'object' && wx.env && typeof wx.env.USER_DATA_PATH === 'string'
+        ? wx.env.USER_DATA_PATH
+        : ''
+    if (typeof wx.getFileSystemManager !== 'function' || !userDataPath) {
+      reject(new ApiError(500, '当前环境不支持写入导出图片'))
+      return
+    }
+    const fs = wx.getFileSystemManager()
+    const prev = lastExportTempFilePath
+    const nextPath = `${userDataPath}/msh_export_${Date.now()}.${ext}`
+    fs.writeFile({
+      filePath: nextPath,
+      data: buf,
+      success() {
+        lastExportTempFilePath = nextPath
+        if (prev && prev !== nextPath && typeof fs.unlink === 'function') {
+          fs.unlink({ filePath: prev, fail() {} })
         }
-        reject(new ApiError(res.statusCode, `导出图片失败 (${res.statusCode})`))
+        resolve(nextPath)
       },
       fail(err) {
-        reject(new ApiError(0, err.errMsg || '下载导出图片失败'))
+        reject(new ApiError(500, err.errMsg || '保存导出图片失败'))
       },
     })
   })
+}
+
+function isRetryableDownloadFailure(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase()
+  if (lower.includes('domain list') || lower.includes('invalid url')) return false
+  return (
+    lower.includes('interrupted') ||
+    lower.includes('timeout') ||
+    lower.includes('reset') ||
+    lower.includes('abort') ||
+    lower.includes('fail')
+  )
+}
+
+function downloadCdnUrlToTempFile(url: string, metricPath: string): Promise<string> {
+  const runOnce = (disableHttp2: boolean): Promise<{ ok: true; path: string } | { ok: false; statusCode: number; errMsg: string; networkError: boolean }> =>
+    new Promise((resolve) => {
+      const opts = {
+        url,
+        timeout: 60000,
+        ...(disableHttp2 ? { enableHttp2: false } : {}),
+        success(dl: WechatMiniprogram.DownloadFileSuccessCallbackResult) {
+          if (dl.statusCode === 200 && dl.tempFilePath) {
+            resolve({ ok: true, path: dl.tempFilePath })
+            return
+          }
+          resolve({
+            ok: false,
+            statusCode: dl.statusCode,
+            errMsg: `下载导出图片失败 (${dl.statusCode})`,
+            networkError: false,
+          })
+        },
+        fail(err: WechatMiniprogram.GeneralCallbackResult) {
+          resolve({
+            ok: false,
+            statusCode: 0,
+            errMsg: err.errMsg || '下载导出图片失败',
+            networkError: true,
+          })
+        },
+      }
+      wx.downloadFile(opts as WechatMiniprogram.DownloadFileOption)
+    })
+
+  const t0 = Date.now()
+  return runOnce(false).then((first) => {
+    if (first.ok) return first.path
+    if (!first.networkError || !isRetryableDownloadFailure(first.errMsg)) {
+      recordApiMetric({
+        path: metricPath,
+        method: 'GET',
+        statusCode: first.statusCode,
+        durationMs: Date.now() - t0,
+        networkError: first.networkError,
+        errorName: first.networkError ? 'DownloadError' : 'DownloadHttpError',
+        errorMessage: first.errMsg,
+      })
+      throw new ApiError(first.statusCode, first.errMsg)
+    }
+    return new Promise<string>((resolve, reject) => {
+      setTimeout(() => {
+        runOnce(true)
+          .then((second) => {
+            if (second.ok) {
+              resolve(second.path)
+              return
+            }
+            recordApiMetric({
+              path: metricPath,
+              method: 'GET',
+              statusCode: second.statusCode,
+              durationMs: Date.now() - t0,
+              networkError: second.networkError,
+              errorName: second.networkError ? 'DownloadError' : 'DownloadHttpError',
+              errorMessage: second.errMsg,
+            })
+            reject(new ApiError(second.statusCode, second.errMsg))
+          })
+          .catch(reject)
+      }, 250)
+    })
+  })
+}
+
+async function requestExportDelivery(
+  pathWithDelivery: string,
+  method: 'GET' | 'POST',
+  data?: Record<string, unknown>,
+): Promise<string> {
+  const exec = (
+    tokenOverride?: string,
+  ): Promise<{ statusCode: number; data: unknown; header?: Record<string, unknown> }> =>
+    new Promise((resolve, reject) => {
+      const header: Record<string, string> = {}
+      if (method === 'POST') {
+        header['Content-Type'] = 'application/json'
+      }
+      const token = tokenOverride ?? getAccessToken()
+      if (token) {
+        header.Authorization = `Bearer ${token}`
+      }
+      wx.request({
+        url: buildUrl(pathWithDelivery),
+        method,
+        data,
+        header,
+        responseType: 'arraybuffer',
+        timeout: 60000,
+        success(res) {
+          resolve({
+            statusCode: res.statusCode,
+            data: res.data,
+            header: res.header as Record<string, unknown> | undefined,
+          })
+        },
+        fail(err) {
+          reject(new ApiError(0, err.errMsg || '网络请求失败，请检查网络连接'))
+        },
+      })
+    })
+
+  const t0 = Date.now()
+  let res: { statusCode: number; data: unknown; header?: Record<string, unknown> }
+  try {
+    res = await exec()
+    if (res.statusCode === 401) {
+      const refreshed = await tryRefreshToken()
+      if (refreshed) {
+        res = await exec(refreshed)
+      }
+    }
+  } catch (err) {
+    const apiErr = err instanceof ApiError ? err : null
+    recordApiMetric({
+      path: pathWithDelivery,
+      method,
+      statusCode: apiErr?.status ?? 0,
+      durationMs: Date.now() - t0,
+      networkError: true,
+      errorName: 'NetworkError',
+      errorMessage: err instanceof Error ? err.message : String(err),
+    })
+    throw err
+  }
+
+  const contentType = getHeaderCaseInsensitive(res.header, 'content-type').toLowerCase()
+  const isBuf = res.data instanceof ArrayBuffer
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    let parsedBody: unknown = res.data
+    if (isBuf) {
+      const text = arrayBufferToUtf8(res.data as ArrayBuffer)
+      try {
+        parsedBody = JSON.parse(text)
+      } catch {
+        parsedBody = text
+      }
+    }
+    const parsedErr = extractErrorMessage(parsedBody, res.statusCode)
+    recordApiMetric({
+      path: pathWithDelivery,
+      method,
+      statusCode: res.statusCode,
+      durationMs: Date.now() - t0,
+      errorMessage: res.statusCode >= 500 ? parsedErr.message : undefined,
+    })
+    throw new ApiError(res.statusCode, parsedErr.message, parsedErr.code)
+  }
+
+  recordApiMetric({
+    path: pathWithDelivery,
+    method,
+    statusCode: res.statusCode,
+    durationMs: Date.now() - t0,
+  })
+
+  if (contentType.includes('image/') && isBuf) {
+    const ext = contentType.includes('png') ? 'png' : 'jpg'
+    return writeArrayBufferToTempImage(res.data as ArrayBuffer, ext)
+  }
+
+  let parsed: unknown = res.data
+  if (isBuf && (contentType.includes('application/json') || bufferStartsWithJsonObject(res.data as ArrayBuffer))) {
+    const text = arrayBufferToUtf8(res.data as ArrayBuffer)
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new ApiError(500, '导出接口响应解析失败')
+    }
+  } else if (typeof res.data === 'string') {
+    try {
+      parsed = JSON.parse(res.data)
+    } catch {
+      throw new ApiError(500, '导出接口响应解析失败')
+    }
+  }
+
+  const url =
+    parsed && typeof parsed === 'object' ? (parsed as { url?: unknown }).url : undefined
+  if (typeof url !== 'string' || !url.trim()) {
+    throw new ApiError(500, '导出接口未返回图片地址')
+  }
+  return downloadCdnUrlToTempFile(url.trim(), pathWithDelivery)
+}
+
+export async function downloadScoreExportImage(relativePath: string): Promise<string> {
+  const pathWithDelivery = /[?&]delivery=/.test(relativePath)
+    ? relativePath
+    : `${relativePath}${relativePath.includes('?') ? '&' : '?'}delivery=url`
+  return requestExportDelivery(pathWithDelivery, 'GET')
 }
 
 export async function downloadBest50Image(): Promise<string> {
@@ -782,36 +1056,10 @@ export interface CustomViewExportPayload {
 export async function downloadCustomViewExportImage(
   payload: CustomViewExportPayload,
 ): Promise<string> {
-  const res = await request<{ url?: string; filename?: string }>(
-    '/me/score-exports/custom-view?delivery=url',
-    {
-      method: 'POST',
-      data: {
-        ...payload,
-        delivery: 'url',
-      } as unknown as Record<string, unknown>,
-      timeout: 35000,
-    },
-  )
-  if (!res || typeof res.url !== 'string' || !res.url.trim()) {
-    throw new ApiError(500, '导出接口未返回图片地址')
-  }
-  return new Promise((resolve, reject) => {
-    wx.downloadFile({
-      url: res.url as string,
-      timeout: 35000,
-      success(dl) {
-        if (dl.statusCode === 200 && dl.tempFilePath) {
-          resolve(dl.tempFilePath)
-          return
-        }
-        reject(new ApiError(dl.statusCode, `下载导出图片失败 (${dl.statusCode})`))
-      },
-      fail(err) {
-        reject(new ApiError(0, err.errMsg || '下载导出图片失败'))
-      },
-    })
-  })
+  return requestExportDelivery('/me/score-exports/custom-view?delivery=url', 'POST', {
+    ...payload,
+    delivery: 'url',
+  } as unknown as Record<string, unknown>)
 }
 
 /* ==================== Music Catalog ==================== */

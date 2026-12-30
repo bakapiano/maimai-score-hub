@@ -2189,6 +2189,7 @@ Page({
     }))
     if (!title || items.length === 0) return
     this.setData({ exporting: true })
+    let loadingVisible = true
     wx.showLoading({ title: '正在生成图片...' })
     try {
       const filePath = await downloadCustomViewExportImage({
@@ -2205,13 +2206,17 @@ Page({
         exportPreviewVisible: true,
       })
     } catch (err) {
+      if (loadingVisible) {
+        wx.hideLoading()
+        loadingVisible = false
+      }
       wx.showModal({
         title: '导出失败',
         content: err instanceof Error ? err.message : '生成图片失败',
         showCancel: false,
       })
     } finally {
-      wx.hideLoading()
+      if (loadingVisible) wx.hideLoading()
       this.setData({ exporting: false })
     }
   },
@@ -2251,6 +2256,7 @@ Page({
     }
 
     this.setData({ exporting: true })
+    let loadingVisible = true
     wx.showLoading({ title: '正在生成图片...' })
     try {
       const filePath = await downloadScoreExportImage(path)
@@ -2260,13 +2266,17 @@ Page({
         exportPreviewVisible: true,
       })
     } catch (err) {
+      if (loadingVisible) {
+        wx.hideLoading()
+        loadingVisible = false
+      }
       wx.showModal({
         title: '导出失败',
         content: err instanceof Error ? err.message : '生成图片失败',
         showCancel: false,
       })
     } finally {
-      wx.hideLoading()
+      if (loadingVisible) wx.hideLoading()
       this.setData({ exporting: false })
     }
   },
