@@ -8,6 +8,7 @@
   "darkmode": true,
   "themeLocation": "theme.json",
   "window": {
+    "navigationStyle": "custom",
     "backgroundColor": "@bgColor",
     "backgroundTextStyle": "@bgTxtStyle",
     "navigationBarBackgroundColor": "@navBgColor",
@@ -42,6 +43,11 @@
     ]
   },
   "style": "v2",
+  "networkTimeout": {
+    "request": 60000,
+    "downloadFile": 60000,
+    "uploadFile": 60000
+  },
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents"
 }

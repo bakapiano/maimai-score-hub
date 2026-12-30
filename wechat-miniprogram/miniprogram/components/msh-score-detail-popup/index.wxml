@@ -9,7 +9,7 @@
       </view>
     </view>
 
-    <scroll-view scroll-y class="modal-body" enhanced show-scrollbar="{{false}}">
+    <scroll-view scroll-y class="modal-body" enhanced show-scrollbar="{{false}}" scroll-into-view="{{scrollTargetId}}" scroll-with-animation>
       <!-- 1. Summary Section -->
       <view class="summary-sec">
         <!-- SummaryHeader -->
@@ -137,7 +137,7 @@
       </view>
 
       <!-- 3. Rating 计算器 -->
-      <view class="divider-sec">
+      <view id="sec-rating-calc" class="divider-sec">
         <view class="acc-head" bindtap="onToggleRatingCalc">
           <view class="acc-left">
             <text class="sec-bold-title">Rating 计算器</text>
@@ -164,7 +164,7 @@
       </view>
 
       <!-- 4. 谱面详细（旧表格 0+/100-/101- 与 目标容错 双模式 1:1） -->
-      <view class="divider-sec">
+      <view id="sec-chart-detail" class="divider-sec">
         <view class="acc-head" bindtap="onToggleChartDetail">
           <view class="acc-left">
             <text class="sec-bold-title">谱面详细</text>
@@ -265,7 +265,7 @@
       </view>
 
       <!-- 5. 成绩历史 -->
-      <view class="divider-sec">
+      <view id="sec-history" class="divider-sec">
         <view class="acc-head" bindtap="onToggleHistory">
           <view class="acc-left">
             <text class="sec-bold-title">成绩历史</text>
@@ -274,8 +274,12 @@
           <image class="chev-ico" src="{{historyOpen ? icons.chevronUp : icons.chevronDown}}" mode="aspectFit" />
         </view>
         <view wx:if="{{historyOpen}}" class="acc-body">
-          <msh-brand-loader wx:if="{{historyLoading}}" barsOnly="{{true}}" size="sm" centered="{{true}}" minHeight="80rpx" />
-          <view wx:elif="{{historyError}}" class="acc-empty err">{{historyError}}</view>
+          <view wx:if="{{historyUnauthed}}" class="acc-empty">未登录状态下无法读取成绩历史。</view>
+          <msh-brand-loader wx:elif="{{historyLoading}}" barsOnly="{{true}}" size="sm" centered="{{true}}" minHeight="80rpx" />
+          <view wx:elif="{{historyError && historyRows.length === 0}}" class="ch-err-box">
+            <text class="acc-empty err">{{historyError}}</text>
+            <view class="ch-retry-btn" bindtap="onRetryHistory">重试</view>
+          </view>
           <view wx:elif="{{historyRows.length === 0}}" class="acc-empty">暂无成绩变化记录（仅记录功能上线后的更新）。</view>
           <view wx:else class="ch-list">
             <view wx:for="{{historyRows}}" wx:key="id" class="ch-row">
@@ -283,18 +287,67 @@
                 <text class="ch-time">{{item.timeText}}</text>
                 <text wx:if="{{item.isNew}}" class="ch-new-pill">首次记录</text>
               </view>
-              <view wx:if="{{item.scoreText}}" class="ch-kv">
-                <text class="ch-k">达成率</text>
-                <view class="ch-trans">
-                  <image wx:if="{{item.beforeRankAsset}}" class="ch-rank-mini" src="{{item.beforeRankAsset}}" mode="aspectFit" />
-                  <text class="ch-v">{{item.scoreText}}</text>
-                  <image wx:if="{{item.afterRankAsset}}" class="ch-rank-mini" src="{{item.afterRankAsset}}" mode="aspectFit" />
+              <view class="ch-fields">
+                <view wx:if="{{item.hasScore}}" class="ch-field-box">
+                  <text class="ch-field-lbl">达成率</text>
+                  <view class="ch-trans">
+                    <view class="ch-side">
+                      <image wx:if="{{item.beforeRankAsset}}" class="ch-rank-mini" src="{{item.beforeRankAsset}}" mode="aspectFit" />
+                      <text class="ch-v">{{item.beforeScoreText}}</text>
+                    </view>
+                    <text class="ch-arrow">→</text>
+                    <view class="ch-side">
+                      <image wx:if="{{item.afterRankAsset}}" class="ch-rank-mini" src="{{item.afterRankAsset}}" mode="aspectFit" />
+                      <text class="ch-v">{{item.afterScoreText}}</text>
+                    </view>
+                  </view>
                 </view>
+                <view wx:if="{{item.hasDx}}" class="ch-field-box">
+                  <text class="ch-field-lbl">DX 分</text>
+                  <view class="ch-trans">
+                    <view class="ch-side">
+                      <text class="ch-v">{{item.beforeDxText}}</text>
+                      <image wx:if="{{item.beforeDxStarAsset}}" class="ch-dx-star" src="{{item.beforeDxStarAsset}}" mode="aspectFit" />
+                    </view>
+                    <text class="ch-arrow">→</text>
+                    <view class="ch-side">
+                      <text class="ch-v">{{item.afterDxText}}</text>
+                      <image wx:if="{{item.afterDxStarAsset}}" class="ch-dx-star" src="{{item.afterDxStarAsset}}" mode="aspectFit" />
+                    </view>
+                  </view>
+                </view>
+                <view wx:if="{{item.hasFc}}" class="ch-field-box">
+                  <text class="ch-field-lbl">FC</text>
+                  <view class="ch-trans">
+                    <view class="ch-side">
+                      <image wx:if="{{item.beforeFcAsset}}" class="ch-status-ico" src="{{item.beforeFcAsset}}" mode="aspectFit" />
+                      <text wx:else class="ch-v">{{item.beforeFcText}}</text>
+                    </view>
+                    <text class="ch-arrow">→</text>
+                    <view class="ch-side">
+                      <image wx:if="{{item.afterFcAsset}}" class="ch-status-ico" src="{{item.afterFcAsset}}" mode="aspectFit" />
+                      <text wx:else class="ch-v">{{item.afterFcText}}</text>
+                    </view>
+                  </view>
+                </view>
+                <view wx:if="{{item.hasFs}}" class="ch-field-box">
+                  <text class="ch-field-lbl">FS</text>
+                  <view class="ch-trans">
+                    <view class="ch-side">
+                      <image wx:if="{{item.beforeFsAsset}}" class="ch-status-ico" src="{{item.beforeFsAsset}}" mode="aspectFit" />
+                      <text wx:else class="ch-v">{{item.beforeFsText}}</text>
+                    </view>
+                    <text class="ch-arrow">→</text>
+                    <view class="ch-side">
+                      <image wx:if="{{item.afterFsAsset}}" class="ch-status-ico" src="{{item.afterFsAsset}}" mode="aspectFit" />
+                      <text wx:else class="ch-v">{{item.afterFsText}}</text>
+                    </view>
+                  </view>
+                </view>
+                <text wx:if="{{!item.hasAnyField}}" class="acc-empty">达成率、DX 分与 FC/FS 均无变化</text>
               </view>
-              <view wx:if="{{item.dxText}}" class="ch-kv"><text class="ch-k">DX 分</text><text class="ch-v">{{item.dxText}}</text></view>
-              <view wx:if="{{item.fcText}}" class="ch-kv"><text class="ch-k">FC</text><text class="ch-v">{{item.fcText}}</text></view>
-              <view wx:if="{{item.fsText}}" class="ch-kv"><text class="ch-k">FS</text><text class="ch-v">{{item.fsText}}</text></view>
             </view>
+            <text wx:if="{{historyError && historyRows.length > 0}}" class="acc-empty err">{{historyError}}</text>
             <view wx:if="{{historyNextCursor}}" class="ch-more" bindtap="onLoadMoreHistory">{{loadingMoreHistory ? '加载中...' : '加载更多记录'}}</view>
           </view>
         </view>

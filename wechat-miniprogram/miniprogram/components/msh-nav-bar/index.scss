@@ -1,0 +1,205 @@
+.msh-nav-wrap {
+  position: relative;
+}
+
+.msh-nav-fixed {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 900;
+  background: var(--msh-surface);
+  border-bottom: 1rpx solid var(--msh-border);
+  box-sizing: border-box;
+}
+
+.msh-nav-spacer {
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.msh-nav-row {
+  display: flex;
+  align-items: center;
+  padding-left: 16px;
+  box-sizing: border-box;
+}
+
+/* ===== Profile Mode (Main Tabs) ===== */
+.msh-nav-profile-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px 3px 3px;
+  margin-left: -3px;
+  border-radius: 8px;
+  max-width: 100%;
+  min-width: 0;
+  transition: background-color 120ms ease;
+}
+
+.msh-nav-profile-trigger.open,
+.msh-nav-trigger-hover {
+  background: var(--msh-surface-subtle);
+}
+
+.msh-nav-avatar-box {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--msh-surface-subtle);
+  border: 1rpx solid var(--msh-border);
+}
+
+.msh-nav-avatar-img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.msh-nav-avatar-remote {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.msh-nav-avatar-remote.loaded {
+  opacity: 1;
+}
+
+.msh-nav-username {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--msh-text);
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+
+.msh-nav-username.guest {
+  color: var(--msh-text-secondary);
+}
+
+.msh-nav-guest-chev {
+  width: 14px;
+  height: 14px;
+  margin-left: -4px;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+/* ===== Brand Mode (Login Page) ===== */
+.msh-nav-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.msh-nav-back-btn {
+  width: 30px;
+  height: 30px;
+  margin-left: -6px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.msh-nav-back-ico {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+.msh-nav-brand-logo {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.msh-nav-brand-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--msh-text);
+  letter-spacing: -0.2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ===== Mantine-Style Floating Profile Menu ===== */
+.msh-nav-backdrop {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 940;
+  background: transparent;
+}
+
+.msh-nav-dropdown {
+  position: fixed;
+  left: 16px;
+  width: 190px;
+  z-index: 950;
+  background: var(--msh-surface-elevated);
+  border: 1rpx solid var(--msh-border);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  box-sizing: border-box;
+}
+
+.is-dark .msh-nav-dropdown {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.msh-nav-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 6px;
+}
+
+.msh-nav-menu-item-hover {
+  background: var(--msh-surface-subtle);
+}
+
+.msh-nav-menu-ico {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.msh-nav-menu-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--msh-text);
+  line-height: 1.3;
+}
+
+.msh-nav-menu-label.danger {
+  color: var(--msh-red);
+}
+
+.msh-nav-menu-divider {
+  height: 1rpx;
+  background: var(--msh-border);
+  margin: 4px 0;
+}

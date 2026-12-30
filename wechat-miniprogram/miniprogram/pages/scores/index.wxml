@@ -1,6 +1,14 @@
 <view class="scores-root {{themeClass}}">
+  <msh-nav-bar
+    id="msh-nav-bar"
+    mode="profile"
+    isAuthenticated="{{isAuthenticated}}"
+    avatarUrl="{{navAvatarUrl}}"
+    username="{{navUsername}}"
+    isDark="{{isDark}}"
+  />
   <!-- 顶部主站同款贴地底线 5 Sub-Tabs：B50 | 等级 | 版本 | 历史 | 全部 -->
-  <view class="top-tabs-sticky">
+  <view class="top-tabs-sticky" style="top: {{navTotalHeight}}px;">
     <view class="mantine-line-tabs">
       <view class="line-tab {{activeTab === 'best' ? 'active' : ''}}" data-tab="best" bindtap="onTapScoreTab">B50</view>
       <view class="line-tab {{activeTab === 'levels' ? 'active' : ''}}" data-tab="levels" bindtap="onTapScoreTab">等级</view>
@@ -11,18 +19,6 @@
   </view>
 
   <view class="page-wrap">
-    <!-- 已导出图片预览条 -->
-    <view wx:if="{{exportedImagePath}}" class="card preview-card">
-      <view class="preview-head">
-        <text class="preview-title">已导出 {{exportedLabel}}</text>
-        <view class="preview-acts">
-          <text class="act-link" bindtap="previewExportedImage">全屏</text>
-          <text class="act-link primary" bindtap="saveExportedToAlbum">保存相册</text>
-        </view>
-      </view>
-      <image class="preview-img" src="{{exportedImagePath}}" mode="widthFix" bindtap="previewExportedImage" />
-    </view>
-
     <!-- 加载中（1:1 主站居中 BrandLoader） -->
     <msh-brand-loader
       wx:if="{{loading}}"
@@ -205,6 +201,7 @@
 
       <!-- 主站 1:1 ScoreSummaryCard (真实评级/FC/FS图 + count/total + 蓝圆+/− + 均分) -->
       <msh-score-summary
+        id="level-summary"
         wx:if="{{levelSummary}}"
         mode="card"
         summary="{{levelSummary}}"
@@ -216,6 +213,7 @@
       <view wx:for="{{levelSections}}" wx:key="key" class="tile-section">
         <!-- 主站 1:1 ScoreSectionSummary (14.9 (12) + 紧凑统计块 + 蓝圆+/−) -->
         <msh-score-summary
+          id="level-section-summary-{{index}}"
           mode="section"
           title="{{item.title}}"
           summary="{{item.summary}}"
@@ -659,7 +657,7 @@
       </view>
 
       <!-- 主站 1:1 ScoreSummaryCard -->
-      <msh-score-summary wx:if="{{allSummary}}" mode="card" summary="{{allSummary}}" />
+      <msh-score-summary id="all-summary" wx:if="{{allSummary}}" mode="card" summary="{{allSummary}}" />
 
       <view wx:if="{{allPageItems.length === 0}}" class="empty-sub">暂无成绩数据。</view>
 
@@ -994,12 +992,89 @@
 
   <!-- 7. 保存自定义视图 -->
   <msh-popup visible="{{allSaveModalVisible}}" placement="center" bind:visible-change="closeSaveViewModal">
-    <view class="center-modal {{themeClass}}">
+    <view class="center-modal">
       <text class="sheet-title">保存自定义视图</text>
       <input class="ds-input mt-12" placeholder="如 辉代 14+ 未鸟" value="{{allSaveNameDraft}}" bindinput="onSaveNameInput" />
       <view class="center-modal-btns">
         <button class="btn-default sm-btn" bindtap="closeSaveViewModal">取消</button>
         <button class="btn-primary sm-pri-btn" loading="{{allSavingView}}" disabled="{{!allSaveNameDraft}}" bindtap="onConfirmSaveView">保存</button>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 8. 导出自定义视图图片 (1:1 Web CustomViewExportModal) -->
+  <msh-popup visible="{{allExportModalVisible}}" placement="center" bind:visible-change="closeAllExportModal">
+    <view class="center-modal export-view-modal">
+      <text class="sheet-title">导出自定义视图图片</text>
+      <text class="export-modal-lbl mt-12">图片标题</text>
+      <input
+        class="ds-input"
+        maxlength="40"
+        placeholder="输入导出标题"
+        value="{{allExportTitleDraft}}"
+        bindinput="onAllExportTitleInput"
+      />
+
+      <text class="export-modal-lbl mt-12">最多导出谱面数（按当前排序裁剪）</text>
+      <view class="export-modal-seg">
+        <view
+          class="export-modal-seg-item {{allExportMaxItems === 50 ? 'active' : ''}}"
+          data-cap="50"
+          bindtap="onAllExportCapChange"
+        >前 50 张 (推荐)</view>
+        <view
+          class="export-modal-seg-item {{allExportMaxItems === 100 ? 'active' : ''}}"
+          data-cap="100"
+          bindtap="onAllExportCapChange"
+        >前 100 张 (上限)</view>
+      </view>
+
+      <text class="export-modal-lbl mt-12">图片格式</text>
+      <view class="export-modal-seg">
+        <view
+          class="export-modal-seg-item {{allExportFormat === 'jpeg' ? 'active' : ''}}"
+          data-format="jpeg"
+          bindtap="onAllExportFormatChange"
+        >JPG (体积小)</view>
+        <view
+          class="export-modal-seg-item {{allExportFormat === 'png' ? 'active' : ''}}"
+          data-format="png"
+          bindtap="onAllExportFormatChange"
+        >PNG (无损)</view>
+      </view>
+
+      <text class="export-modal-summary mt-12">将按当前排序导出 {{allExportCount}} 张谱面{{allTotalCount > allExportCount ? '（共命中 ' + allTotalCount + ' 张，已裁剪）' : ''}}{{allExportSummary ? ' · ' + allExportSummary : ''}}</text>
+
+      <view class="center-modal-btns">
+        <button class="btn-default sm-btn" disabled="{{exporting}}" bindtap="closeAllExportModal">取消</button>
+        <button class="btn-primary sm-pri-btn" loading="{{exporting}}" disabled="{{exporting || allExportCount <= 0 || !allExportTitleDraft}}" bindtap="onConfirmAllExport">导出图片</button>
+      </view>
+    </view>
+  </msh-popup>
+
+  <!-- 9. 导出图片预览抽屉 (Option 1A) -->
+  <msh-popup visible="{{exportPreviewVisible}}" placement="bottom" bind:visible-change="closeExportPreview">
+    <view class="export-preview-sheet">
+      <view class="export-sheet-handle"></view>
+      <view class="export-sheet-head">
+        <text class="export-sheet-title">{{exportedLabel}}已生成</text>
+        <view class="export-sheet-close" bindtap="closeExportPreview">
+          <image class="export-sheet-close-ico" src="{{isDark ? icons.xDark : icons.x}}" mode="aspectFit" />
+        </view>
+      </view>
+      <view class="export-sheet-frame" bindtap="previewExportedImage">
+        <image wx:if="{{exportedImagePath}}" class="export-sheet-img" src="{{exportedImagePath}}" mode="aspectFit" />
+        <view class="export-sheet-zoom-pill">点击全屏查看</view>
+      </view>
+      <view class="export-sheet-actions">
+        <button class="btn-default export-act-btn" bindtap="shareExportedImage">
+          <image class="btn-ico" src="{{isDark ? icons.shareDark : icons.share}}" mode="aspectFit" />
+          <text>发送给朋友</text>
+        </button>
+        <button class="btn-primary export-act-btn export-act-pri" bindtap="saveExportedToAlbum">
+          <image class="btn-ico" src="{{icons.downloadWhite}}" mode="aspectFit" />
+          <text>保存相册</text>
+        </button>
       </view>
     </view>
   </msh-popup>

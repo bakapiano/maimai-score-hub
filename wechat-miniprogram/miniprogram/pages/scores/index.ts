@@ -1,6 +1,7 @@
 import {
   createSavedScoreView,
   deleteSavedScoreView,
+  downloadCustomViewExportImage,
   downloadScoreExportImage,
   fetchScoreHistoryCalendar,
   fetchScoreHistoryFeed,
@@ -62,7 +63,8 @@ import {
   ScoreViewFilter,
   ScoreViewSortBy,
 } from '../../utils/scoreView'
-import { invalidateDataCache, loadAppData } from '../../utils/store'
+import { getNavBarMetrics } from '../../utils/platform'
+import { extractNavProfile, invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import {
   EnrichedScoreItem,
@@ -407,6 +409,7 @@ function parseSimpleLocalFilter(query: string): ScoreViewFilter {
 
 let allEnriched: EnrichedScoreItem[] = []
 let allUnifiedRows: EnrichedScoreItem[] = []
+let allFilteredItems: EnrichedScoreItem[] = []
 let allEvalRows: ScoreViewEvalRow[] = []
 let scoreByKey: Record<string, EnrichedScoreItem> = {}
 let musicCatalog: Record<string, MusicRow> = {}
@@ -436,10 +439,16 @@ function scheduleAfterPaint(fn: () => void): void {
   }
 }
 
+const initialScoresNav = extractNavProfile()
+const initialScoresNavHeight = getNavBarMetrics().totalHeight
+
 Page({
   data: {
     themeClass: '',
     isDark: false,
+    navTotalHeight: initialScoresNavHeight,
+    navAvatarUrl: initialScoresNav.avatarUrl,
+    navUsername: initialScoresNav.username,
     loading: true,
     activeTab: 'best' as ScoreTabKey,
     icons: pickIcons([
@@ -458,6 +467,7 @@ Page({
       'cornerDownLeftBlue',
       'download',
       'downloadDark',
+      'downloadWhite',
       'filter',
       'filterBlue',
       'filterDark',
@@ -469,6 +479,7 @@ Page({
       'settings',
       'settingsDark',
       'share',
+      'shareDark',
       'sparklesBlue',
       'table',
       'tableDark',
@@ -480,8 +491,9 @@ Page({
     ]),
 
     // Shared export preview
-    isAuthenticated: false,
+    isAuthenticated: initialScoresNav.isAuthenticated,
     exporting: false,
+    exportPreviewVisible: false,
     exportedImagePath: '',
     exportedLabel: '',
 
@@ -600,6 +612,12 @@ Page({
     allSaveModalVisible: false,
     allSaveNameDraft: '',
     allSavingView: false,
+    allExportModalVisible: false,
+    allExportTitleDraft: '',
+    allExportMaxItems: 50,
+    allExportFormat: 'jpeg' as 'jpeg' | 'png',
+    allExportCount: 0,
+    allExportSummary: '',
 
     skeletonRows: [
       [{ width: '100%', height: '140rpx', borderRadius: '16rpx' }],
@@ -624,6 +642,18 @@ Page({
     }
     applyNavigationBarTheme()
     syncCustomTabBar(this, 1, isDark)
+    const curNav = extractNavProfile()
+    if (
+      this.data.isAuthenticated !== curNav.isAuthenticated ||
+      this.data.navAvatarUrl !== curNav.avatarUrl ||
+      this.data.navUsername !== curNav.username
+    ) {
+      this.setData({
+        isAuthenticated: curNav.isAuthenticated,
+        navAvatarUrl: curNav.avatarUrl,
+        navUsername: curNav.username,
+      })
+    }
 
     const app = getApp<IAppOption>()
     let tabChanged = false
@@ -744,6 +774,7 @@ Page({
 
       // Lazy-build AllScores index only when entering 'all' tab or opening filter panel.
       allUnifiedRows = []
+      allFilteredItems = []
       allEvalRows = []
       scoresAllIndexRevision = -1
       scoresAllFilterMetaPushedRev = -1
@@ -751,10 +782,13 @@ Page({
       const rawP = snap.profile?.profile
       const b50 = snap.b50
       const displayRating = b50.totalSum > 0 ? b50.totalSum : Number(rawP?.rating || 0)
+      const navProfile = extractNavProfile(snap)
 
       this.setData({
         loading: false,
         isAuthenticated: snap.isAuthenticated,
+        navAvatarUrl: navProfile.avatarUrl,
+        navUsername: navProfile.username,
         allSavedViews: snap.isAuthenticated ? this.data.allSavedViews : [],
         displayRating,
         newSum: b50.newSum,
@@ -845,7 +879,10 @@ Page({
     }
     scoresTabEnteredAt = now
     const patch: Record<string, unknown> = { activeTab: tab }
-    if (this.data.exportedImagePath) patch.exportedImagePath = ''
+    if (this.data.exportedImagePath || this.data.exportPreviewVisible) {
+      patch.exportedImagePath = ''
+      patch.exportPreviewVisible = false
+    }
     this.setData(patch)
     const token = ++scoresTabDeferredToken
     scheduleAfterPaint(() => {
@@ -911,6 +948,7 @@ Page({
       canLevelRight: idx >= 0 && idx < this.data.levelKeys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -928,6 +966,7 @@ Page({
       canLevelRight: next < keys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -945,6 +984,7 @@ Page({
       canLevelRight: next < keys.length - 1,
       levelPageFilter: null,
       exportedImagePath: '',
+      exportPreviewVisible: false,
     })
     this.rebuildLevelView()
   },
@@ -1025,7 +1065,7 @@ Page({
     const maxVal = this.data.levelScoreMax.trim() ? Number(this.data.levelScoreMax) : null
     const decimals = this.data.levelScoreDecimals
     const pageFilter = this.data.levelPageFilter
-    const sig = `${scoresLastLoadedRevision}|${lvl}|${minVal ?? ''}|${maxVal ?? ''}|${decimals}|${pageFilter ?? ''}|${JSON.stringify(levelSectionFilters)}`
+    const sig = `${scoresLastLoadedRevision}|${lvl}|${minVal ?? ''}|${maxVal ?? ''}|${decimals}|${JSON.stringify(pageFilter)}|${JSON.stringify(levelSectionFilters)}`
     if (sig === scoresLastLevelSig && this.data.levelSections.length > 0) {
       return
     }
@@ -1208,14 +1248,14 @@ Page({
   onPickVersionFromModal(e: WechatMiniprogram.BaseEvent) {
     const vKey = e.currentTarget.dataset.version as string
     if (!vKey) return
-    this.setData({ selectedVersionKey: vKey, versionModalVisible: false, exportedImagePath: '' })
+    this.setData({ selectedVersionKey: vKey, versionModalVisible: false, exportedImagePath: '', exportPreviewVisible: false })
     this.rebuildVersionView()
   },
 
   onSelectPlatePlan(e: WechatMiniprogram.BaseEvent) {
     const plan = e.currentTarget.dataset.plan as PlatePlan
     if (!plan || plan === this.data.platePlan) return
-    this.setData({ platePlan: plan, exportedImagePath: '' })
+    this.setData({ platePlan: plan, exportedImagePath: '', exportPreviewVisible: false })
     this.rebuildVersionView()
   },
 
@@ -1646,6 +1686,28 @@ Page({
         afterStar > 0 ? `/assets/mai/UI_GAM_Gauge_DXScoreIcon_0${afterStar}.png` : ''
       const dxStarChanged = beforeStar > 0 && afterStar > 0 && beforeStar !== afterStar
 
+      const fallbackDetail = buildFallbackDetailItem(music, ch.musicId, ch.chartIndex, existing)
+      const detailItem: EnrichedScoreItem = existing
+        ? existing
+        : {
+            ...fallbackDetail,
+            scoreNum,
+            scoreText: scoreNum > 0 ? `${scoreNum.toFixed(4)}%` : ch.after.score || fallbackDetail.scoreText,
+            rankText: rank.text || fallbackDetail.rankText,
+            rankClass: rank.cls || fallbackDetail.rankClass,
+            rankAsset: rank.asset || fallbackDetail.rankAsset,
+            rating: ch.after.rating != null ? Math.round(ch.after.rating) : fallbackDetail.rating,
+            fc: afterFcKey || fallbackDetail.fc,
+            fcLabel: afterFcKey ? afterFcKey.toUpperCase() : fallbackDetail.fcLabel,
+            fcAsset: fcAsset || fallbackDetail.fcAsset,
+            fs: afterFsKey || fallbackDetail.fs,
+            fsLabel: afterFsKey ? afterFsKey.toUpperCase() : fallbackDetail.fsLabel,
+            fsAsset: fsAsset || fallbackDetail.fsAsset,
+            dxScore: ch.after.dxScore || fallbackDetail.dxScore,
+            dxStarAsset: dxStarAsset || fallbackDetail.dxStarAsset,
+            played: scoreNum > 0 || Boolean(ch.after.score) || fallbackDetail.played,
+          }
+
       return {
         id: ch.id,
         musicId: ch.musicId,
@@ -1676,7 +1738,7 @@ Page({
         fsAsset,
         fsChanged,
         timeText: formatHistoryTime(ch.observedAt),
-        detailItem: buildFallbackDetailItem(music, ch.musicId, ch.chartIndex, existing),
+        detailItem,
       }
     })
     this.setData({ historyCards: cards })
@@ -1939,6 +2001,7 @@ Page({
     })
 
     const filtered = evalRes.items
+    allFilteredItems = filtered
     const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
     const page = resetPage ? 1 : Math.min(this.data.allPage, totalPages)
     const start = (page - 1) * pageSize
@@ -2078,9 +2141,93 @@ Page({
   },
 
   /* ==================== Shared Export & Detail Modal ==================== */
+  openAllExportModal() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
+    if (allFilteredItems.length === 0) return
+    const defaultTitle = this.data.allActiveViewName || '自定义成绩视图'
+    const summary = this.data.allChips.map((c) => c.label).join(' · ')
+    const cap = 50
+    this.setData({
+      allExportModalVisible: true,
+      allExportTitleDraft: defaultTitle,
+      allExportMaxItems: cap,
+      allExportFormat: 'jpeg',
+      allExportCount: Math.min(allFilteredItems.length, cap),
+      allExportSummary: summary,
+    })
+  },
+  closeAllExportModal() {
+    this.setData({ allExportModalVisible: false })
+  },
+  onAllExportTitleInput(e: WechatMiniprogram.Input) {
+    this.setData({ allExportTitleDraft: e.detail.value })
+  },
+  onAllExportCapChange(e: WechatMiniprogram.BaseEvent) {
+    const cap = Number(e.currentTarget.dataset.cap) === 100 ? 100 : 50
+    this.setData({
+      allExportMaxItems: cap,
+      allExportCount: Math.min(allFilteredItems.length, cap),
+    })
+  },
+  onAllExportFormatChange(e: WechatMiniprogram.BaseEvent) {
+    const fmt = e.currentTarget.dataset.format === 'png' ? 'png' : 'jpeg'
+    this.setData({ allExportFormat: fmt })
+  },
+  async onConfirmAllExport() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
+    if (this.data.exporting) return
+    const title = this.data.allExportTitleDraft.trim()
+    const items = allFilteredItems.slice(0, this.data.allExportMaxItems).map((r) => ({
+      musicId: r.musicId,
+      chartIndex: r.chartIndex,
+    }))
+    if (!title || items.length === 0) return
+    this.setData({ exporting: true })
+    let loadingVisible = true
+    wx.showLoading({ title: '正在生成图片...' })
+    try {
+      const filePath = await downloadCustomViewExportImage({
+        viewTitle: title,
+        filterSummary: this.data.allExportSummary || undefined,
+        items,
+        totalMatched: this.data.allTotalBeforeLimit || allFilteredItems.length,
+        format: this.data.allExportFormat,
+      })
+      this.setData({
+        exportedImagePath: filePath,
+        exportedLabel: title,
+        allExportModalVisible: false,
+        exportPreviewVisible: true,
+      })
+    } catch (err) {
+      if (loadingVisible) {
+        wx.hideLoading()
+        loadingVisible = false
+      }
+      wx.showModal({
+        title: '导出失败',
+        content: err instanceof Error ? err.message : '生成图片失败',
+        showCancel: false,
+      })
+    } finally {
+      if (loadingVisible) wx.hideLoading()
+      this.setData({ exporting: false })
+    }
+  },
+
   async handleExportImage() {
     if (!this.data.isAuthenticated) {
       this.navigateToLogin()
+      return
+    }
+    if (this.data.activeTab === 'all') {
+      this.openAllExportModal()
       return
     }
     const tab = this.data.activeTab
@@ -2109,21 +2256,60 @@ Page({
     }
 
     this.setData({ exporting: true })
+    let loadingVisible = true
     wx.showLoading({ title: '正在生成图片...' })
     try {
       const filePath = await downloadScoreExportImage(path)
-      this.setData({ exportedImagePath: filePath, exportedLabel: label })
-      wx.previewImage({ urls: [filePath], current: filePath })
+      this.setData({
+        exportedImagePath: filePath,
+        exportedLabel: label,
+        exportPreviewVisible: true,
+      })
     } catch (err) {
+      if (loadingVisible) {
+        wx.hideLoading()
+        loadingVisible = false
+      }
       wx.showModal({
         title: '导出失败',
         content: err instanceof Error ? err.message : '生成图片失败',
         showCancel: false,
       })
     } finally {
-      wx.hideLoading()
+      if (loadingVisible) wx.hideLoading()
       this.setData({ exporting: false })
     }
+  },
+
+  closeExportPreview() {
+    if (this.data.exportPreviewVisible) {
+      this.setData({ exportPreviewVisible: false })
+    }
+  },
+
+  shareExportedImage() {
+    const filePath = this.data.exportedImagePath
+    if (!filePath) return
+    const wxAny = wx as unknown as {
+      showShareImageMenu?: (opts: {
+        path: string
+        fail?: (err: { errMsg?: string }) => void
+      }) => void
+    }
+    if (typeof wxAny.showShareImageMenu === 'function') {
+      wxAny.showShareImageMenu({
+        path: filePath,
+        fail: (err) => {
+          const msg = String(err?.errMsg || '')
+          if (msg.includes('cancel')) return
+          wx.previewImage({ urls: [filePath], current: filePath })
+          wx.showToast({ title: '长按图片可转发给好友', icon: 'none' })
+        },
+      })
+      return
+    }
+    wx.previewImage({ urls: [filePath], current: filePath })
+    wx.showToast({ title: '长按图片可转发给好友', icon: 'none' })
   },
 
   previewExportedImage() {
@@ -2136,7 +2322,11 @@ Page({
     wx.saveImageToPhotosAlbum({
       filePath: this.data.exportedImagePath,
       success: () => wx.showToast({ title: '已保存到相册', icon: 'success' }),
-      fail: () => wx.showToast({ title: '请授权相册权限', icon: 'none' }),
+      fail: (err) => {
+        const msg = String((err as { errMsg?: string })?.errMsg || '')
+        if (msg.includes('cancel')) return
+        wx.showToast({ title: '请授权相册权限', icon: 'none' })
+      },
     })
   },
 

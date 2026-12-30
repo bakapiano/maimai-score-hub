@@ -8,36 +8,6 @@
   background: var(--msh-bg);
 }
 
-/* 主站同款顶部 AppHeader */
-.login-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 18rpx 28rpx;
-  background: var(--msh-surface);
-  border-bottom: 1rpx solid var(--msh-border);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-}
-
-.brand-logo-img {
-  width: 64rpx;
-  height: 64rpx;
-  border-radius: 14rpx;
-  flex-shrink: 0;
-}
-
-.brand-title {
-  font-size: 32rpx;
-  font-weight: 800;
-  color: var(--msh-text);
-  letter-spacing: -0.4rpx;
-}
-
 .help-pill {
   display: inline-flex;
   align-items: center;
@@ -206,6 +176,13 @@
   justify-content: center;
   font-size: 28rpx !important;
   border-radius: 14rpx !important;
+}
+
+.full-submit-btn[disabled] {
+  color: var(--msh-text-secondary) !important;
+  background: var(--msh-surface-subtle) !important;
+  border: 1rpx solid var(--msh-border) !important;
+  opacity: 0.82;
 }
 
 .poll-cancel-row {
@@ -391,7 +368,7 @@
 
 /* 1:1 RegisterSteps.tsx Full-Screen Tutorial Modal */
 .tut-modal {
-  height: 92vh;
+  height: 86vh;
   background: var(--msh-surface);
   color: var(--msh-text);
   border-radius: 28rpx 28rpx 0 0;

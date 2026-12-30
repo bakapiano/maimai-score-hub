@@ -356,6 +356,13 @@ function buildTarget(target) {
     'utf8',
   )
 
+  if (target === 'wechat') {
+    const privateCfgSrc = path.join(ROOT, 'project.private.config.json')
+    if (fs.existsSync(privateCfgSrc)) {
+      fs.copyFileSync(privateCfgSrc, path.join(outDir, 'project.private.config.json'))
+    }
+  }
+
   const bytes = getDirSize(outDir)
   console.log(
     `[build:${target}] OK -> dist/${target} (${jsCount} js, ${cssCount} ${target === 'qq' ? 'qss' : 'wxss'}, ${tplCount} ${target === 'qq' ? 'qml' : 'wxml'}, ${jsonCount} json, ${assetCount} assets | ${(bytes / 1024).toFixed(1)} KB)`,

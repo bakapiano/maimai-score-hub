@@ -1,4 +1,12 @@
 <view class="settings-root {{themeClass}}">
+  <msh-nav-bar
+    id="msh-nav-bar"
+    mode="profile"
+    isAuthenticated="{{isAuthenticated}}"
+    avatarUrl="{{navAvatarUrl}}"
+    username="{{navUsername}}"
+    isDark="{{isDark}}"
+  />
   <view class="page-wrap">
     <!-- 1. 通用与应用 AppCard -->
     <view class="card">

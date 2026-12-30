@@ -150,15 +150,6 @@
   box-shadow: 0 2rpx 4rpx rgba(0, 0, 0, 0.08);
 }
 
-/* Export Preview */
-.preview-card { padding: 18rpx; }
-.preview-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12rpx; }
-.preview-title { font-size: 25rpx; font-weight: 700; color: var(--msh-text); }
-.preview-acts { display: flex; gap: 18rpx; }
-.act-link { font-size: 24rpx; color: var(--msh-dimmed); font-weight: 600; }
-.act-link.primary { color: var(--msh-blue); }
-.preview-img { width: 100%; border-radius: 10rpx; }
-
 /* ===== Tab 1: B50 RatingCard (1:1 origin/main) ===== */
 .rating-card {
   padding: 28rpx 32rpx;
@@ -750,7 +741,7 @@
 
 /* VersionPlateModal (1:1 origin/main) */
 .full-modal-sheet {
-  height: 92vh;
+  height: 86vh;
   background: var(--msh-bg);
   border-radius: 28rpx 28rpx 0 0;
   display: flex;
@@ -1065,8 +1056,135 @@
 .vm-sub { display: block; font-size: 22rpx; color: var(--msh-dimmed); margin-top: 4rpx; }
 .save-new-view-btn { margin-top: 12rpx; }
 
-.center-modal { width: 600rpx; background: var(--msh-surface); border-radius: 24rpx; padding: 32rpx; }
+.center-modal { width: 600rpx; min-height: 0; background: var(--msh-surface); border-radius: 24rpx; padding: 32rpx; }
 .center-modal-btns { display: flex; justify-content: flex-end; gap: 14rpx; margin-top: 24rpx; }
+
+.export-view-modal { width: 640rpx; }
+.export-modal-lbl { display: block; font-size: 23rpx; font-weight: 600; color: var(--msh-text); margin-bottom: 10rpx; }
+.export-modal-seg {
+  display: flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 6rpx;
+  border-radius: 12rpx;
+  background: var(--msh-surface-subtle);
+  border: 1rpx solid var(--msh-border);
+}
+.export-modal-seg-item {
+  flex: 1;
+  text-align: center;
+  padding: 12rpx 8rpx;
+  border-radius: 8rpx;
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--msh-text-secondary);
+}
+.export-modal-seg-item.active {
+  background: var(--msh-surface);
+  color: var(--msh-blue);
+  box-shadow: 0 2rpx 6rpx rgba(15, 23, 42, 0.08);
+}
+.export-modal-summary { display: block; font-size: 22rpx; line-height: 1.5; color: var(--msh-dimmed); }
+
+/* Export Preview Bottom Sheet (Option 1A) */
+.export-preview-sheet {
+  background: var(--msh-surface);
+  border-radius: 32rpx 32rpx 0 0;
+  border-top: 1rpx solid var(--msh-border);
+  padding: 20rpx 32rpx calc(36rpx + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+  box-sizing: border-box;
+}
+.export-sheet-handle {
+  width: 72rpx;
+  height: 8rpx;
+  border-radius: 999rpx;
+  background: var(--msh-border-strong);
+  margin: 0 auto;
+}
+.export-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+.export-sheet-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: var(--msh-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.export-sheet-close {
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 999rpx;
+  background: var(--msh-surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.export-sheet-close-ico {
+  width: 30rpx;
+  height: 30rpx;
+  display: block;
+}
+.export-sheet-frame {
+  position: relative;
+  width: 100%;
+  height: 600rpx;
+  border-radius: 20rpx;
+  border: 1rpx solid var(--msh-border);
+  background: var(--msh-surface-subtle);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.export-sheet-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.export-sheet-zoom-pill {
+  position: absolute;
+  right: 16rpx;
+  bottom: 16rpx;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffffff;
+  font-size: 22rpx;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.export-sheet-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20rpx;
+}
+.export-act-btn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 10rpx;
+  width: 100% !important;
+  height: 84rpx !important;
+  line-height: 84rpx !important;
+  padding: 0 20rpx !important;
+  margin: 0 !important;
+  border-radius: 20rpx !important;
+  font-size: 26rpx !important;
+  font-weight: 600 !important;
+  box-sizing: border-box;
+}
+.export-act-pri {
+  border: none !important;
+}
 
 .empty-sub { text-align: center; padding: 60rpx 24rpx; color: var(--msh-dimmed); font-size: 26rpx; }
 .err-txt { color: var(--msh-red); }

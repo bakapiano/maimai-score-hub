@@ -44,7 +44,7 @@ import {
 } from '../../utils/mpAuth'
 import { chooseSingleImage } from '../../utils/platform'
 import { recordPageLoad, trackPageView } from '../../utils/observability'
-import { invalidateDataCache, loadAppData } from '../../utils/store'
+import { extractNavProfile, invalidateDataCache, loadAppData } from '../../utils/store'
 import { applyNavigationBarTheme, resolveIsDark, resolveThemeClass, syncCustomTabBar } from '../../utils/theme'
 import { CabinetScoreJob, DxnetScoreJob, ScoreHistoryDayOption, UserProfile } from '../../utils/types'
 
@@ -122,7 +122,11 @@ function mapExportTone(status?: string | null): string {
   return 'gray'
 }
 
-let pollTimer: number | null = null
+let cabinetPollTimer: number | null = null
+let dxnetPollTimer: number | null = null
+let cabinetPollGen = 0
+let dxnetPollGen = 0
+const initialSyncNav = extractNavProfile()
 
 Page({
   data: {
@@ -152,14 +156,14 @@ Page({
       'xRed',
     ]),
     loading: true,
-    isAuthenticated: false,
+    isAuthenticated: initialSyncNav.isAuthenticated,
     attendanceDays: [] as ScoreHistoryDayOption[],
     ocrBusy: false,
 
     // ProfileCard
-    playerName: '-',
+    playerName: initialSyncNav.username,
     friendCode: '',
-    avatarUrl: '',
+    avatarUrl: initialSyncNav.avatarUrl,
     avatarLoaded: false,
     courseRankUrl: '',
     classRankUrl: '',
@@ -283,6 +287,7 @@ Page({
           pendingVerifying: false,
         })
       }
+      this.resumeActivePollingOnShow()
     }
   },
 
@@ -626,7 +631,11 @@ Page({
         syncLastAuthRendered === snap.isAuthenticated
       ) {
         if (snap.isAuthenticated) {
-          if (now - syncLastActiveJobCheckAt >= 15_000) {
+          if (
+            this.data.cabinetSyncing ||
+            this.data.dxnetSyncing ||
+            now - syncLastActiveJobCheckAt >= 15_000
+          ) {
             syncLastActiveJobCheckAt = now
             void this.restoreActiveJobs()
           }
@@ -796,31 +805,96 @@ Page({
     wx.switchTab({ url: '/pages/scores/index' })
   },
 
+  resumeActivePollingOnShow() {
+    if (this.data.cabinetSyncing && this.data.cabinetJob?.id) {
+      this.startCabinetPolling(this.data.cabinetJob.id, 0)
+    }
+    if (this.data.dxnetSyncing && this.data.dxnetJob?.id) {
+      this.startDxnetPolling(this.data.dxnetJob.id, 0)
+    }
+  },
+
   async restoreActiveJobs() {
     try {
       const [cab, dx] = await Promise.all([
         getActiveCabinetScoreJob().catch(() => ({ job: null })),
         getActiveDxnetScoreJob().catch(() => ({ job: null })),
       ])
+      if (!syncPageActive) return
+      let shouldReloadCompleted = false
+
       if (cab.job) {
+        const running = cab.job.status === 'queued' || cab.job.status === 'processing'
         this.setData({
           cabinetJob: cab.job,
-          cabinetSyncing: cab.job.status === 'queued' || cab.job.status === 'processing',
+          cabinetSyncing: running,
         })
-        if (cab.job.status === 'queued' || cab.job.status === 'processing') {
+        if (running) {
           this.startCabinetPolling(cab.job.id)
         }
-      }
-      if (dx.job) {
-        this.setData({
-          dxnetJob: dx.job,
-          dxnetSyncing: dx.job.status === 'queued' || dx.job.status === 'processing',
-        })
-        if (dx.job.status === 'queued' || dx.job.status === 'processing') {
-          this.startDxnetPolling(dx.job.id)
+      } else if (this.data.cabinetSyncing && this.data.cabinetJob?.id) {
+        const staleId = this.data.cabinetJob.id
+        try {
+          const finalJob = await getCabinetScoreJob(staleId)
+          if (!syncPageActive) return
+          const running = finalJob.status === 'queued' || finalJob.status === 'processing'
+          this.setData({ cabinetJob: finalJob, cabinetSyncing: running })
+          if (running) {
+            this.startCabinetPolling(finalJob.id)
+          } else {
+            this.stopCabinetPolling()
+            if (finalJob.status === 'completed') {
+              shouldReloadCompleted = true
+              invalidateDataCache()
+              getApp<IAppOption>().globalData.needRefresh = true
+              wx.showToast({ title: '同步完成', icon: 'success' })
+            }
+          }
+        } catch {
+          if (!syncPageActive) return
+          this.stopCabinetPolling()
+          this.setData({ cabinetSyncing: false })
         }
       }
+
+      if (dx.job) {
+        const running = dx.job.status === 'queued' || dx.job.status === 'processing'
+        this.setData({
+          dxnetJob: dx.job,
+          dxnetSyncing: running,
+        })
+        if (running) {
+          this.startDxnetPolling(dx.job.id)
+        }
+      } else if (this.data.dxnetSyncing && this.data.dxnetJob?.id) {
+        const staleId = this.data.dxnetJob.id
+        try {
+          const finalJob = await getDxnetScoreJob(staleId)
+          if (!syncPageActive) return
+          const running = finalJob.status === 'queued' || finalJob.status === 'processing'
+          this.setData({ dxnetJob: finalJob, dxnetSyncing: running })
+          if (running) {
+            this.startDxnetPolling(finalJob.id)
+          } else {
+            this.stopDxnetPolling()
+            if (finalJob.status === 'completed') {
+              shouldReloadCompleted = true
+              invalidateDataCache()
+              getApp<IAppOption>().globalData.needRefresh = true
+              wx.showToast({ title: '同步完成', icon: 'success' })
+            }
+          }
+        } catch {
+          if (!syncPageActive) return
+          this.stopDxnetPolling()
+          this.setData({ dxnetSyncing: false })
+        }
+      }
+
       this.recomputeStatusView()
+      if (shouldReloadCompleted) {
+        void this.loadState(true)
+      }
     } catch {
       // ignore
     }
@@ -1110,22 +1184,40 @@ Page({
     }
   },
 
-  stopPolling() {
-    if (pollTimer !== null) {
-      clearTimeout(pollTimer)
-      pollTimer = null
+  stopCabinetPolling() {
+    cabinetPollGen += 1
+    if (cabinetPollTimer !== null) {
+      clearTimeout(cabinetPollTimer)
+      cabinetPollTimer = null
     }
   },
 
-  startCabinetPolling(jobId: string) {
-    this.stopPolling()
+  stopDxnetPolling() {
+    dxnetPollGen += 1
+    if (dxnetPollTimer !== null) {
+      clearTimeout(dxnetPollTimer)
+      dxnetPollTimer = null
+    }
+  },
+
+  stopPolling() {
+    this.stopCabinetPolling()
+    this.stopDxnetPolling()
+  },
+
+  startCabinetPolling(jobId: string, initialDelayMs = 1200) {
+    this.stopCabinetPolling()
+    const gen = cabinetPollGen
     const tick = async () => {
+      if (!syncPageActive || gen !== cabinetPollGen) return
       try {
         const job = await getCabinetScoreJob(jobId)
+        if (!syncPageActive || gen !== cabinetPollGen) return
         const running = job.status === 'queued' || job.status === 'processing'
         this.setData({ cabinetJob: job, cabinetSyncing: running })
         this.recomputeStatusView()
         if (!running) {
+          this.stopCabinetPolling()
           if (job.status === 'completed') {
             invalidateDataCache()
             getApp<IAppOption>().globalData.needRefresh = true
@@ -1134,37 +1226,43 @@ Page({
           }
           return
         }
-        pollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+        cabinetPollTimer = setTimeout(() => void tick(), 1500) as unknown as number
       } catch {
-        pollTimer = setTimeout(() => void tick(), 2500) as unknown as number
+        if (!syncPageActive || gen !== cabinetPollGen) return
+        cabinetPollTimer = setTimeout(() => void tick(), 2500) as unknown as number
       }
     }
-    pollTimer = setTimeout(() => void tick(), 1200) as unknown as number
+    cabinetPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
   },
 
-  startDxnetPolling(jobId: string) {
-    this.stopPolling()
+  startDxnetPolling(jobId: string, initialDelayMs = 1500) {
+    this.stopDxnetPolling()
+    const gen = dxnetPollGen
     const tick = async () => {
+      if (!syncPageActive || gen !== dxnetPollGen) return
       try {
         const job = await getDxnetScoreJob(jobId)
+        if (!syncPageActive || gen !== dxnetPollGen) return
         const running = job.status === 'queued' || job.status === 'processing'
         this.setData({ dxnetJob: job, dxnetSyncing: running })
         this.recomputeStatusView()
         if (!running) {
+          this.stopDxnetPolling()
           if (job.status === 'completed') {
             invalidateDataCache()
             getApp<IAppOption>().globalData.needRefresh = true
-            wx.showToast({ title: 'DX Net 同步完成', icon: 'success' })
+            wx.showToast({ title: '同步完成', icon: 'success' })
             void this.loadState(true)
           }
           return
         }
-        pollTimer = setTimeout(() => void tick(), 2000) as unknown as number
+        dxnetPollTimer = setTimeout(() => void tick(), 2000) as unknown as number
       } catch {
-        pollTimer = setTimeout(() => void tick(), 3000) as unknown as number
+        if (!syncPageActive || gen !== dxnetPollGen) return
+        dxnetPollTimer = setTimeout(() => void tick(), 3000) as unknown as number
       }
     }
-    pollTimer = setTimeout(() => void tick(), 1500) as unknown as number
+    dxnetPollTimer = setTimeout(() => void tick(), initialDelayMs) as unknown as number
   },
 
   handleScanQr() {
@@ -1274,6 +1372,7 @@ Page({
   },
 
   handleScanBindQr() {
+    if (!this.requireAuth()) return
     wx.scanCode({
       scanType: ['qrCode'],
       success: (res) => {

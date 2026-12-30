@@ -15,16 +15,64 @@ import {
 import { getCachedSnapshot } from '../../utils/store'
 import { EnrichedScoreItem, ScoreChangeItem } from '../../utils/types'
 
+const FC_ASSET: Record<string, string> = {
+  fc: '/assets/mai/UI_MSS_MBase_Icon_FC.png',
+  'fc+': '/assets/mai/UI_MSS_MBase_Icon_FCp.png',
+  fcp: '/assets/mai/UI_MSS_MBase_Icon_FCp.png',
+  ap: '/assets/mai/UI_MSS_MBase_Icon_AP.png',
+  'ap+': '/assets/mai/UI_MSS_MBase_Icon_APp.png',
+  app: '/assets/mai/UI_MSS_MBase_Icon_APp.png',
+}
+
+const FS_ASSET: Record<string, string> = {
+  fs: '/assets/mai/UI_MSS_MBase_Icon_FS.png',
+  'fs+': '/assets/mai/UI_MSS_MBase_Icon_FSp.png',
+  fsp: '/assets/mai/UI_MSS_MBase_Icon_FSp.png',
+  fdx: '/assets/mai/UI_MSS_MBase_Icon_FSD.png',
+  'fdx+': '/assets/mai/UI_MSS_MBase_Icon_FSDp.png',
+  fdxp: '/assets/mai/UI_MSS_MBase_Icon_FSDp.png',
+  fsd: '/assets/mai/UI_MSS_MBase_Icon_FSD.png',
+  'fsd+': '/assets/mai/UI_MSS_MBase_Icon_FSDp.png',
+  fsdp: '/assets/mai/UI_MSS_MBase_Icon_FSDp.png',
+}
+
 interface ChartChangeRowView {
   id: string
   timeText: string
   isNew: boolean
-  scoreText: string
+  hasAnyField: boolean
+  hasScore: boolean
+  beforeScoreText: string
+  afterScoreText: string
   beforeRankAsset: string
   afterRankAsset: string
-  dxText: string
-  fcText: string
-  fsText: string
+  hasDx: boolean
+  beforeDxText: string
+  afterDxText: string
+  beforeDxStarAsset: string
+  afterDxStarAsset: string
+  hasFc: boolean
+  beforeFcText: string
+  afterFcText: string
+  beforeFcAsset: string
+  afterFcAsset: string
+  hasFs: boolean
+  beforeFsText: string
+  afterFsText: string
+  beforeFsAsset: string
+  afterFsAsset: string
+}
+
+interface PopupInstanceExt extends WechatMiniprogram.Component.TrivialInstance {
+  __historySeq?: number
+  __selectionKey?: string
+}
+
+function resolveChartType(item: EnrichedScoreItem): 'dx' | 'standard' | 'utage' {
+  if (item.chartIndex === 10 || item.diffLabel === '宴' || Number(item.musicId) >= 100000) {
+    return 'utage'
+  }
+  return item.isDx ? 'dx' : 'standard'
 }
 
 function formatObserved(iso: string): string {
@@ -35,35 +83,92 @@ function formatObserved(iso: string): string {
   const da = String(d.getDate()).padStart(2, '0')
   const hh = String(d.getHours()).padStart(2, '0')
   const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${y}/${mo}/${da} ${hh}:${mi}`
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${y}/${mo}/${da} ${hh}:${mi}:${ss}`
 }
 
 function fmtOpt(v?: string | null): string {
   return v && String(v).trim() ? String(v).trim() : 'N/A'
 }
 
-function mapChangeRow(ch: ScoreChangeItem): ChartChangeRowView {
+function parseDxNumeric(raw?: string | null): number | null {
+  if (raw === null || raw === undefined) return null
+  const head = String(raw).split('/')[0].replace(/,/g, '').trim()
+  if (!head) return null
+  const n = Number.parseFloat(head)
+  return Number.isFinite(n) ? n : null
+}
+
+function formatDxNumber(raw?: string | null): string {
+  const n = parseDxNumeric(raw)
+  if (n === null) return fmtOpt(raw)
+  return Math.round(n).toLocaleString('en-US')
+}
+
+function computeDxStarAsset(raw?: string | null, maxDxScore = 0): string {
+  if (maxDxScore <= 0) return ''
+  const got = parseDxNumeric(raw)
+  if (got === null) return ''
+  const pct = (got / maxDxScore) * 100
+  if (pct > 97) return '/assets/mai/UI_GAM_Gauge_DXScoreIcon_05.png'
+  if (pct > 95) return '/assets/mai/UI_GAM_Gauge_DXScoreIcon_04.png'
+  if (pct > 93) return '/assets/mai/UI_GAM_Gauge_DXScoreIcon_03.png'
+  if (pct > 90) return '/assets/mai/UI_GAM_Gauge_DXScoreIcon_02.png'
+  if (pct > 85) return '/assets/mai/UI_GAM_Gauge_DXScoreIcon_01.png'
+  return ''
+}
+
+function mapStatus(raw?: string | null, map: Record<string, string> = FC_ASSET): { text: string; asset: string } {
+  const clean = raw && String(raw).trim() ? String(raw).trim() : ''
+  if (!clean) return { text: 'N/A', asset: '' }
+  return {
+    text: clean.toUpperCase(),
+    asset: map[clean.toLowerCase()] || '',
+  }
+}
+
+function mapChangeRow(ch: ScoreChangeItem, maxDxScore = 0): ChartChangeRowView {
   const fields = new Set(ch.changedFields || [])
-  const bRank = ch.before?.score ? computeRankBadge(parseScoreNumber(ch.before.score)).asset : ''
-  const aRank = ch.after?.score ? computeRankBadge(parseScoreNumber(ch.after.score)).asset : ''
+  const hasScore = fields.has('score')
+  const hasDx = fields.has('dxScore')
+  const hasFc = fields.has('fc')
+  const hasFs = fields.has('fs')
+
+  const bScoreNum = ch.before?.score ? parseScoreNumber(ch.before.score) : 0
+  const aScoreNum = ch.after?.score ? parseScoreNumber(ch.after.score) : 0
+  const bRank = bScoreNum > 0 ? computeRankBadge(bScoreNum).asset : ''
+  const aRank = aScoreNum > 0 ? computeRankBadge(aScoreNum).asset : ''
+
+  const bFc = mapStatus(ch.before?.fc, FC_ASSET)
+  const aFc = mapStatus(ch.after?.fc, FC_ASSET)
+  const bFs = mapStatus(ch.before?.fs, FS_ASSET)
+  const aFs = mapStatus(ch.after?.fs, FS_ASSET)
+
   return {
     id: ch.id,
     timeText: formatObserved(ch.observedAt),
     isNew: fields.has('newChart'),
-    scoreText: fields.has('score')
-      ? `${fmtOpt(ch.before?.score)} → ${fmtOpt(ch.after?.score)}`
-      : '',
+    hasAnyField: hasScore || hasDx || hasFc || hasFs,
+    hasScore,
+    beforeScoreText: fmtOpt(ch.before?.score),
+    afterScoreText: fmtOpt(ch.after?.score),
     beforeRankAsset: bRank,
     afterRankAsset: aRank,
-    dxText: fields.has('dxScore')
-      ? `${fmtOpt(ch.before?.dxScore)} → ${fmtOpt(ch.after?.dxScore)}`
-      : '',
-    fcText: fields.has('fc')
-      ? `${fmtOpt(ch.before?.fc).toUpperCase()} → ${fmtOpt(ch.after?.fc).toUpperCase()}`
-      : '',
-    fsText: fields.has('fs')
-      ? `${fmtOpt(ch.before?.fs).toUpperCase()} → ${fmtOpt(ch.after?.fs).toUpperCase()}`
-      : '',
+    hasDx,
+    beforeDxText: formatDxNumber(ch.before?.dxScore),
+    afterDxText: formatDxNumber(ch.after?.dxScore),
+    beforeDxStarAsset: computeDxStarAsset(ch.before?.dxScore, maxDxScore),
+    afterDxStarAsset: computeDxStarAsset(ch.after?.dxScore, maxDxScore),
+    hasFc,
+    beforeFcText: bFc.text,
+    afterFcText: aFc.text,
+    beforeFcAsset: bFc.asset,
+    afterFcAsset: aFc.asset,
+    hasFs,
+    beforeFsText: bFs.text,
+    afterFsText: aFs.text,
+    beforeFsAsset: bFs.asset,
+    afterFsAsset: aFs.asset,
   }
 }
 
@@ -106,6 +211,7 @@ Component({
     maxDxScore: 0,
 
     // Collapsible sections (origin/main default collapsed)
+    scrollTargetId: '',
     ratingCalcOpen: false,
     chartDetailOpen: false,
     historyOpen: false,
@@ -140,6 +246,7 @@ Component({
     // Per-chart history
     historyLoading: false,
     historyLoaded: false,
+    historyUnauthed: false,
     historyError: '',
     historyRows: [] as ChartChangeRowView[],
     historyNextCursor: '',
@@ -148,22 +255,30 @@ Component({
 
   observers: {
     'visible, item'(
-      this: WechatMiniprogram.Component.TrivialInstance,
+      this: PopupInstanceExt,
       visible: boolean,
       item: EnrichedScoreItem | null,
     ) {
+      this.__historySeq = (this.__historySeq || 0) + 1
       if (!visible || !item || !item.musicId) {
+        this.__selectionKey = ''
         this.setData({
+          scrollTargetId: '',
           ratingCalcOpen: false,
           chartDetailOpen: false,
           historyOpen: false,
+          historyLoading: false,
           historyLoaded: false,
+          historyUnauthed: false,
           historyRows: [],
           historyNextCursor: '',
           historyError: '',
+          loadingMoreHistory: false,
         })
         return
       }
+      const chartType = resolveChartType(item)
+      this.__selectionKey = `${item.musicId}:${item.chartIndex}:${chartType}`
       const baseline = Math.max(Number(item.ratingFloor || 0), Number(item.rating || 0))
       const thresholds = buildRatingThresholds(item.detailLevel, baseline, item.scoreNum)
       const noteStats = parseCompactNoteStats(item.notes)
@@ -177,26 +292,35 @@ Component({
           ? `${item.level} (${item.detailLevelText})`
           : item.detailLevelText || item.level || '?'
 
-      this.setData({
-        aliases,
-        dxGotText: dxSplit.got,
-        dxMaxText: dxSplit.max,
-        levelDisplay,
-        maxDxScore: noteStats.total > 0 ? noteStats.total * 3 : 0,
-        hasNoteData: noteStats.hasBreakdown,
-        totalNotes: noteStats.total,
-        ratingCalcOpen: false,
-        chartDetailOpen: false,
-        historyOpen: false,
-        ratingBaseline: baseline,
-        ratingThresholds: thresholds,
-        legacyRows,
-        budgetView,
-        historyLoaded: false,
-        historyRows: [],
-        historyNextCursor: '',
-        historyError: '',
-      })
+      this.setData(
+        {
+          aliases,
+          dxGotText: dxSplit.got,
+          dxMaxText: dxSplit.max,
+          levelDisplay,
+          maxDxScore: noteStats.total > 0 ? noteStats.total * 3 : 0,
+          hasNoteData: noteStats.hasBreakdown,
+          totalNotes: noteStats.total,
+          scrollTargetId: '',
+          ratingCalcOpen: false,
+          chartDetailOpen: false,
+          historyOpen: false,
+          ratingBaseline: baseline,
+          ratingThresholds: thresholds,
+          legacyRows,
+          budgetView,
+          historyLoading: false,
+          historyLoaded: false,
+          historyUnauthed: false,
+          historyRows: [],
+          historyNextCursor: '',
+          historyError: '',
+          loadingMoreHistory: false,
+        },
+        () => {
+          void this.loadChartHistory(false)
+        },
+      )
     },
   },
 
@@ -240,12 +364,24 @@ Component({
       })
     },
 
+    scrollToSection(this: WechatMiniprogram.Component.TrivialInstance, id: string) {
+      this.setData({ scrollTargetId: '' }, () => {
+        this.setData({ scrollTargetId: id })
+      })
+    },
+
     onToggleRatingCalc(this: WechatMiniprogram.Component.TrivialInstance) {
-      this.setData({ ratingCalcOpen: !this.data.ratingCalcOpen })
+      const next = !this.data.ratingCalcOpen
+      this.setData({ ratingCalcOpen: next }, () => {
+        if (next) this.scrollToSection('sec-rating-calc')
+      })
     },
 
     onToggleChartDetail(this: WechatMiniprogram.Component.TrivialInstance) {
-      this.setData({ chartDetailOpen: !this.data.chartDetailOpen })
+      const next = !this.data.chartDetailOpen
+      this.setData({ chartDetailOpen: next }, () => {
+        if (next) this.scrollToSection('sec-chart-detail')
+      })
     },
 
     onSwitchCalcTableMode(
@@ -284,55 +420,97 @@ Component({
       })
     },
 
-    async onToggleHistory(this: WechatMiniprogram.Component.TrivialInstance) {
+    async onToggleHistory(this: PopupInstanceExt) {
       const next = !this.data.historyOpen
-      this.setData({ historyOpen: next })
-      if (!next || this.data.historyLoaded) return
+      this.setData({ historyOpen: next }, () => {
+        if (next) this.scrollToSection('sec-history')
+      })
+      if (!next || this.data.historyLoaded || this.data.historyLoading || Boolean(this.data.historyError)) return
       await this.loadChartHistory(false)
     },
 
-    async onLoadMoreHistory(this: WechatMiniprogram.Component.TrivialInstance) {
+    onRetryHistory(this: PopupInstanceExt) {
+      void this.loadChartHistory(false)
+    },
+
+    async onLoadMoreHistory(this: PopupInstanceExt) {
       if (!this.data.historyNextCursor || this.data.loadingMoreHistory) return
       await this.loadChartHistory(true)
     },
 
-    async loadChartHistory(
-      this: WechatMiniprogram.Component.TrivialInstance,
-      append: boolean,
-    ) {
+    async loadChartHistory(this: PopupInstanceExt, append: boolean) {
       const item = this.properties.item as EnrichedScoreItem | null
-      if (!item?.musicId) return
+      if (!item?.musicId || !this.properties.visible) return
       if (!getAccessToken()) {
         this.setData({
           historyLoaded: true,
           historyLoading: false,
+          historyUnauthed: true,
           historyRows: [],
+          historyNextCursor: '',
+          historyError: '',
         })
         return
       }
 
+      if (!append) {
+        this.__historySeq = (this.__historySeq || 0) + 1
+      }
+      const reqSeq = this.__historySeq || 0
+      const chartType = resolveChartType(item)
+      const selKey = `${item.musicId}:${item.chartIndex}:${chartType}`
+      this.__selectionKey = selKey
+
       if (append) this.setData({ loadingMoreHistory: true, historyError: '' })
-      else this.setData({ historyLoading: true, historyError: '' })
+      else this.setData({ historyLoading: true, historyUnauthed: false, historyError: '' })
       try {
         const res = await fetchScoreChangeHistory({
           musicId: item.musicId,
           chartIndex: item.chartIndex,
-          type: item.isDx ? 'dx' : 'standard',
+          type: chartType,
           limit: 20,
           cursor: append ? this.data.historyNextCursor : undefined,
         })
-        const mapped = (res.items || []).map(mapChangeRow)
-        this.setData({
-          historyLoaded: true,
-          historyRows: append ? [...this.data.historyRows, ...mapped] : mapped,
-          historyNextCursor: res.nextCursor || '',
-        })
+        if (
+          !this.properties.visible ||
+          this.__historySeq !== reqSeq ||
+          this.__selectionKey !== selKey
+        ) {
+          return
+        }
+        const maxDx = Number(this.data.maxDxScore || 0)
+        const mapped = (res.items || []).map((ch) => mapChangeRow(ch, maxDx))
+        this.setData(
+          {
+            historyLoaded: true,
+            historyUnauthed: false,
+            historyRows: append ? [...this.data.historyRows, ...mapped] : mapped,
+            historyNextCursor: res.nextCursor || '',
+            historyLoading: false,
+            loadingMoreHistory: false,
+          },
+          () => {
+            if (!append && this.data.historyOpen) this.scrollToSection('sec-history')
+          },
+        )
       } catch (err) {
-        this.setData({
-          historyError: err instanceof Error ? err.message : '读取成绩历史失败',
-        })
-      } finally {
-        this.setData({ historyLoading: false, loadingMoreHistory: false })
+        if (
+          !this.properties.visible ||
+          this.__historySeq !== reqSeq ||
+          this.__selectionKey !== selKey
+        ) {
+          return
+        }
+        this.setData(
+          {
+            historyError: err instanceof Error ? err.message : '读取成绩历史失败',
+            historyLoading: false,
+            loadingMoreHistory: false,
+          },
+          () => {
+            if (!append && this.data.historyOpen) this.scrollToSection('sec-history')
+          },
+        )
       }
     },
   },

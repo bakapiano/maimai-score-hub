@@ -1,4 +1,12 @@
 <view class="sync-root {{themeClass}}">
+<msh-nav-bar
+  id="msh-nav-bar"
+  mode="profile"
+  isAuthenticated="{{isAuthenticated}}"
+  avatarUrl="{{avatarUrl}}"
+  username="{{playerName}}"
+  isDark="{{isDark}}"
+/>
 <view class="page-wrap">
   <msh-brand-loader
     wx:if="{{loading}}"
