@@ -62,6 +62,77 @@ export class OssMediaService {
     return Boolean(this.exportCdnBaseUrl && this.exportCdnAuthKey);
   }
 
+  isExportDirectUploadEnabled(): boolean {
+    return Boolean(
+      this.isExportCdnEnabled() &&
+        this.bucket &&
+        this.endpoint &&
+        this.accessKeyId &&
+        this.accessKeySecret,
+    );
+  }
+
+  /**
+   * Upload a rendered score export object directly to private OSS under `exports/`
+   * so local fallback renders can still be served via `export-cdn` instead of
+   * streaming multi-MB payloads through backend egress.
+   */
+  async uploadExportObject(input: {
+    objectKey: string;
+    body: Buffer;
+    contentType: string;
+    filename: string;
+    timeoutMs?: number;
+  }): Promise<void> {
+    if (!this.isExportDirectUploadEnabled()) {
+      throw new Error('Export OSS direct upload is not configured');
+    }
+    const cleanKey = input.objectKey.replace(/^\/+/, '');
+    if (!cleanKey.startsWith('exports/')) {
+      throw new Error(
+        `Refusing to upload export object outside exports/: ${cleanKey}`,
+      );
+    }
+    const dateStr = new Date().toUTCString();
+    const contentMd5 = createHash('md5').update(input.body).digest('base64');
+    const canonRes = `/${this.bucket}/${cleanKey}`;
+    const stringToSign = `PUT\n${contentMd5}\n${input.contentType}\n${dateStr}\n${canonRes}`;
+    const signature = createHmac('sha1', this.accessKeySecret)
+      .update(stringToSign)
+      .digest('base64');
+
+    const safeFilename = input.filename.replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const url = `https://${this.getBucketHost()}/${cleanKey}`;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      input.timeoutMs ?? 20_000,
+    );
+    try {
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: {
+          Date: dateStr,
+          'Content-MD5': contentMd5,
+          'Content-Type': input.contentType,
+          'Content-Disposition': `attachment; filename="${safeFilename}"`,
+          'Cache-Control': 'public, max-age=86400',
+          Authorization: `OSS ${this.accessKeyId}:${signature}`,
+        },
+        body: new Uint8Array(input.body),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(
+          `OSS PUT failed HTTP ${res.status}: ${errText.slice(0, 300)}`,
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * Sign a short-lived Aliyun CDN Type-A URL for an object under `exports/`.
    * Algorithm: auth_key = {ts}-{rand}-0-{md5(path-ts-rand-0-authKey)}

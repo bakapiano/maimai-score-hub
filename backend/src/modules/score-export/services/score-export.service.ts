@@ -46,6 +46,8 @@ import {
 } from '../score-export.buckets';
 import {
   SCORE_EXPORT_RENDER_SUBJECT,
+  slimLevelBucketForNats,
+  slimVersionBucketForNats,
   type ScoreExportRenderRequest,
   type ScoreExportRenderResponse,
 } from '../score-export.nats';
@@ -154,6 +156,55 @@ export class ScoreExportService
 
   private formatContentType(format: ExportImageFormat): string {
     return format === 'png' ? 'image/png' : 'image/jpeg';
+  }
+
+  private async deliverLocalFallback(input: {
+    kind: string;
+    cacheSeed: string;
+    format: ExportImageFormat;
+    filename: string;
+    buffer: Buffer;
+  }): Promise<ScoreExportDelivery> {
+    const contentType = this.formatContentType(input.format);
+    if (this.ossMedia?.isExportDirectUploadEnabled()) {
+      const cacheHash = this.ossMedia.computeExportCacheKey(input.cacheSeed);
+      const objectKey = this.buildExportObjectKey(cacheHash, input.format);
+      const uploadStartedAt = Date.now();
+      try {
+        await this.ossMedia.uploadExportObject({
+          objectKey,
+          body: input.buffer,
+          contentType,
+          filename: input.filename,
+        });
+        const uploadMs = Date.now() - uploadStartedAt;
+        if (this.redis) {
+          await this.redis
+            .setJson(this.exportCacheRedisKey(cacheHash), objectKey, {
+              ttlSeconds: ScoreExportService.OSS_EXPORT_CACHE_TTL_SECONDS,
+            })
+            .catch(() => undefined);
+        }
+        this.logger.log(
+          `Local score export fallback uploaded to OSS kind=${input.kind} key=${objectKey} bytes=${input.buffer.length} uploadMs=${uploadMs}`,
+        );
+        return {
+          mode: 'url',
+          url: this.ossMedia.signExportCdnUrl(objectKey),
+          filename: input.filename,
+        };
+      } catch (err) {
+        this.logger.warn(
+          `Local score export OSS upload failed (${input.kind}): ${err instanceof Error ? err.message : String(err)}; serving direct buffer`,
+        );
+      }
+    }
+    return {
+      mode: 'buffer',
+      buffer: input.buffer,
+      filename: input.filename,
+      contentType,
+    };
   }
 
   private async tryOffloadExport(input: {
@@ -392,12 +443,13 @@ export class ScoreExportService
       (url) => this.loadRemoteImage(url),
       format,
     );
-    return {
-      mode: 'buffer',
-      buffer,
+    return this.deliverLocalFallback({
+      kind: 'customView',
+      cacheSeed,
+      format,
       filename,
-      contentType: this.formatContentType(format),
-    };
+      buffer,
+    });
   }
 
   async deliverBest50Image(
@@ -429,15 +481,17 @@ export class ScoreExportService
       profile,
     };
 
+    const cacheSeed = JSON.stringify({
+      kind: 'best50',
+      friendCode,
+      scoreVersion,
+      format,
+      profile,
+      rating: payload.rating,
+    });
+
     const offloaded = await this.tryOffloadExport({
-      cacheSeed: JSON.stringify({
-        kind: 'best50',
-        friendCode,
-        scoreVersion,
-        format,
-        profile,
-        rating: payload.rating,
-      }),
+      cacheSeed,
       filename,
       format,
       buildRequest: (objectKey) => ({
@@ -456,12 +510,13 @@ export class ScoreExportService
     const cacheKey = this.buildBest50CacheKey(friendCode, format, payload);
     const cached = this.best50ResultCache.get(cacheKey);
     if (cached) {
-      return {
-        mode: 'buffer',
-        buffer: cached,
+      return this.deliverLocalFallback({
+        kind: 'best50',
+        cacheSeed,
+        format,
         filename,
-        contentType: this.formatContentType(format),
-      };
+        buffer: cached,
+      });
     }
     const rendered = await renderBest50Image(
       payload,
@@ -470,12 +525,13 @@ export class ScoreExportService
       format,
     );
     this.best50ResultCache.set(cacheKey, rendered);
-    return {
-      mode: 'buffer',
-      buffer: rendered,
+    return this.deliverLocalFallback({
+      kind: 'best50',
+      cacheSeed,
+      format,
       filename,
-      contentType: this.formatContentType(format),
-    };
+      buffer: rendered,
+    });
   }
 
   async deliverLevelScoresImage(
@@ -499,16 +555,18 @@ export class ScoreExportService
     const resolvedLevelKey = levelKey ?? current.levelKey;
     const rating = this.calculateCurrentRating(scores, musicMap);
 
+    const cacheSeed = JSON.stringify({
+      kind: 'level',
+      friendCode,
+      scoreVersion,
+      levelKey: resolvedLevelKey,
+      format,
+      profile,
+      rating,
+    });
+
     const offloaded = await this.tryOffloadExport({
-      cacheSeed: JSON.stringify({
-        kind: 'level',
-        friendCode,
-        scoreVersion,
-        levelKey: resolvedLevelKey,
-        format,
-        profile,
-        rating,
-      }),
+      cacheSeed,
       filename,
       format,
       buildRequest: (objectKey) => ({
@@ -517,7 +575,7 @@ export class ScoreExportService
         filename,
         format,
         payload: {
-          bucket: current,
+          bucket: slimLevelBucketForNats(current),
           levelKey: resolvedLevelKey,
           profile,
           rating,
@@ -538,12 +596,13 @@ export class ScoreExportService
       (url) => this.loadRemoteImage(url),
       format,
     );
-    return {
-      mode: 'buffer',
-      buffer,
+    return this.deliverLocalFallback({
+      kind: 'level',
+      cacheSeed,
+      format,
       filename,
-      contentType: this.formatContentType(format),
-    };
+      buffer,
+    });
   }
 
   async deliverVersionScoresImage(
@@ -571,18 +630,20 @@ export class ScoreExportService
     const resolvedVersionKey = versionKey ?? current.versionKey;
     const rating = this.calculateCurrentRating(scores, musicMap);
 
+    const cacheSeed = JSON.stringify({
+      kind: 'version',
+      friendCode,
+      scoreVersion,
+      versionKey: resolvedVersionKey,
+      minLevel: minLevel ?? null,
+      plan,
+      format,
+      profile,
+      rating,
+    });
+
     const offloaded = await this.tryOffloadExport({
-      cacheSeed: JSON.stringify({
-        kind: 'version',
-        friendCode,
-        scoreVersion,
-        versionKey: resolvedVersionKey,
-        minLevel: minLevel ?? null,
-        plan,
-        format,
-        profile,
-        rating,
-      }),
+      cacheSeed,
       filename,
       format,
       buildRequest: (objectKey) => ({
@@ -591,7 +652,7 @@ export class ScoreExportService
         filename,
         format,
         payload: {
-          bucket: current,
+          bucket: slimVersionBucketForNats(current),
           versionKey: resolvedVersionKey,
           profile,
           rating,
@@ -614,12 +675,13 @@ export class ScoreExportService
       (url) => this.loadRemoteImage(url),
       format,
     );
-    return {
-      mode: 'buffer',
-      buffer,
+    return this.deliverLocalFallback({
+      kind: 'version',
+      cacheSeed,
+      format,
       filename,
-      contentType: this.formatContentType(format),
-    };
+      buffer,
+    });
   }
 
   async deliverScoreHistoryImage(
@@ -659,26 +721,28 @@ export class ScoreExportService
     ]);
     const rating = this.calculateCurrentRating(scores, musicMap);
 
+    const cacheSeed = JSON.stringify({
+      kind: 'history',
+      friendCode,
+      scoreVersion,
+      query: {
+        date: query.date,
+        start: query.start,
+        end: query.end,
+        timeZone: query.timeZone,
+        dayStartHour: query.dayStartHour,
+        keyChangesOnly: query.keyChangesOnly,
+        format: query.format,
+      },
+      cardCount: cards.length,
+      latestObservedAt: cards[0]?.observedAt?.toISOString() ?? null,
+      format,
+      profile,
+      rating,
+    });
+
     const offloaded = await this.tryOffloadExport({
-      cacheSeed: JSON.stringify({
-        kind: 'history',
-        friendCode,
-        scoreVersion,
-        query: {
-          date: query.date,
-          start: query.start,
-          end: query.end,
-          timeZone: query.timeZone,
-          dayStartHour: query.dayStartHour,
-          keyChangesOnly: query.keyChangesOnly,
-          format: query.format,
-        },
-        cardCount: cards.length,
-        latestObservedAt: cards[0]?.observedAt?.toISOString() ?? null,
-        format,
-        profile,
-        rating,
-      }),
+      cacheSeed,
       filename,
       format,
       buildRequest: (objectKey) => ({
@@ -717,12 +781,13 @@ export class ScoreExportService
       (url) => this.loadRemoteImage(url),
       format,
     );
-    return {
-      mode: 'buffer',
-      buffer,
+    return this.deliverLocalFallback({
+      kind: 'history',
+      cacheSeed,
+      format,
       filename,
-      contentType: this.formatContentType(format),
-    };
+      buffer,
+    });
   }
 
   onApplicationBootstrap(): void {

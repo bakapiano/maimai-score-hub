@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { gunzipSync } from 'node:zlib';
 import { loadImage } from '@napi-rs/canvas';
 import { connect, StringCodec, type ConnectionOptions, type Msg } from 'nats';
 
@@ -349,7 +350,11 @@ async function handleRenderMessage(msg: Msg): Promise<void> {
 
   let req: ScoreExportRenderRequest;
   try {
-    req = JSON.parse(sc.decode(msg.data)) as ScoreExportRenderRequest;
+    const raw =
+      msg.data.length >= 2 && msg.data[0] === 0x1f && msg.data[1] === 0x8b
+        ? gunzipSync(msg.data).toString('utf8')
+        : sc.decode(msg.data);
+    req = JSON.parse(raw) as ScoreExportRenderRequest;
   } catch (err) {
     reply({
       ok: false,
