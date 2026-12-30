@@ -1011,6 +1011,56 @@
     </view>
   </msh-popup>
 
+  <!-- 8. 导出自定义视图图片 (1:1 Web CustomViewExportModal) -->
+  <msh-popup visible="{{allExportModalVisible}}" placement="center" bind:visible-change="closeAllExportModal">
+    <view class="center-modal export-view-modal">
+      <text class="sheet-title">导出自定义视图图片</text>
+      <text class="export-modal-lbl mt-12">图片标题</text>
+      <input
+        class="ds-input"
+        maxlength="40"
+        placeholder="输入导出标题"
+        value="{{allExportTitleDraft}}"
+        bindinput="onAllExportTitleInput"
+      />
+
+      <text class="export-modal-lbl mt-12">最多导出谱面数（按当前排序裁剪）</text>
+      <view class="export-modal-seg">
+        <view
+          class="export-modal-seg-item {{allExportMaxItems === 50 ? 'active' : ''}}"
+          data-cap="50"
+          bindtap="onAllExportCapChange"
+        >前 50 张 (推荐)</view>
+        <view
+          class="export-modal-seg-item {{allExportMaxItems === 100 ? 'active' : ''}}"
+          data-cap="100"
+          bindtap="onAllExportCapChange"
+        >前 100 张 (上限)</view>
+      </view>
+
+      <text class="export-modal-lbl mt-12">图片格式</text>
+      <view class="export-modal-seg">
+        <view
+          class="export-modal-seg-item {{allExportFormat === 'jpeg' ? 'active' : ''}}"
+          data-format="jpeg"
+          bindtap="onAllExportFormatChange"
+        >JPG (体积小)</view>
+        <view
+          class="export-modal-seg-item {{allExportFormat === 'png' ? 'active' : ''}}"
+          data-format="png"
+          bindtap="onAllExportFormatChange"
+        >PNG (无损)</view>
+      </view>
+
+      <text class="export-modal-summary mt-12">将按当前排序导出 {{allExportCount}} 张谱面{{allTotalCount > allExportCount ? '（共命中 ' + allTotalCount + ' 张，已裁剪）' : ''}}{{allExportSummary ? ' · ' + allExportSummary : ''}}</text>
+
+      <view class="center-modal-btns">
+        <button class="btn-default sm-btn" disabled="{{exporting}}" bindtap="closeAllExportModal">取消</button>
+        <button class="btn-primary sm-pri-btn" loading="{{exporting}}" disabled="{{exporting || allExportCount <= 0 || !allExportTitleDraft}}" bindtap="onConfirmAllExport">导出图片</button>
+      </view>
+    </view>
+  </msh-popup>
+
   <!-- 成绩详情全屏弹窗 -->
   <msh-score-detail-popup id="score-detail-popup" visible="{{detailVisible}}" item="{{selectedScore}}" isDark="{{isDark}}" bind:close="onCloseDetail" />
 

@@ -1,6 +1,7 @@
 import {
   createSavedScoreView,
   deleteSavedScoreView,
+  downloadCustomViewExportImage,
   downloadScoreExportImage,
   fetchScoreHistoryCalendar,
   fetchScoreHistoryFeed,
@@ -408,6 +409,7 @@ function parseSimpleLocalFilter(query: string): ScoreViewFilter {
 
 let allEnriched: EnrichedScoreItem[] = []
 let allUnifiedRows: EnrichedScoreItem[] = []
+let allFilteredItems: EnrichedScoreItem[] = []
 let allEvalRows: ScoreViewEvalRow[] = []
 let scoreByKey: Record<string, EnrichedScoreItem> = {}
 let musicCatalog: Record<string, MusicRow> = {}
@@ -607,6 +609,12 @@ Page({
     allSaveModalVisible: false,
     allSaveNameDraft: '',
     allSavingView: false,
+    allExportModalVisible: false,
+    allExportTitleDraft: '',
+    allExportMaxItems: 50,
+    allExportFormat: 'jpeg' as 'jpeg' | 'png',
+    allExportCount: 0,
+    allExportSummary: '',
 
     skeletonRows: [
       [{ width: '100%', height: '140rpx', borderRadius: '16rpx' }],
@@ -763,6 +771,7 @@ Page({
 
       // Lazy-build AllScores index only when entering 'all' tab or opening filter panel.
       allUnifiedRows = []
+      allFilteredItems = []
       allEvalRows = []
       scoresAllIndexRevision = -1
       scoresAllFilterMetaPushedRev = -1
@@ -1961,6 +1970,7 @@ Page({
     })
 
     const filtered = evalRes.items
+    allFilteredItems = filtered
     const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
     const page = resetPage ? 1 : Math.min(this.data.allPage, totalPages)
     const start = (page - 1) * pageSize
@@ -2100,9 +2110,88 @@ Page({
   },
 
   /* ==================== Shared Export & Detail Modal ==================== */
+  openAllExportModal() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
+    if (allFilteredItems.length === 0) return
+    const defaultTitle = this.data.allActiveViewName || '自定义成绩视图'
+    const summary = this.data.allChips.map((c) => c.label).join(' · ')
+    const cap = 50
+    this.setData({
+      allExportModalVisible: true,
+      allExportTitleDraft: defaultTitle,
+      allExportMaxItems: cap,
+      allExportFormat: 'jpeg',
+      allExportCount: Math.min(allFilteredItems.length, cap),
+      allExportSummary: summary,
+    })
+  },
+  closeAllExportModal() {
+    this.setData({ allExportModalVisible: false })
+  },
+  onAllExportTitleInput(e: WechatMiniprogram.Input) {
+    this.setData({ allExportTitleDraft: e.detail.value })
+  },
+  onAllExportCapChange(e: WechatMiniprogram.BaseEvent) {
+    const cap = Number(e.currentTarget.dataset.cap) === 100 ? 100 : 50
+    this.setData({
+      allExportMaxItems: cap,
+      allExportCount: Math.min(allFilteredItems.length, cap),
+    })
+  },
+  onAllExportFormatChange(e: WechatMiniprogram.BaseEvent) {
+    const fmt = e.currentTarget.dataset.format === 'png' ? 'png' : 'jpeg'
+    this.setData({ allExportFormat: fmt })
+  },
+  async onConfirmAllExport() {
+    if (!this.data.isAuthenticated) {
+      this.navigateToLogin()
+      return
+    }
+    if (this.data.exporting) return
+    const title = this.data.allExportTitleDraft.trim()
+    const items = allFilteredItems.slice(0, this.data.allExportMaxItems).map((r) => ({
+      musicId: r.musicId,
+      chartIndex: r.chartIndex,
+    }))
+    if (!title || items.length === 0) return
+    this.setData({ exporting: true })
+    wx.showLoading({ title: '正在生成图片...' })
+    try {
+      const filePath = await downloadCustomViewExportImage({
+        viewTitle: title,
+        filterSummary: this.data.allExportSummary || undefined,
+        items,
+        totalMatched: this.data.allTotalBeforeLimit || allFilteredItems.length,
+        format: this.data.allExportFormat,
+      })
+      this.setData({
+        exportedImagePath: filePath,
+        exportedLabel: title,
+        allExportModalVisible: false,
+      })
+      wx.previewImage({ urls: [filePath], current: filePath })
+    } catch (err) {
+      wx.showModal({
+        title: '导出失败',
+        content: err instanceof Error ? err.message : '生成图片失败',
+        showCancel: false,
+      })
+    } finally {
+      wx.hideLoading()
+      this.setData({ exporting: false })
+    }
+  },
+
   async handleExportImage() {
     if (!this.data.isAuthenticated) {
       this.navigateToLogin()
+      return
+    }
+    if (this.data.activeTab === 'all') {
+      this.openAllExportModal()
       return
     }
     const tab = this.data.activeTab

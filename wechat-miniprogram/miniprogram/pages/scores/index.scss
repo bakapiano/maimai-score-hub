@@ -1068,6 +1068,33 @@
 .center-modal { width: 600rpx; background: var(--msh-surface); border-radius: 24rpx; padding: 32rpx; }
 .center-modal-btns { display: flex; justify-content: flex-end; gap: 14rpx; margin-top: 24rpx; }
 
+.export-view-modal { width: 640rpx; }
+.export-modal-lbl { display: block; font-size: 23rpx; font-weight: 600; color: var(--msh-text); margin-bottom: 10rpx; }
+.export-modal-seg {
+  display: flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 6rpx;
+  border-radius: 12rpx;
+  background: var(--msh-surface-subtle);
+  border: 1rpx solid var(--msh-border);
+}
+.export-modal-seg-item {
+  flex: 1;
+  text-align: center;
+  padding: 12rpx 8rpx;
+  border-radius: 8rpx;
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--msh-text-secondary);
+}
+.export-modal-seg-item.active {
+  background: var(--msh-surface);
+  color: var(--msh-blue);
+  box-shadow: 0 2rpx 6rpx rgba(15, 23, 42, 0.08);
+}
+.export-modal-summary { display: block; font-size: 22rpx; line-height: 1.5; color: var(--msh-dimmed); }
+
 .empty-sub { text-align: center; padding: 60rpx 24rpx; color: var(--msh-dimmed); font-size: 26rpx; }
 .err-txt { color: var(--msh-red); }
 .mt-8 { margin-top: 12rpx; }

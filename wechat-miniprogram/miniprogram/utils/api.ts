@@ -771,6 +771,49 @@ export async function downloadBest50Image(): Promise<string> {
   return downloadScoreExportImage('/me/score-exports/best50')
 }
 
+export interface CustomViewExportPayload {
+  viewTitle: string
+  filterSummary?: string
+  items: Array<{ musicId: string; chartIndex: number }>
+  totalMatched?: number
+  format?: 'jpeg' | 'png'
+}
+
+export async function downloadCustomViewExportImage(
+  payload: CustomViewExportPayload,
+): Promise<string> {
+  const res = await request<{ url?: string; filename?: string }>(
+    '/me/score-exports/custom-view?delivery=url',
+    {
+      method: 'POST',
+      data: {
+        ...payload,
+        delivery: 'url',
+      } as unknown as Record<string, unknown>,
+      timeout: 35000,
+    },
+  )
+  if (!res || typeof res.url !== 'string' || !res.url.trim()) {
+    throw new ApiError(500, '导出接口未返回图片地址')
+  }
+  return new Promise((resolve, reject) => {
+    wx.downloadFile({
+      url: res.url as string,
+      timeout: 35000,
+      success(dl) {
+        if (dl.statusCode === 200 && dl.tempFilePath) {
+          resolve(dl.tempFilePath)
+          return
+        }
+        reject(new ApiError(dl.statusCode, `下载导出图片失败 (${dl.statusCode})`))
+      },
+      fail(err) {
+        reject(new ApiError(0, err.errMsg || '下载导出图片失败'))
+      },
+    })
+  })
+}
+
 /* ==================== Music Catalog ==================== */
 
 const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000

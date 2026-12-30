@@ -178,6 +178,13 @@
   border-radius: 14rpx !important;
 }
 
+.full-submit-btn[disabled] {
+  color: var(--msh-text-secondary) !important;
+  background: var(--msh-surface-subtle) !important;
+  border: 1rpx solid var(--msh-border) !important;
+  opacity: 0.82;
+}
+
 .poll-cancel-row {
   display: flex;
   align-items: center;

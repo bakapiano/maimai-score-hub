@@ -154,7 +154,7 @@
             disabled="{{qrBusy || !qrText}}"
             bindtap="handleSubmitQrText"
           >
-            <image wx:if="{{!qrBusy}}" class="btn-ico" src="{{icons.qrcodeWhite}}" mode="aspectFit" />
+            <image wx:if="{{!qrBusy}}" class="btn-ico" src="{{qrText ? icons.qrcodeWhite : icons.qrcode}}" mode="aspectFit" />
             <text>二维码登录</text>
           </button>
 
