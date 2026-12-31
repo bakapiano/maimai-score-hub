@@ -150,6 +150,69 @@ describe('DxnetCabinetPreparationService fencing & cross-replica recovery (C4, C
   });
 });
 
+interface MockUpdateBuilder {
+  set: jest.Mock;
+  where: jest.Mock;
+  returning: jest.Mock;
+}
+
+function createZeroZeroHarness(input: {
+  job: Record<string, unknown>;
+  selectResults: unknown[][];
+  botFriendCount?: number;
+  returnCode1?: number;
+  returnCode2?: number;
+}) {
+  let selectIdx = 0;
+  const selectBuilder = {
+    from: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    limit: jest.fn(() =>
+      Promise.resolve(input.selectResults[selectIdx++] ?? []),
+    ),
+  };
+  const updateSets: Array<Record<string, unknown>> = [];
+  const updateBuilder: MockUpdateBuilder = {
+    set: jest.fn((values: Record<string, unknown>) => {
+      updateSets.push(values);
+      return updateBuilder;
+    }),
+    where: jest.fn().mockReturnThis(),
+    returning: jest.fn().mockResolvedValue([input.job]),
+  };
+  const sdgb = {
+    enqueueAddRival: jest.fn().mockResolvedValue({ id: 'nats:rc-1' }),
+    waitForTerminal: jest.fn().mockResolvedValue({
+      id: 'nats:rc-1',
+      status: 'completed',
+      result: {
+        returnCode1: input.returnCode1 ?? 0,
+        returnCode2: input.returnCode2 ?? 0,
+      },
+      error: null,
+    }),
+  };
+  const service = new DxnetCabinetPreparationService(
+    {
+      db: {
+        select: jest.fn(() => selectBuilder),
+        update: jest.fn(() => updateBuilder),
+      },
+    } as never,
+    {
+      getTargetCabinetUserId: jest.fn().mockResolvedValue(11544403),
+    } as never,
+    {
+      getByFriendCode: jest.fn().mockResolvedValue({
+        cabinetUserId: 12465070,
+        friendCount: input.botFriendCount ?? 27,
+      }),
+    } as never,
+    sdgb as never,
+  );
+  return { service, sdgb, updateSets };
+}
+
 describe('DxnetCabinetPreparationService returnCode classification', () => {
   function createPrepareHarness(input: {
     botFriendCount: number;
@@ -171,49 +234,13 @@ describe('DxnetCabinetPreparationService returnCode classification', () => {
         sdgbJobId: null,
       },
     };
-    const selectBuilder = {
-      from: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      limit: jest.fn().mockResolvedValue([baseJob]),
-    };
-    const updateSets: Array<Record<string, unknown>> = [];
-    const updateBuilder = {
-      set: jest.fn((values: Record<string, unknown>) => {
-        updateSets.push(values);
-        return updateBuilder;
-      }),
-      where: jest.fn().mockReturnThis(),
-      returning: jest.fn().mockResolvedValue([baseJob]),
-    };
-    const sdgb = {
-      enqueueAddRival: jest.fn().mockResolvedValue({ id: 'nats:rc-1' }),
-      waitForTerminal: jest.fn().mockResolvedValue({
-        id: 'nats:rc-1',
-        status: 'completed',
-        result: {
-          returnCode1: input.returnCode1,
-          returnCode2: input.returnCode2,
-        },
-        error: null,
-      }),
-    };
-    const service = new DxnetCabinetPreparationService(
-      {
-        db: {
-          select: jest.fn(() => selectBuilder),
-          update: jest.fn(() => updateBuilder),
-        },
-      } as never,
-      { getTargetCabinetUserId: jest.fn().mockResolvedValue(11544403) } as never,
-      {
-        getByFriendCode: jest.fn().mockResolvedValue({
-          cabinetUserId: 12465070,
-          friendCount: input.botFriendCount,
-        }),
-      } as never,
-      sdgb as never,
-    );
-    return { service, updateSets };
+    return createZeroZeroHarness({
+      job: baseJob,
+      selectResults: [[baseJob]],
+      botFriendCount: input.botFriendCount,
+      returnCode1: input.returnCode1,
+      returnCode2: input.returnCode2,
+    });
   }
 
   it.each([
@@ -267,5 +294,117 @@ describe('DxnetCabinetPreparationService returnCode classification', () => {
       errorCode: 'cabinet_friendship_failed',
       runAt: null,
     });
+  });
+});
+
+function makeIdentityJob(id: string, identityAttemptId: string) {
+  return {
+    id,
+    friendCode: null,
+    jobType: 'get_full_friend_list',
+    priority: 1,
+    status: 'processing',
+    completionPending: false,
+    botUserFriendCode: '336560109012350',
+    routing: { version: 2, deliveryEpoch: 1 },
+    execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+    context: {
+      purpose: 'cabinet_binding_resolution',
+      identityAttemptId,
+    },
+    cabinetFriendship: {
+      status: 'pending',
+      botFriendCode: '336560109012350',
+      sdgbJobId: null,
+    },
+  };
+}
+
+describe('DxnetCabinetPreparationService already-friend (0, 0) & fast-skip', () => {
+  it('marks identity resolution jobs uncertain on (0, 0) and clears beforeFriendCodes', async () => {
+    const identityJob = makeIdentityJob('job-id-00', 'attempt-00');
+    const { service, updateSets } = createZeroZeroHarness({
+      job: identityJob,
+      selectResults: [
+        [identityJob],
+        [{ cabinetUserId: 11544403, expectedFriendCode: '223692109830390' }],
+        [
+          {
+            friends: [{ friendCode: '999999999999999' }],
+            friendsSnapshotUpdatedAt: new Date(Date.now() - 10 * 60_000),
+          },
+        ],
+      ],
+    });
+
+    const result = await service.prepare('job-id-00', {
+      execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+    });
+
+    expect(result).toEqual({ status: 'uncertain' });
+    expect(updateSets).toContainEqual({
+      botUserFriendCode: '336560109012350',
+      beforeFriendCodes: null,
+    });
+    expect(updateSets.at(-1)?.status).toBeUndefined();
+    expect(updateSets.at(-1)?.errorCode).toBeUndefined();
+  });
+
+  it('skips addRival for cabinet_binding when expectedFriendCode is in fresh snapshot', async () => {
+    const identityJob = makeIdentityJob('job-id-skip', 'attempt-skip');
+    const { service, sdgb, updateSets } = createZeroZeroHarness({
+      job: identityJob,
+      selectResults: [
+        [identityJob],
+        [{ cabinetUserId: 11544403, expectedFriendCode: '223692109830390' }],
+        [
+          {
+            friends: [{ friendCode: '223692109830390' }],
+            friendsSnapshotUpdatedAt: new Date(Date.now() - 60_000),
+          },
+        ],
+      ],
+    });
+
+    const result = await service.prepare('job-id-skip', {
+      execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+    });
+
+    expect(result).toEqual({ status: 'ready' });
+    expect(sdgb.enqueueAddRival).not.toHaveBeenCalled();
+    expect(sdgb.waitForTerminal).not.toHaveBeenCalled();
+    expect(updateSets).toContainEqual({
+      botUserFriendCode: '336560109012350',
+      beforeFriendCodes: null,
+    });
+  });
+
+  it('marks update_score uncertain on (0, 0) when friendCode is in bot snapshot', async () => {
+    const scoreJob = {
+      ...makeIdentityJob('job-score-known', 'ignored'),
+      friendCode: '223692109830390',
+      jobType: 'update_score',
+      context: null,
+    };
+    const { service, updateSets } = createZeroZeroHarness({
+      job: scoreJob,
+      selectResults: [
+        [scoreJob],
+        [
+          {
+            friends: [{ friendCode: '223692109830390' }],
+            friendsSnapshotUpdatedAt: new Date(Date.now() - 10 * 60_000),
+          },
+        ],
+      ],
+    });
+
+    const result = await service.prepare('job-score-known', {
+      execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+    });
+
+    expect(result).toEqual({ status: 'uncertain' });
+    expect(updateSets.at(-1)?.status).toBeUndefined();
+    expect(updateSets.at(-1)?.errorCode).toBeUndefined();
   });
 });

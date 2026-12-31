@@ -30,6 +30,7 @@ import { DxnetBotAssignmentBusyException } from '../dxnet-job.exceptions';
 import { JobFriendshipService } from './job-friendship.service';
 
 const BOT_FRIEND_LIMIT_THRESHOLD = 95;
+const FRESH_SNAPSHOT_MAX_AGE_MS = 5 * 60_000;
 
 @Injectable()
 export class DxnetCabinetPreparationService {
@@ -62,11 +63,11 @@ export class DxnetCabinetPreparationService {
     if (!botFriendCode) {
       throw new ConflictException({ code: 'invalid_route' });
     }
-    const [targetCabinetUserId, bot] = await Promise.all([
-      this.resolveTargetCabinetUserId(job),
+    const [target, bot] = await Promise.all([
+      this.resolveTargetIdentity(job),
       this.bots.getByFriendCode(botFriendCode),
     ]);
-    if (targetCabinetUserId === null || bot?.cabinetUserId === null || !bot) {
+    if (target.cabinetUserId === null || bot?.cabinetUserId === null || !bot) {
       throw new ConflictException({
         code: 'bot_ineligible',
         reason: 'cabinet_binding',
@@ -74,10 +75,15 @@ export class DxnetCabinetPreparationService {
     }
 
     try {
-      await this.recordPreAddRivalSnapshotForIdentityAttempt(
+      const skipped = await this.trySkipOrRecordIdentitySnapshot(
         job,
+        body.execution,
         botFriendCode,
+        target.expectedFriendCode,
       );
+      if (skipped) {
+        return { status: 'ready' };
+      }
       const idempotencyKey = this.addRivalIdempotencyKey(
         job.id,
         body.execution.deliveryEpoch,
@@ -88,7 +94,7 @@ export class DxnetCabinetPreparationService {
         body.execution,
         botFriendCode,
         bot.cabinetUserId,
-        targetCabinetUserId,
+        target.cabinetUserId,
       );
       const runningPatch = JSON.stringify({
         status: 'running',
@@ -117,6 +123,7 @@ export class DxnetCabinetPreparationService {
         body.execution,
         terminal,
         bot.friendCount ?? null,
+        target.expectedFriendCode,
       );
     } catch (error) {
       if (
@@ -140,43 +147,101 @@ export class DxnetCabinetPreparationService {
     }
   }
 
-  private async resolveTargetCabinetUserId(
-    job: JobRow,
-  ): Promise<number | null> {
-    const identityAttemptId =
-      typeof job.context?.identityAttemptId === 'string'
-        ? job.context.identityAttemptId
-        : null;
+  private async resolveTargetIdentity(job: JobRow): Promise<{
+    cabinetUserId: number | null;
+    expectedFriendCode: string | null;
+  }> {
+    const identityAttemptId = getIdentityAttemptId(job);
     if (identityAttemptId) {
       const [attempt] = await this.pg.db
-        .select({ cabinetUserId: qrLoginAttempts.cabinetUserId })
+        .select({
+          cabinetUserId: qrLoginAttempts.cabinetUserId,
+          expectedFriendCode: qrLoginAttempts.expectedFriendCode,
+        })
         .from(qrLoginAttempts)
         .where(eq(qrLoginAttempts.id, identityAttemptId))
         .limit(1);
-      return attempt?.cabinetUserId ?? null;
+      return {
+        cabinetUserId: attempt?.cabinetUserId ?? null,
+        expectedFriendCode: attempt?.expectedFriendCode ?? null,
+      };
     }
-    return job.friendCode
-      ? this.friendship.getTargetCabinetUserId(job.friendCode)
-      : null;
+    return {
+      cabinetUserId: job.friendCode
+        ? await this.friendship.getTargetCabinetUserId(job.friendCode)
+        : null,
+      expectedFriendCode: job.friendCode ?? null,
+    };
   }
 
-  private async recordPreAddRivalSnapshotForIdentityAttempt(
+  private async trySkipOrRecordIdentitySnapshot(
     job: JobRow,
+    execution: PrepareCabinetFriendshipBody['execution'],
     botFriendCode: string,
-  ): Promise<void> {
-    const identityAttemptId =
-      typeof job.context?.identityAttemptId === 'string'
-        ? job.context.identityAttemptId
-        : null;
+    expectedFriendCode: string | null,
+  ): Promise<boolean> {
+    const identityAttemptId = getIdentityAttemptId(job);
     if (!identityAttemptId) {
-      return;
+      return false;
     }
     if (
       job.cabinetFriendship?.sdgbJobId &&
       job.cabinetFriendship.botFriendCode === botFriendCode
     ) {
-      return;
+      return false;
     }
+    const botRow = await this.loadBotFriendSnapshot(botFriendCode);
+    if (!botRow?.friendsSnapshotUpdatedAt) {
+      return false;
+    }
+    const friends = botRow.friends ?? [];
+    const snapshotAgeMs =
+      Date.now() - new Date(botRow.friendsSnapshotUpdatedAt).getTime();
+    if (
+      expectedFriendCode &&
+      snapshotAgeMs <= FRESH_SNAPSHOT_MAX_AGE_MS &&
+      friends.some((friend) => friend.friendCode === expectedFriendCode)
+    ) {
+      const readyPatch = JSON.stringify({
+        status: 'ready',
+        lastError: null,
+      });
+      const [updated] = await this.pg.db
+        .update(jobs)
+        .set({
+          cabinetFriendship:
+            sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${readyPatch}::jsonb` as unknown as JobCabinetFriendship,
+          updatedAt: new Date(),
+        })
+        .where(this.executionFilter(job, execution))
+        .returning();
+      if (!updated) {
+        throw new ConflictException({ code: 'stale_execution' });
+      }
+      await this.updateIdentityAttemptBaseline(
+        identityAttemptId,
+        botFriendCode,
+        null,
+      );
+      this.logger.log(
+        `skipping addRival for identity job=${job.id} expectedFc=${expectedFriendCode} already in fresh snapshot of bot=${botFriendCode}`,
+      );
+      return true;
+    }
+
+    const beforeFriendCodes = friends.map((friend) => friend.friendCode);
+    await this.updateIdentityAttemptBaseline(
+      identityAttemptId,
+      botFriendCode,
+      beforeFriendCodes,
+    );
+    return false;
+  }
+
+  private async loadBotFriendSnapshot(botFriendCode: string): Promise<{
+    friends: Array<{ friendCode: string }> | null;
+    friendsSnapshotUpdatedAt: Date | null;
+  } | null> {
     try {
       const [botRow] = await this.pg.db
         .select({
@@ -186,12 +251,28 @@ export class DxnetCabinetPreparationService {
         .from(botStatuses)
         .where(eq(botStatuses.friendCode, botFriendCode))
         .limit(1);
-      if (!botRow?.friendsSnapshotUpdatedAt) {
-        return;
-      }
-      const beforeFriendCodes = (botRow.friends ?? []).map(
-        (friend) => friend.friendCode,
-      );
+      return botRow ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async isFriendInBotSnapshot(
+    botFriendCode: string,
+    friendCode: string,
+  ): Promise<boolean> {
+    const botRow = await this.loadBotFriendSnapshot(botFriendCode);
+    return (botRow?.friends ?? []).some(
+      (friend) => friend.friendCode === friendCode,
+    );
+  }
+
+  private async updateIdentityAttemptBaseline(
+    identityAttemptId: string,
+    botFriendCode: string,
+    beforeFriendCodes: string[] | null,
+  ): Promise<void> {
+    try {
       await this.pg.db
         .update(qrLoginAttempts)
         .set({
@@ -200,7 +281,7 @@ export class DxnetCabinetPreparationService {
         })
         .where(eq(qrLoginAttempts.id, identityAttemptId));
     } catch {
-      // Best-effort: missing pre-addRival delta baseline falls back to full-snapshot matching.
+      // Best-effort: missing delta baseline falls back to full-snapshot matching.
     }
   }
 
@@ -247,67 +328,35 @@ export class DxnetCabinetPreparationService {
     execution: PrepareCabinetFriendshipBody['execution'],
     terminal: SdgbJobView,
     botFriendCount: number | null,
+    targetFriendCode: string | null,
   ): Promise<{ status: CabinetFriendshipStatus }> {
-    let status: CabinetFriendshipStatus;
-    let errorCode: DxnetJobErrorCode | null = null;
-    let failureMessage: string | null = terminal.error ?? null;
-    let returnCode1: number | null = null;
-    let returnCode2: number | null = null;
-
-    if (terminal.status === 'completed') {
-      const code1 = terminal.result?.returnCode1;
-      const code2 = terminal.result?.returnCode2;
-      returnCode1 = Number.isInteger(code1) ? Number(code1) : null;
-      returnCode2 = Number.isInteger(code2) ? Number(code2) : null;
-
-      if (returnCode1 !== null && returnCode1 > 0) {
-        status = 'ready';
-      } else if (returnCode1 === 0 && returnCode2 === 0) {
-        const botNearLimit =
-          typeof botFriendCount === 'number' &&
-          botFriendCount >= BOT_FRIEND_LIMIT_THRESHOLD;
-        status = 'failed';
-        if (botNearLimit) {
-          errorCode = 'cabinet_friendship_failed';
-          failureMessage =
-            DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed;
-        } else {
-          errorCode = 'cabinet_friend_limit_reached';
-          failureMessage =
-            DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friend_limit_reached;
-        }
-        this.logger.warn(
-          `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=${returnCode1} rc2=${returnCode2} errorCode=${errorCode}`,
-        );
-      } else {
-        status = 'uncertain';
-      }
-    } else if (
-      terminal.outcomeUnknown ||
-      terminal.failureClass === 'outcome_unknown' ||
-      terminal.failureClass === 'invalid_response'
-    ) {
-      status = 'uncertain';
-    } else {
-      status = 'failed';
-      errorCode = 'cabinet_friendship_failed';
-      failureMessage = DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed;
-    }
+    const outcome = await this.classifyTerminalOutcome(
+      job,
+      terminal,
+      botFriendCount,
+      targetFriendCode,
+    );
 
     const cfPatch = JSON.stringify({
-      status,
-      lastError: failureMessage,
-      ...(terminal.status === 'completed' ? { returnCode1, returnCode2 } : {}),
+      status: outcome.status,
+      lastError: outcome.failureMessage,
+      ...(terminal.status === 'completed'
+        ? {
+            returnCode1: outcome.returnCode1,
+            returnCode2: outcome.returnCode2,
+          }
+        : {}),
     });
     const set: Partial<NewJobRow> = {
       cabinetFriendship:
         sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${cfPatch}::jsonb` as unknown as JobCabinetFriendship,
       updatedAt: new Date(),
     };
-    if (status === 'failed') {
+    if (outcome.status === 'failed') {
       set.status = 'failed';
-      set.errorCode = errorCode;
-      set.error = failureMessage ?? 'Cabinet friendship preparation failed';
+      set.errorCode = outcome.errorCode;
+      set.error =
+        outcome.failureMessage ?? 'Cabinet friendship preparation failed';
       set.runAt = null;
     }
 
@@ -319,7 +368,157 @@ export class DxnetCabinetPreparationService {
     if (!updated) {
       throw new ConflictException({ code: 'stale_execution' });
     }
-    return { status };
+    return { status: outcome.status };
+  }
+
+  private async classifyTerminalOutcome(
+    job: JobRow,
+    terminal: SdgbJobView,
+    botFriendCount: number | null,
+    targetFriendCode: string | null,
+  ): Promise<{
+    status: CabinetFriendshipStatus;
+    errorCode: DxnetJobErrorCode | null;
+    failureMessage: string | null;
+    returnCode1: number | null;
+    returnCode2: number | null;
+  }> {
+    if (terminal.status === 'completed') {
+      const code1 = terminal.result?.returnCode1;
+      const code2 = terminal.result?.returnCode2;
+      const returnCode1 = Number.isInteger(code1) ? Number(code1) : null;
+      const returnCode2 = Number.isInteger(code2) ? Number(code2) : null;
+      if (returnCode1 !== null && returnCode1 > 0) {
+        return {
+          status: 'ready',
+          errorCode: null,
+          failureMessage: terminal.error ?? null,
+          returnCode1,
+          returnCode2,
+        };
+      }
+      if (returnCode1 === 0 && returnCode2 === 0) {
+        return this.classifyZeroZeroOutcome(
+          job,
+          botFriendCount,
+          targetFriendCode,
+        );
+      }
+      return {
+        status: 'uncertain',
+        errorCode: null,
+        failureMessage: terminal.error ?? null,
+        returnCode1,
+        returnCode2,
+      };
+    }
+
+    if (
+      terminal.outcomeUnknown ||
+      terminal.failureClass === 'outcome_unknown' ||
+      terminal.failureClass === 'invalid_response'
+    ) {
+      return {
+        status: 'uncertain',
+        errorCode: null,
+        failureMessage: terminal.error ?? null,
+        returnCode1: null,
+        returnCode2: null,
+      };
+    }
+
+    return {
+      status: 'failed',
+      errorCode: 'cabinet_friendship_failed',
+      failureMessage: DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed,
+      returnCode1: null,
+      returnCode2: null,
+    };
+  }
+
+  private async classifyZeroZeroOutcome(
+    job: JobRow,
+    botFriendCount: number | null,
+    targetFriendCode: string | null,
+  ): Promise<{
+    status: CabinetFriendshipStatus;
+    errorCode: DxnetJobErrorCode | null;
+    failureMessage: string | null;
+    returnCode1: number;
+    returnCode2: number;
+  }> {
+    const botNearLimit =
+      typeof botFriendCount === 'number' &&
+      botFriendCount >= BOT_FRIEND_LIMIT_THRESHOLD;
+    if (botNearLimit) {
+      this.logger.warn(
+        `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=0 rc2=0 errorCode=cabinet_friendship_failed`,
+      );
+      return {
+        status: 'failed',
+        errorCode: 'cabinet_friendship_failed',
+        failureMessage: DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friendship_failed,
+        returnCode1: 0,
+        returnCode2: 0,
+      };
+    }
+
+    const identityAttemptId = getIdentityAttemptId(job);
+    if (isIdentityResolutionJob(job)) {
+      // Wahlap UserFriendRegistApi returns (0, 0) both when the user's friend
+      // list is full (100) and when the bot and user are already friends.
+      // Continue to get_full_friend_list so already-friend users still succeed,
+      // and only report cabinet_friend_limit_reached if the user is absent there.
+      if (identityAttemptId && job.botUserFriendCode) {
+        await this.updateIdentityAttemptBaseline(
+          identityAttemptId,
+          job.botUserFriendCode,
+          null,
+        );
+      }
+      this.logger.warn(
+        `addRival returned (0, 0) for identity job=${job.id} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'}; continuing to friend-list verification`,
+      );
+      return {
+        status: 'uncertain',
+        errorCode: null,
+        failureMessage: 'add_rival_rc_0_0',
+        returnCode1: 0,
+        returnCode2: 0,
+      };
+    }
+
+    if (
+      targetFriendCode &&
+      job.botUserFriendCode &&
+      (await this.isFriendInBotSnapshot(
+        job.botUserFriendCode,
+        targetFriendCode,
+      ))
+    ) {
+      this.logger.warn(
+        `addRival returned (0, 0) for job=${job.id} fc=${targetFriendCode} bot=${job.botUserFriendCode} already present in bot snapshot; continuing to DXNet verification`,
+      );
+      return {
+        status: 'uncertain',
+        errorCode: null,
+        failureMessage: 'add_rival_rc_0_0',
+        returnCode1: 0,
+        returnCode2: 0,
+      };
+    }
+
+    this.logger.warn(
+      `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=0 rc2=0 errorCode=cabinet_friend_limit_reached`,
+    );
+    return {
+      status: 'failed',
+      errorCode: 'cabinet_friend_limit_reached',
+      failureMessage:
+        DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friend_limit_reached,
+      returnCode1: 0,
+      returnCode2: 0,
+    };
   }
 
   private assertExecution(
@@ -359,6 +558,18 @@ export class DxnetCabinetPreparationService {
       sql`${jobs.execution}->>'workerId' = ${execution.workerId}`,
     )!;
   }
+}
+
+function getIdentityAttemptId(job: JobRow): string | null {
+  return typeof job.context?.identityAttemptId === 'string'
+    ? job.context.identityAttemptId
+    : null;
+}
+
+function isIdentityResolutionJob(job: JobRow): boolean {
+  return (
+    job.jobType === 'get_full_friend_list' || getIdentityAttemptId(job) !== null
+  );
 }
 
 function errorMessage(error: unknown): string {

@@ -275,15 +275,10 @@ export class CabinetIdentityMatcherService {
       this.logger.log(
         `${options.context} addRival rc1=${rival.returnCode1} rc2=${rival.returnCode2}`,
       );
-      if (
-        rival.returnCode1 === 0 &&
-        rival.returnCode2 === 0 &&
-        (preSnap?.friends.length ?? 0) < 95
-      ) {
-        throw new Error(
-          '你的舞萌好友可能已满 100 人，请删除 1 位好友后重新扫码',
-        );
-      }
+      const addRivalReturnedZeroZero = this.checkAddRivalZeroZero(
+        rival,
+        preSnap?.friends.length ?? 0,
+      );
       const triggeredAt = new Date();
 
       await options.onStage?.('waiting_snapshot');
@@ -310,14 +305,12 @@ export class CabinetIdentityMatcherService {
       this.logger.log(
         `${options.context} snapshot updatedAt=${snap.updatedAt.toISOString()} friends=${snap.friends.length}`,
       );
-      return await this.findUniqueFriendCode(snap.friends, {
-        cabinetUserId: identity.cabinetUserId,
-        rivalName: identity.rivalName,
-        rating: identity.rating,
-        totalAwake: identity.totalAwake ?? null,
-        ratingSource: identity.ratingSource ?? 'computed_b50',
-        beforeFriendCodes,
-      });
+      return await this.matchRefreshedFriendSnapshot(
+        snap.friends,
+        identity,
+        addRivalReturnedZeroZero ? null : beforeFriendCodes,
+        addRivalReturnedZeroZero,
+      );
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -325,6 +318,48 @@ export class CabinetIdentityMatcherService {
         `${options.context} resolveFriendCode failed purpose=${options.source ?? 'qr_login'} cabinetUserId=${identity.cabinetUserId} rivalName=${identity.rivalName} computedRating=${identity.rating} ratingSource=${identity.ratingSource ?? 'computed_b50'} totalAwake=${identity.totalAwake ?? 'null'} bot=${identity.bot.friendCode} error=${errorMessage}`,
       );
       throw error;
+    }
+  }
+
+  private checkAddRivalZeroZero(
+    rival: { returnCode1: number; returnCode2: number },
+    botFriendCount: number,
+  ): boolean {
+    if (rival.returnCode1 !== 0 || rival.returnCode2 !== 0) {
+      return false;
+    }
+    if (botFriendCount >= 95) {
+      throw new Error('自动加好友失败，请稍后重试或改用好友码登录');
+    }
+    // Wahlap UserFriendRegistApi returns (0, 0) both when the user's friend
+    // list is full (100) and when the bot and user are already friends.
+    return true;
+  }
+
+  private async matchRefreshedFriendSnapshot(
+    friends: ReadonlyArray<BotFriendRow>,
+    identity: PreparedCabinetIdentity,
+    beforeFriendCodes: readonly string[] | null,
+    addRivalReturnedZeroZero: boolean,
+  ): Promise<string> {
+    try {
+      return await this.findUniqueFriendCode(friends, {
+        cabinetUserId: identity.cabinetUserId,
+        rivalName: identity.rivalName,
+        rating: identity.rating,
+        totalAwake: identity.totalAwake ?? null,
+        ratingSource: identity.ratingSource ?? 'computed_b50',
+        beforeFriendCodes,
+      });
+    } catch (matchError) {
+      const matchMessage =
+        matchError instanceof Error ? matchError.message : String(matchError);
+      if (addRivalReturnedZeroZero && matchMessage.includes('未找到')) {
+        throw new Error(
+          '你的舞萌好友可能已满 100 人，请删除 1 位好友后重新扫码',
+        );
+      }
+      throw matchError;
     }
   }
 

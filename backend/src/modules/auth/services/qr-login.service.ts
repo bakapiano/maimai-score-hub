@@ -15,10 +15,11 @@ import {
 } from '../../../common/lifecycle/shutdown-state';
 import {
   classifyQrScanErrorCode,
+  DXNET_JOB_USER_ERROR_MESSAGES,
   formatDxnetJobUserError,
 } from '../../../common/errors/user-error-messages';
 import { PgService } from '../../../common/pg/pg.service';
-import { qrLoginAttempts } from '../../../common/pg/schema';
+import { jobs, qrLoginAttempts } from '../../../common/pg/schema';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import { UsersService } from '../../users/services/users.service';
 import type { QrLoginAttemptEntity, QrLoginStatus } from '../auth.types';
@@ -649,13 +650,17 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     await this.syncClaimAttemptProgress(attempt, job);
     if (job.status === 'failed' || job.status === 'canceled') {
       const errorMessage = job.error ?? 'DXNet identity job failed';
+      const reason =
+        job.errorCode === 'cabinet_friend_limit_reached'
+          ? 'cabinet_friend_limit_reached'
+          : 'dxnet_identity_failed';
       this.logger.warn(
-        `QR-identity attemptId=${attempt.id} failed purpose=${attempt.purpose} cabinetUserId=${attempt.cabinetUserId} rivalName=${attempt.rivalName} computedRating=${attempt.computedRating} bot=${job.botUserFriendCode ?? attempt.botUserFriendCode} reason=dxnet_identity_failed error=${errorMessage}`,
+        `QR-identity attemptId=${attempt.id} failed purpose=${attempt.purpose} cabinetUserId=${attempt.cabinetUserId} rivalName=${attempt.rivalName} computedRating=${attempt.computedRating} bot=${job.botUserFriendCode ?? attempt.botUserFriendCode} reason=${reason} error=${errorMessage}`,
       );
       await this.setAttemptStatus(attempt.id, 'failed', {
         error: errorMessage,
       });
-      this.recordAttemptFailure(attempt.purpose, 'dxnet_identity_failed');
+      this.recordAttemptFailure(attempt.purpose, reason);
       return;
     }
     if (job.status === 'completed') {
@@ -736,13 +741,20 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     if (resolved.kind === 'failed') {
+      const isFriendLimit =
+        resolved.error.includes('未找到') &&
+        (await this.isAddRivalZeroZeroUncertain(job));
+      const reason = isFriendLimit
+        ? 'cabinet_friend_limit_reached'
+        : 'identity_match_failed';
+      const error = isFriendLimit
+        ? DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friend_limit_reached
+        : resolved.error;
       this.logger.warn(
-        `QR-identity attemptId=${current.id} failed purpose=${current.purpose} cabinetUserId=${current.cabinetUserId} rivalName=${current.rivalName} computedRating=${current.computedRating} bot=${current.botUserFriendCode} reason=identity_match_failed error=${resolved.error}`,
+        `QR-identity attemptId=${current.id} failed purpose=${current.purpose} cabinetUserId=${current.cabinetUserId} rivalName=${current.rivalName} computedRating=${current.computedRating} bot=${current.botUserFriendCode} reason=${reason} error=${resolved.error}`,
       );
-      await this.setAttemptStatus(attempt.id, 'failed', {
-        error: resolved.error,
-      });
-      this.recordAttemptFailure(current.purpose, 'identity_match_failed');
+      await this.setAttemptStatus(attempt.id, 'failed', { error });
+      this.recordAttemptFailure(current.purpose, reason);
       return;
     }
     signal?.throwIfAborted();
@@ -751,6 +763,18 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       resolved.friendCode,
       resolved.botFriendCode ?? current.botUserFriendCode ?? null,
     );
+  }
+
+  private async isAddRivalZeroZeroUncertain(job: WorkerJobView) {
+    if (job.cabinetFriendshipStatus !== 'uncertain') {
+      return false;
+    }
+    const [row] = await this.pg.db
+      .select({ cf: jobs.cabinetFriendship })
+      .from(jobs)
+      .where(eq(jobs.id, job.id))
+      .limit(1);
+    return row?.cf?.returnCode1 === 0 && row?.cf?.returnCode2 === 0;
   }
 
   private claimSnapshotFreshAfter(job: WorkerJobView): Date {
