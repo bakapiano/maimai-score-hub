@@ -4,7 +4,10 @@ const HAS_CJK = /[\u3400-\u9fff]/;
 
 export const SDGB_USER_ERROR_MESSAGES: Record<string, string> = {
   QR_EXPIRED: '二维码已过期，请重新获取二维码后重试',
-  QR_UPSTREAM_BUSY: '华立服务暂时繁忙，请稍后重试',
+  QR_UPSTREAM_BUSY:
+    '华立二维码服务器访问错误（6508-2），请重新获取二维码或稍后重试',
+  QR_INVALID_FORMAT: '扫描的二维码不是舞萌DX二维码，请确认后重试',
+  QR_ACCOUNT_LOCKED: '当前账号存在机台登录限制或锁定，请稍后再试或到机台确认',
   QR_AUTH_FAILED: '二维码验证失败，请重新获取二维码后重试',
   QR_TOKEN_MISSING: '二维码解析失败，请重新获取二维码后重试',
   QR_AUTH_NETWORK_ERROR: '华立二维码服务连接失败，请稍后重试',
@@ -54,6 +57,12 @@ export const DXNET_JOB_USER_ERROR_MESSAGES: Record<DxnetJobErrorCode, string> =
 const SDGB_KNOWN_CODE_LIST = Object.keys(SDGB_USER_ERROR_MESSAGES);
 
 function inferSdgbCodeFromMessage(rawMessage: string): string | null {
+  if (/INVALID_QR_FORMAT/i.test(rawMessage)) {
+    return 'QR_INVALID_FORMAT';
+  }
+  if (/QR_AUTH_FAILED:[3-9]\b/i.test(rawMessage)) {
+    return 'QR_ACCOUNT_LOCKED';
+  }
   for (const code of SDGB_KNOWN_CODE_LIST) {
     if (rawMessage.includes(code)) {
       return code;
@@ -71,10 +80,43 @@ function inferSdgbCodeFromMessage(rawMessage: string): string | null {
   if (/draining|retry on healthy replica/i.test(rawMessage)) {
     return 'WORKER_SHUTDOWN';
   }
-  if (/connection reset|EOF|ECONNREFUSED|ENOTFOUND|network error/i.test(rawMessage)) {
+  if (
+    /connection reset|EOF|ECONNREFUSED|ENOTFOUND|network error/i.test(
+      rawMessage,
+    )
+  ) {
     return 'UPSTREAM_NETWORK_ERROR';
   }
   return null;
+}
+
+const QR_UPSTREAM_ERROR_CODES = new Set([
+  'QR_UPSTREAM_BUSY',
+  'QR_AUTH_NETWORK_ERROR',
+  'UPSTREAM_TIMEOUT',
+  'UPSTREAM_EMPTY',
+  'UPSTREAM_NETWORK_ERROR',
+  'CIRCUIT_BREAKER_OPEN',
+]);
+
+export function classifyQrScanErrorCode(
+  rawMessage: string,
+  fallback = 'scan_failed',
+): string {
+  const inferred = inferSdgbCodeFromMessage(rawMessage);
+  if (inferred === 'QR_EXPIRED') {
+    return 'qr_expired';
+  }
+  if (inferred === 'QR_INVALID_FORMAT') {
+    return 'qr_invalid';
+  }
+  if (inferred === 'QR_ACCOUNT_LOCKED' || inferred === 'QR_AUTH_FAILED') {
+    return 'qr_auth_failed';
+  }
+  if (inferred && QR_UPSTREAM_ERROR_CODES.has(inferred)) {
+    return 'qr_upstream_error';
+  }
+  return fallback;
 }
 
 export function formatSdgbUserError(
@@ -109,10 +151,7 @@ export function formatDxnetJobUserError(
   const normalizedCode = errorCode?.trim() as DxnetJobErrorCode | undefined;
   const trimmed = rawMessage?.trim() ?? '';
 
-  if (
-    normalizedCode &&
-    normalizedCode in DXNET_JOB_USER_ERROR_MESSAGES
-  ) {
+  if (normalizedCode && normalizedCode in DXNET_JOB_USER_ERROR_MESSAGES) {
     // Preserve friendly Chinese error messages for specific cases (e.g. friend request timeouts)
     // unless they contain internal jargon like "v2 Bot".
     if (
@@ -143,7 +182,9 @@ export function formatDxnetJobUserError(
   ) {
     return DXNET_JOB_USER_ERROR_MESSAGES.cabinet_bot_unavailable;
   }
-  if (/DXNet job deadline exceeded|job aborted by hard timeout/i.test(trimmed)) {
+  if (
+    /DXNet job deadline exceeded|job aborted by hard timeout/i.test(trimmed)
+  ) {
     return DXNET_JOB_USER_ERROR_MESSAGES.job_deadline_exceeded;
   }
   if (
