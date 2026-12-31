@@ -726,7 +726,7 @@
       "id": 201,
       "type": "timeseries",
       "title": "二维码注册（排除二维码失效）",
-      "description": "新用户微信二维码首次扫码注册：堆叠柱展示 成功 / User Issue / Server Issue（已排除 qr_expired）；折线为成功率 %。",
+      "description": "新用户微信二维码首次扫码注册：堆叠柱展示 成功 / User Issue / Upstream Issue / Server Issue（已排除 qr_expired）；折线为成功率 %。",
       "datasource": {
         "type": "prometheus",
         "uid": "vm"
@@ -887,6 +887,48 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Upstream Issue"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 80
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.65
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "成功率 %"
             },
             "properties": [
@@ -954,14 +996,20 @@
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
           "legendFormat": "Server Issue",
           "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$bucket])))",
           "legendFormat": "User Issue",
+          "interval": "$bucket"
+        },
+        {
+          "refId": "E",
+          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
+          "legendFormat": "Upstream Issue",
           "interval": "$bucket"
         },
         {
@@ -1067,6 +1115,11 @@
                         "text": "User",
                         "color": "orange",
                         "index": 1
+                      },
+                      "Upstream Issue": {
+                        "text": "Upstream",
+                        "color": "purple",
+                        "index": 2
                       }
                     }
                   }
@@ -1103,7 +1156,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
           "instant": true,
           "format": "table"
         }
@@ -1673,6 +1726,48 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Upstream Issue"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 80
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.65
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "成功率 %"
             },
             "properties": [
@@ -1740,14 +1835,20 @@
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
           "legendFormat": "Server Issue",
           "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$bucket])))",
           "legendFormat": "User Issue",
+          "interval": "$bucket"
+        },
+        {
+          "refId": "E",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
+          "legendFormat": "Upstream Issue",
           "interval": "$bucket"
         },
         {
@@ -1853,6 +1954,11 @@
                         "text": "User",
                         "color": "orange",
                         "index": 1
+                      },
+                      "Upstream Issue": {
+                        "text": "Upstream",
+                        "color": "purple",
+                        "index": 2
                       }
                     }
                   }
@@ -1889,7 +1995,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
           "instant": true,
           "format": "table"
         }
@@ -3233,6 +3339,48 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Upstream Issue"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 80
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.barWidthFactor",
+                "value": 0.65
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "mode": "normal",
+                  "group": "cnt"
+                }
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "成功率 %"
             },
             "properties": [
@@ -3300,14 +3448,20 @@
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH|QR_AUTH_FAILED|QR_UPSTREAM_BUSY|QR_AUTH_NETWORK_ERROR|UPSTREAM_TIMEOUT|UPSTREAM_EMPTY|UPSTREAM_NETWORK_ERROR|CIRCUIT_BREAKER_OPEN\"}[$bucket])))",
           "legendFormat": "Server Issue",
           "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH|QR_AUTH_FAILED\"}[$bucket])))",
           "legendFormat": "User Issue",
+          "interval": "$bucket"
+        },
+        {
+          "refId": "E",
+          "expr": "round(sum(increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"QR_UPSTREAM_BUSY|QR_AUTH_NETWORK_ERROR|UPSTREAM_TIMEOUT|UPSTREAM_EMPTY|UPSTREAM_NETWORK_ERROR|CIRCUIT_BREAKER_OPEN\"}[$bucket])))",
+          "legendFormat": "Upstream Issue",
           "interval": "$bucket"
         },
         {
@@ -3413,6 +3567,11 @@
                         "text": "User",
                         "color": "orange",
                         "index": 1
+                      },
+                      "Upstream Issue": {
+                        "text": "Upstream",
+                        "color": "purple",
+                        "index": 2
                       }
                     }
                   }
@@ -3449,7 +3608,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "expr": "(label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class!~\"none|QR_EXPIRED|ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH|QR_AUTH_FAILED|QR_UPSTREAM_BUSY|QR_AUTH_NETWORK_ERROR|UPSTREAM_TIMEOUT|UPSTREAM_EMPTY|UPSTREAM_NETWORK_ERROR|CIRCUIT_BREAKER_OPEN\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"QR_UPSTREAM_BUSY|QR_AUTH_NETWORK_ERROR|UPSTREAM_TIMEOUT|UPSTREAM_EMPTY|UPSTREAM_NETWORK_ERROR|CIRCUIT_BREAKER_OPEN\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_class) (increase(msh_job_total{kind=\"cabinet_qr\",type=\"get_music_score\",status=\"failed\",error_class=~\"ACCOUNT_ALREADY_LOGGED_IN|CABINET_USER_MISMATCH|QR_AUTH_FAILED\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
           "instant": true,
           "format": "table"
         }

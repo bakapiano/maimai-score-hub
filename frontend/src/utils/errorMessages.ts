@@ -5,7 +5,11 @@ const INTERNAL_JARGON_PATTERN =
 
 const SDGB_USER_ERROR_MESSAGES: Record<string, string> = {
   QR_EXPIRED: "二维码已过期，请重新获取二维码后重试",
-  QR_UPSTREAM_BUSY: "华立服务暂时繁忙，请稍后重试",
+  QR_UPSTREAM_BUSY:
+    "华立二维码服务器访问错误（6508-2），请重新获取二维码或稍后重试",
+  QR_INVALID_FORMAT: "扫描的二维码不是舞萌DX二维码，请确认后重试",
+  QR_ACCOUNT_LOCKED:
+    "当前账号存在机台登录限制或锁定，请稍后再试或到机台确认",
   QR_AUTH_FAILED: "二维码验证失败，请重新获取二维码后重试",
   QR_TOKEN_MISSING: "二维码解析失败，请重新获取二维码后重试",
   QR_AUTH_NETWORK_ERROR: "华立二维码服务连接失败，请稍后重试",
@@ -76,6 +80,12 @@ export function formatHttpStatusMessage(
 }
 
 function matchKnownPattern(rawMessage: string): string | null {
+  if (/INVALID_QR_FORMAT/i.test(rawMessage)) {
+    return SDGB_USER_ERROR_MESSAGES.QR_INVALID_FORMAT;
+  }
+  if (/QR_AUTH_FAILED:[3-9]\b/i.test(rawMessage)) {
+    return SDGB_USER_ERROR_MESSAGES.QR_ACCOUNT_LOCKED;
+  }
   for (const code of SDGB_CODE_LIST) {
     if (rawMessage.includes(code)) {
       return SDGB_USER_ERROR_MESSAGES[code];

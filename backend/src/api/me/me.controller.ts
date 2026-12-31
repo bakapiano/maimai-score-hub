@@ -38,7 +38,10 @@ import { AuthSessionService } from '../../modules/auth/services/auth-session.ser
 import { CabinetService } from '../../modules/users/services/cabinet.service';
 import { UsersService } from '../../modules/users/services/users.service';
 import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
-import { formatSdgbUserError } from '../../common/errors/user-error-messages';
+import {
+  classifyQrScanErrorCode,
+  formatSdgbUserError,
+} from '../../common/errors/user-error-messages';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { getImportToken } from '../../common/prober/diving-fish/api';
 import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
@@ -272,7 +275,7 @@ export class MeController {
       const message = error instanceof Error ? error.message : String(error);
       this.metrics?.recordCabinetBind(
         'failed',
-        message.includes('QR_EXPIRED') ? 'qr_expired' : 'bind_error',
+        classifyQrScanErrorCode(message, 'bind_error'),
       );
       throw new BadRequestException(
         formatSdgbUserError(

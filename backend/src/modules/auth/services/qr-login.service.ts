@@ -13,7 +13,10 @@ import {
   isProcessDraining,
   markProcessDraining,
 } from '../../../common/lifecycle/shutdown-state';
-import { formatDxnetJobUserError } from '../../../common/errors/user-error-messages';
+import {
+  classifyQrScanErrorCode,
+  formatDxnetJobUserError,
+} from '../../../common/errors/user-error-messages';
 import { PgService } from '../../../common/pg/pg.service';
 import { qrLoginAttempts } from '../../../common/pg/schema';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
@@ -215,7 +218,11 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
         this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'qr_expired');
         throw new QrExpiredError();
       }
-      this.metrics?.recordAuthLogin('cabinet_qr', 'failed', 'scan_failed');
+      this.metrics?.recordAuthLogin(
+        'cabinet_qr',
+        'failed',
+        classifyQrScanErrorCode(message, 'scan_failed'),
+      );
       throw err;
     }
 
