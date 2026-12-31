@@ -519,16 +519,37 @@ export class JobService implements OnModuleInit {
       healthyCodes,
       input.now,
     );
-    if (freshBot || proofBot) {
-      const temporaryCabinetFriendship =
-        input.input.context?.temporaryCabinetFriendship === true;
+    const temporaryCabinetFriendship =
+      input.input.context?.temporaryCabinetFriendship === true;
+    if (proofBot) {
       return {
         assignmentMode: 'pinned',
-        botUserFriendCode: freshBot ?? proofBot,
+        botUserFriendCode: proofBot,
         cabinetStatus: temporaryCabinetFriendship ? 'ready' : 'not_required',
       };
     }
-    return this.resolveV2CabinetUpdate(input);
+    if (freshBot && temporaryCabinetFriendship) {
+      return {
+        assignmentMode: 'pinned',
+        botUserFriendCode: freshBot,
+        cabinetStatus: 'ready',
+      };
+    }
+    const cabinetUserId = await this.friendship.getTargetCabinetUserId(
+      input.input.friendCode,
+    );
+    // Only unbound manual-friend users can safely trust a <=5m bot_statuses.friends
+    // snapshot to skip cabinet preparation. Cabinet-bound users' temporary friendships
+    // are removed immediately at the end of update_score, so a recent snapshot can be
+    // stale right after a prior sync finishes and cause not_friend_with_bot.
+    if (freshBot && cabinetUserId === null) {
+      return {
+        assignmentMode: 'pinned',
+        botUserFriendCode: freshBot,
+        cabinetStatus: 'not_required',
+      };
+    }
+    return this.resolveV2CabinetUpdate(input, cabinetUserId);
   }
 
   private async resolveV2ProofBot(
@@ -548,17 +569,21 @@ export class JobService implements OnModuleInit {
     return proof && healthyCodes.includes(proof) ? proof : null;
   }
 
-  private async resolveV2CabinetUpdate(input: {
-    input: CreateDxnetJobInput;
-    source: DxnetJobSource;
-    definition: DxnetRouteDefinition;
-    control: DxnetRoutingControl;
-    healthyBots: BotStatus[];
-    now: Date;
-  }): Promise<V2Assignment> {
-    const cabinetUserId = await this.friendship.getTargetCabinetUserId(
-      input.input.friendCode,
-    );
+  private async resolveV2CabinetUpdate(
+    input: {
+      input: CreateDxnetJobInput;
+      source: DxnetJobSource;
+      definition: DxnetRouteDefinition;
+      control: DxnetRoutingControl;
+      healthyBots: BotStatus[];
+      now: Date;
+    },
+    preloadedCabinetUserId?: number | null,
+  ): Promise<V2Assignment> {
+    const cabinetUserId =
+      preloadedCabinetUserId !== undefined
+        ? preloadedCabinetUserId
+        : await this.friendship.getTargetCabinetUserId(input.input.friendCode);
     const useClaim =
       input.source === 'auto_update' ||
       this.routingControl.isClaimFlowEnabled(
