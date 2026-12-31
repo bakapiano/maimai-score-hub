@@ -609,3 +609,105 @@ describe('CabinetIdentityMatcherService resolveFriendCode failure logging', () =
     );
   });
 });
+
+function makeResolveZeroZeroHarness(
+  friends: Array<{
+    friendCode: string;
+    userName: string;
+    rating: number;
+    awakeningCount: number;
+  }>,
+) {
+  const preUpdatedAt = new Date(Date.now() - 60_000);
+  const postUpdatedAt = new Date(Date.now() + 60_000);
+  const snapshot = {
+    get: jest
+      .fn()
+      .mockResolvedValueOnce({ updatedAt: preUpdatedAt, friends })
+      .mockResolvedValueOnce({ updatedAt: postUpdatedAt, friends }),
+  };
+  const jobs = {
+    create: jest.fn().mockResolvedValue({ jobId: 'refresh-job-1' }),
+  };
+  const pg = {
+    db: {
+      select: jest.fn(() => ({
+        from: jest.fn(() => ({
+          where: jest.fn().mockResolvedValue([]),
+        })),
+      })),
+    },
+  };
+  const service = new CabinetIdentityMatcherService(
+    {
+      addRival: jest.fn().mockResolvedValue({ returnCode1: 0, returnCode2: 0 }),
+    } as never,
+    {} as never,
+    snapshot as never,
+    jobs as never,
+    pg as never,
+    {} as never,
+  );
+  return { service, jobs };
+}
+
+describe('CabinetIdentityMatcherService resolveFriendCode (0, 0) handling', () => {
+  it('continues to friend-list refresh on addRival (0, 0) and matches already-friend user', async () => {
+    const { service, jobs } = makeResolveZeroZeroHarness([
+      {
+        friendCode: '223692109830390',
+        userName: 'EXISTING',
+        rating: 15_414,
+        awakeningCount: 100,
+      },
+    ]);
+
+    const resolved = await service.resolveFriendCode(
+      {
+        cabinetUserId: 123456,
+        rivalName: 'EXISTING',
+        rating: 15_414,
+        totalAwake: 100,
+        ratingSource: 'preview',
+        bot: { friendCode: '336560109012350', cabinetUserId: 999 },
+      },
+      {
+        tagPrefix: 'qr-login',
+        context: 'QR-login attemptId=test-already-friend',
+        source: 'qr_login',
+      },
+    );
+
+    expect(resolved).toBe('223692109830390');
+    expect(jobs.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws 100-friend-limit error on addRival (0, 0) when user is absent from refreshed friend list', async () => {
+    const { service } = makeResolveZeroZeroHarness([
+      {
+        friendCode: '999999999999999',
+        userName: 'OTHER',
+        rating: 14_000,
+        awakeningCount: 50,
+      },
+    ]);
+
+    await expect(
+      service.resolveFriendCode(
+        {
+          cabinetUserId: 123456,
+          rivalName: 'FULL_USER',
+          rating: 15_414,
+          totalAwake: 100,
+          ratingSource: 'preview',
+          bot: { friendCode: '336560109012350', cabinetUserId: 999 },
+        },
+        {
+          tagPrefix: 'qr-login',
+          context: 'QR-login attemptId=test-full-friends',
+          source: 'qr_login',
+        },
+      ),
+    ).rejects.toThrow('你的舞萌好友可能已满 100 人，请删除 1 位好友后重新扫码');
+  });
+});

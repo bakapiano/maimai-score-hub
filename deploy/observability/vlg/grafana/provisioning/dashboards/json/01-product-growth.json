@@ -996,13 +996,13 @@
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
           "legendFormat": "Server Issue",
           "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached\"}[$bucket])))",
           "legendFormat": "User Issue",
           "interval": "$bucket"
         },
@@ -1156,7 +1156,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_register_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
           "instant": true,
           "format": "table"
         }
@@ -1835,13 +1835,13 @@
         },
         {
           "refId": "B",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$bucket])))",
           "legendFormat": "Server Issue",
           "interval": "$bucket"
         },
         {
           "refId": "C",
-          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$bucket])))",
+          "expr": "round(sum(increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached\"}[$bucket])))",
           "legendFormat": "User Issue",
           "interval": "$bucket"
         },
@@ -1995,7 +1995,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
+          "expr": "(label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code!~\"none|qr_expired|cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached|qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Server Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"qr_upstream_error|qr_upstream_busy|qr_auth_network_error|upstream_timeout|upstream_network_error|upstream_empty|circuit_breaker_open\"}[$__range]))) > 0, \"issue_type\", \"Upstream Issue\", \"\", \"\")) or (label_replace(round(sum by (error_code) (increase(msh_auth_login_total{method=\"cabinet_qr\",outcome=\"failed\",error_code=~\"cabinet_user_mismatch|qr_invalid|qr_auth_failed|cabinet_friend_limit_reached\"}[$__range]))) > 0, \"issue_type\", \"User Issue\", \"\", \"\"))",
           "instant": true,
           "format": "table"
         }
