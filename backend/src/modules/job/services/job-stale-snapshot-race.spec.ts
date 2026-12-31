@@ -16,6 +16,7 @@ function makeSelectChain(rows: unknown[] = []) {
 function createRoutingHarness(input: {
   freshBot: string | null;
   cabinetUserId: number | null;
+  pooledBot?: { botFriendCode: string; kind: 'cabinet_temp' | 'manual' } | null;
 }) {
   let insertedValues: Record<string, unknown> | null = null;
   const pg = {
@@ -29,6 +30,13 @@ function createRoutingHarness(input: {
       })),
     },
   };
+  const friendshipPool =
+    input.pooledBot !== undefined
+      ? {
+          tryAcquireActiveBot: jest.fn().mockResolvedValue(input.pooledBot),
+          acquireLease: jest.fn().mockResolvedValue(undefined),
+        }
+      : undefined;
   const service = new JobService(
     pg as never,
     {} as never,
@@ -63,18 +71,24 @@ function createRoutingHarness(input: {
     } as never,
     { run: jest.fn() } as never,
     {} as never,
+    undefined,
+    undefined,
+    undefined,
+    friendshipPool as never,
   );
   return {
     service,
+    friendshipPool,
     getInserted: () => insertedValues,
   };
 }
 
 describe('JobService update_score stale-snapshot race protection', () => {
-  it('routes cabinet-bound users through cabinet preparation even when present in a <=5m bot snapshot', async () => {
+  it('routes cabinet-bound users through cabinet preparation when pool has no active lease', async () => {
     const { service, getInserted } = createRoutingHarness({
       freshBot: '336560109012350',
       cabinetUserId: 12156242,
+      pooledBot: null,
     });
 
     await service.create({
@@ -92,6 +106,33 @@ describe('JobService update_score stale-snapshot race protection', () => {
       },
       cabinetFriendship: {
         status: 'pending',
+      },
+    });
+  });
+
+  it('reuses a warm leased cabinet_temp connection from Friendship Lease Pool with zero addRival', async () => {
+    const { service, friendshipPool, getInserted } = createRoutingHarness({
+      freshBot: '336560109012350',
+      cabinetUserId: 12156242,
+      pooledBot: { botFriendCode: '336560109012350', kind: 'cabinet_temp' },
+    });
+
+    await service.create({
+      friendCode: '483290534357810',
+      jobType: 'update_score',
+      source: 'user_sync',
+      cancelActiveJobs: false,
+    });
+
+    expect(friendshipPool?.tryAcquireActiveBot).toHaveBeenCalledTimes(1);
+    expect(getInserted()).toMatchObject({
+      botUserFriendCode: '336560109012350',
+      routing: {
+        assignmentMode: 'pinned',
+        deliveryMode: 'pinned',
+      },
+      cabinetFriendship: {
+        status: 'not_required',
       },
     });
   });

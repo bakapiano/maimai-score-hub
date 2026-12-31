@@ -564,3 +564,63 @@ export const autoUpdateFcfsStaged = pgTable(
     index('auto_update_fcfs_staged_friend_code_idx').on(t.friendCode),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// bot_friendships + bot_friendship_leases  (Friendship Lease Pool)
+// ---------------------------------------------------------------------------
+
+export type BotFriendshipKind = 'cabinet_temp' | 'manual';
+export type BotFriendshipState = 'absent' | 'adding' | 'active' | 'evicting';
+
+export const botFriendships = pgTable(
+  'bot_friendships',
+  {
+    botFriendCode: text('bot_friend_code').notNull(),
+    userFriendCode: text('user_friend_code').notNull(),
+    kind: text('kind')
+      .$type<BotFriendshipKind>()
+      .notNull()
+      .default('cabinet_temp'),
+    state: text('state')
+      .$type<BotFriendshipState>()
+      .notNull()
+      .default('absent'),
+    cooldownUntil: tsz('cooldown_until'),
+    lastUsedAt: tsz('last_used_at'),
+    lastConfirmedAt: tsz('last_confirmed_at'),
+    evictingSince: tsz('evicting_since'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'bot_friendships_pkey',
+      columns: [t.botFriendCode, t.userFriendCode],
+    }),
+    index('bot_friendships_bot_state_cooldown_idx').on(
+      t.botFriendCode,
+      t.state,
+      t.cooldownUntil,
+    ),
+    index('bot_friendships_user_state_idx').on(t.userFriendCode, t.state),
+  ],
+);
+
+export const botFriendshipLeases = pgTable(
+  'bot_friendship_leases',
+  {
+    jobId: text('job_id').primaryKey(),
+    botFriendCode: text('bot_friend_code').notNull(),
+    userFriendCode: text('user_friend_code').notNull(),
+    leasedAt: tsz('leased_at').notNull().defaultNow(),
+    expiresAt: tsz('expires_at').notNull(),
+  },
+  (t) => [
+    index('bot_friendship_leases_pair_expires_idx').on(
+      t.botFriendCode,
+      t.userFriendCode,
+      t.expiresAt,
+    ),
+    index('bot_friendship_leases_expires_idx').on(t.expiresAt),
+  ],
+);

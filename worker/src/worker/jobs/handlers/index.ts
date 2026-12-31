@@ -20,7 +20,9 @@ export interface JobExecutionContext {
   fail(error: string, patch?: JobPatch): Promise<Job>;
   completeJob(): Promise<void>;
   sleep(ms: number): Promise<void>;
-  shouldKeepTemporaryFriend?: (friendCode: string) => boolean;
+  ensureCabinetFriendship?: (options?: {
+    force?: boolean;
+  }) => Promise<Job["cabinetFriendshipStatus"]>;
 }
 
 export type JobPreflightResult = "continue" | "complete_delivery";

@@ -108,6 +108,7 @@ export async function prepareCabinetFriendship(
   jobId: string,
   execution: JobExecutionIdentity,
   signal?: AbortSignal,
+  options?: { force?: boolean },
 ): Promise<{ status: Job["cabinetFriendshipStatus"] }> {
   const response = await client.prepareCabinetFriendship({
     params: { jobId },
@@ -117,11 +118,44 @@ export async function prepareCabinetFriendship(
         attemptsStarted: execution.attemptsStarted,
         workerId: execution.workerId,
       },
+      ...(options?.force ? { force: true } : {}),
     },
     fetchOptions: { signal },
   });
   if (response.status !== 200) throw DxnetWorkerApiError.fromResponse(response);
   return response.body;
+}
+
+export async function claimFriendshipEvictions(
+  botUserFriendCode: string,
+  observedFriends: Array<{ friendCode: string; userName?: string | null }>,
+  softLimit?: number,
+): Promise<string[]> {
+  const response = await client.claimFriendshipEvictions({
+    params: { botUserFriendCode },
+    body: {
+      observedFriends,
+      ...(softLimit !== undefined ? { softLimit } : {}),
+    },
+  });
+  if (response.status !== 200) {
+    throw DxnetWorkerApiError.fromResponse(response);
+  }
+  return response.body.evictFriendCodes;
+}
+
+export async function completeFriendshipEviction(
+  botUserFriendCode: string,
+  friendCode: string,
+  succeeded: boolean,
+): Promise<void> {
+  const response = await client.completeFriendshipEviction({
+    params: { botUserFriendCode },
+    body: { friendCode, succeeded },
+  });
+  if (response.status !== 200) {
+    throw DxnetWorkerApiError.fromResponse(response);
+  }
 }
 
 export class DxnetWorkerApiError extends Error {

@@ -1,10 +1,11 @@
-import { Body, Controller, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Optional, Post, UseGuards } from '@nestjs/common';
 import {
   ReportBotStatusBodySchema,
   type ReportBotStatusBody,
 } from '@maimai-score-hub/shared';
 
 import { BotFriendSnapshotService } from '../../modules/bots/services/bot-friend-snapshot.service';
+import { BotFriendshipPoolService } from '../../modules/bots/services/bot-friendship-pool.service';
 import { BotStatusService } from '../../modules/bots/services/bot-status.service';
 import { UsersService } from '../../modules/users/services/users.service';
 import { SharedSecretGuard } from '../../common/guards/shared-secret.guard';
@@ -19,6 +20,7 @@ export class WorkerBotStatusController {
     private readonly botStatusService: BotStatusService,
     private readonly botFriendSnapshotService: BotFriendSnapshotService,
     private readonly usersService: UsersService,
+    @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
   ) {}
 
   /** Worker 上报 Bot 状态（X-API-Secret 校验）。 */
@@ -54,6 +56,11 @@ export class WorkerBotStatusController {
         observedAt,
       );
       if (applied) {
+        if (this.friendshipPool) {
+          await this.friendshipPool
+            .syncSnapshot(entry.friendCode, friends, observedAt)
+            .catch(() => {});
+        }
         for (const friend of friends) {
           allFriends.push({ ...friend, observedAt });
         }

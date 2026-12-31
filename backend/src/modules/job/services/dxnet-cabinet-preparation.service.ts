@@ -9,6 +9,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
@@ -23,6 +24,7 @@ import {
   type JobRow,
   type NewJobRow,
 } from '../../../common/pg/schema';
+import { BotFriendshipPoolService } from '../../bots/services/bot-friendship-pool.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
 import type { SdgbJobView } from '../../sdgb-worker/services/sdgb-job.view';
@@ -41,6 +43,7 @@ export class DxnetCabinetPreparationService {
     private readonly friendship: JobFriendshipService,
     private readonly bots: BotStatusService,
     private readonly sdgb: SdgbJobDispatcher,
+    @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
   ) {}
 
   async prepare(jobId: string, body: PrepareCabinetFriendshipBody) {
@@ -52,21 +55,29 @@ export class DxnetCabinetPreparationService {
     if (!initialJob) {
       throw new NotFoundException('Job not found');
     }
-    let job: JobRow = initialJob;
-    this.assertExecution(job, body.execution);
-    const currentStatus = job.cabinetFriendship?.status ?? 'not_required';
-    if (isPreparedStatus(currentStatus)) {
+    this.assertExecution(initialJob, body.execution);
+    const force = body.force === true;
+    const currentStatus =
+      initialJob.cabinetFriendship?.status ?? 'not_required';
+    if (!force && isPreparedStatus(currentStatus)) {
       return { status: currentStatus };
     }
+    if (force && currentStatus === 'failed') {
+      return { status: 'failed' };
+    }
 
-    const botFriendCode = job.botUserFriendCode;
+    const botFriendCode = initialJob.botUserFriendCode;
     if (!botFriendCode) {
       throw new ConflictException({ code: 'invalid_route' });
     }
     const [target, bot] = await Promise.all([
-      this.resolveTargetIdentity(job),
+      this.resolveTargetIdentity(initialJob),
       this.bots.getByFriendCode(botFriendCode),
     ]);
+    if (force && target.cabinetUserId === null) {
+      // Unbound manual-friend user cannot self-heal via SDGB addRival.
+      return { status: 'not_required' };
+    }
     if (target.cabinetUserId === null || bot?.cabinetUserId === null || !bot) {
       throw new ConflictException({
         code: 'bot_ineligible',
@@ -74,27 +85,66 @@ export class DxnetCabinetPreparationService {
       });
     }
 
+    return this.executeAddRivalAndApply({
+      job: initialJob,
+      execution: body.execution,
+      botFriendCode,
+      botCabinetUserId: bot.cabinetUserId,
+      botFriendCount: bot.friendCount ?? null,
+      targetCabinetUserId: target.cabinetUserId,
+      expectedFriendCode: target.expectedFriendCode,
+      force,
+    });
+  }
+
+  private async executeAddRivalAndApply(input: {
+    job: JobRow;
+    execution: PrepareCabinetFriendshipBody['execution'];
+    botFriendCode: string;
+    botCabinetUserId: number;
+    botFriendCount: number | null;
+    targetCabinetUserId: number;
+    expectedFriendCode: string | null;
+    force: boolean;
+  }): Promise<{ status: CabinetFriendshipStatus }> {
+    let job = input.job;
     try {
-      const skipped = await this.trySkipOrRecordIdentitySnapshot(
-        job,
-        body.execution,
-        botFriendCode,
-        target.expectedFriendCode,
-      );
-      if (skipped) {
-        return { status: 'ready' };
+      if (!input.force) {
+        const skipped = await this.trySkipOrRecordIdentitySnapshot(
+          job,
+          input.execution,
+          input.botFriendCode,
+          input.expectedFriendCode,
+        );
+        if (skipped) {
+          return { status: 'ready' };
+        }
+      }
+      if (input.expectedFriendCode && this.friendshipPool) {
+        await this.friendshipPool
+          .acquireLease({
+            jobId: job.id,
+            botFriendCode: input.botFriendCode,
+            userFriendCode: input.expectedFriendCode,
+            kind: 'cabinet_temp',
+            targetState: 'adding',
+            leaseExpiresAt: job.deadlineAt ?? undefined,
+          })
+          .catch(() => {});
       }
       const idempotencyKey = this.addRivalIdempotencyKey(
         job.id,
-        body.execution.deliveryEpoch,
-        botFriendCode,
+        input.execution.deliveryEpoch,
+        input.botFriendCode,
+        input.force,
       );
       const sdgbJobId = await this.enqueueOrReuseAddRival(
         job,
-        body.execution,
-        botFriendCode,
-        bot.cabinetUserId,
-        target.cabinetUserId,
+        input.execution,
+        input.botFriendCode,
+        input.botCabinetUserId,
+        input.targetCabinetUserId,
+        input.force,
       );
       const runningPatch = JSON.stringify({
         status: 'running',
@@ -108,7 +158,7 @@ export class DxnetCabinetPreparationService {
             sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${runningPatch}::jsonb` as unknown as JobCabinetFriendship,
           updatedAt: new Date(),
         })
-        .where(this.executionFilter(job, body.execution))
+        .where(this.executionFilter(job, input.execution))
         .returning();
       if (!running) {
         throw new ConflictException({ code: 'stale_execution' });
@@ -120,10 +170,10 @@ export class DxnetCabinetPreparationService {
       });
       return this.applyTerminal(
         job,
-        body.execution,
+        input.execution,
         terminal,
-        bot.friendCount ?? null,
-        target.expectedFriendCode,
+        input.botFriendCount,
+        input.expectedFriendCode,
       );
     } catch (error) {
       if (
@@ -140,7 +190,7 @@ export class DxnetCabinetPreparationService {
             sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${errPatch}::jsonb` as unknown as JobCabinetFriendship,
           updatedAt: new Date(),
         })
-        .where(this.executionFilter(job, body.execution));
+        .where(this.executionFilter(job, input.execution));
       throw new DxnetBotAssignmentBusyException(
         'Cabinet prerequisite is temporarily unavailable',
       );
@@ -289,8 +339,10 @@ export class DxnetCabinetPreparationService {
     jobId: string,
     deliveryEpoch: number,
     botFriendCode: string,
+    force = false,
   ): string {
-    return `dxnet:${jobId}:delivery:${deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+    const base = `dxnet:${jobId}:delivery:${deliveryEpoch}:bot:${botFriendCode}:add-rival`;
+    return force ? `${base}:heal` : base;
   }
 
   private async enqueueOrReuseAddRival(
@@ -299,8 +351,10 @@ export class DxnetCabinetPreparationService {
     botFriendCode: string,
     botCabinetUserId: number,
     targetCabinetUserId: number,
+    force = false,
   ): Promise<string> {
     if (
+      !force &&
       job.cabinetFriendship?.sdgbJobId &&
       job.cabinetFriendship.botFriendCode === botFriendCode
     ) {
@@ -310,6 +364,7 @@ export class DxnetCabinetPreparationService {
       job.id,
       execution.deliveryEpoch,
       botFriendCode,
+      force,
     );
     const enqueued = await this.sdgb.enqueueAddRival(
       { botCabinetUserId, targetCabinetUserId },
@@ -368,7 +423,38 @@ export class DxnetCabinetPreparationService {
     if (!updated) {
       throw new ConflictException({ code: 'stale_execution' });
     }
+    await this.syncPoolAfterTerminal(
+      job.botUserFriendCode,
+      targetFriendCode,
+      outcome.status,
+    );
     return { status: outcome.status };
+  }
+
+  private async syncPoolAfterTerminal(
+    botFriendCode: string | null,
+    targetFriendCode: string | null,
+    status: CabinetFriendshipStatus,
+  ): Promise<void> {
+    if (!this.friendshipPool || !botFriendCode || !targetFriendCode) {
+      return;
+    }
+    if (status === 'ready') {
+      await this.friendshipPool
+        .markActive({
+          botFriendCode,
+          userFriendCode: targetFriendCode,
+          kind: 'cabinet_temp',
+        })
+        .catch(() => {});
+    } else if (status === 'failed') {
+      await this.friendshipPool
+        .markAbsentIfAdding({
+          botFriendCode,
+          userFriendCode: targetFriendCode,
+        })
+        .catch(() => {});
+    }
   }
 
   private async classifyTerminalOutcome(

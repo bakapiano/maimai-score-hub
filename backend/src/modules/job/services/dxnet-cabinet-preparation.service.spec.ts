@@ -408,3 +408,78 @@ describe('DxnetCabinetPreparationService already-friend (0, 0) & fast-skip', () 
     expect(updateSets.at(-1)?.errorCode).toBeUndefined();
   });
 });
+
+describe('DxnetCabinetPreparationService bad-connection force self-heal', () => {
+  it('re-runs addRival with :heal key when force=true on a not_required pooled job', async () => {
+    const pooledJob = {
+      ...makeIdentityJob('job-heal-1', 'ignored'),
+      friendCode: '483290534357810',
+      jobType: 'update_score',
+      context: null,
+      cabinetFriendship: {
+        status: 'not_required',
+        botFriendCode: '336560109012350',
+        sdgbJobId: null,
+      },
+    };
+    const { service, sdgb } = createZeroZeroHarness({
+      job: pooledJob,
+      selectResults: [[pooledJob]],
+      returnCode1: 2,
+      returnCode2: 1,
+    });
+
+    const result = await service.prepare('job-heal-1', {
+      execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+      force: true,
+    });
+
+    expect(result).toEqual({ status: 'ready' });
+    expect(sdgb.enqueueAddRival).toHaveBeenCalledWith(
+      { botCabinetUserId: 12465070, targetCabinetUserId: 11544403 },
+      expect.objectContaining({
+        idempotencyKey:
+          'dxnet:job-heal-1:delivery:1:bot:336560109012350:add-rival:heal',
+      }),
+    );
+  });
+
+  it('returns not_required on force=true when user has no cabinetUserId', async () => {
+    const unboundJob = {
+      ...makeIdentityJob('job-heal-unbound', 'ignored'),
+      friendCode: '999999999999999',
+      jobType: 'update_score',
+      context: null,
+      cabinetFriendship: {
+        status: 'not_required',
+        botFriendCode: '336560109012350',
+        sdgbJobId: null,
+      },
+    };
+    const selectBuilder = {
+      from: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([unboundJob]),
+    };
+    const sdgb = { enqueueAddRival: jest.fn(), waitForTerminal: jest.fn() };
+    const service = new DxnetCabinetPreparationService(
+      { db: { select: jest.fn(() => selectBuilder) } } as never,
+      { getTargetCabinetUserId: jest.fn().mockResolvedValue(null) } as never,
+      {
+        getByFriendCode: jest.fn().mockResolvedValue({
+          cabinetUserId: 12465070,
+          friendCount: 27,
+        }),
+      } as never,
+      sdgb as never,
+    );
+
+    const result = await service.prepare('job-heal-unbound', {
+      execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
+      force: true,
+    });
+
+    expect(result).toEqual({ status: 'not_required' });
+    expect(sdgb.enqueueAddRival).not.toHaveBeenCalled();
+  });
+});

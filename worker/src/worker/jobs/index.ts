@@ -26,17 +26,8 @@ export class JobHandler {
     client: MaimaiClient,
     execution: JobExecutionIdentity,
     abortController: AbortController,
-    options?: {
-      shouldKeepTemporaryFriend?: (friendCode: string) => boolean;
-    },
   ) {
-    this.session = new JobSession(
-      job,
-      client,
-      execution,
-      abortController,
-      options,
-    );
+    this.session = new JobSession(job, client, execution, abortController);
     this.watchdog = new JobWatchdog(this.session);
   }
 

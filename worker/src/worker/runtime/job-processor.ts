@@ -199,13 +199,6 @@ export class DxnetJobProcessor {
         bot.client,
         execution,
         active.controller,
-        {
-          shouldKeepTemporaryFriend: (friendCode) =>
-            this.active.hasOtherActiveExecutionForFriendCode(
-              friendCode,
-              delivery.deliveryId,
-            ),
-        },
       );
       const finalJob = await handler.execute();
       rescheduleIfNeeded(delivery, finalJob);

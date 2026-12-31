@@ -228,10 +228,38 @@ export const JobPatchBodySchema = z.object({
 
 export const PrepareCabinetFriendshipBodySchema = z.object({
   execution: DxnetExecutionRequestSchema.omit({ queueName: true }),
+  /**
+   * When true, forces re-running addRival even if cabinetFriendship.status is
+   * currently `not_required` or `ready` (bad-connection self-heal on DXNet).
+   */
+  force: z.boolean().optional(),
 });
 
 export const PrepareCabinetFriendshipResponseSchema = z.object({
   status: CabinetFriendshipStatusSchema,
+});
+
+export const ObservedBotFriendSchema = z.object({
+  friendCode: z.string().min(1),
+  userName: z.string().nullable().optional(),
+});
+
+export const ClaimFriendshipEvictionsBodySchema = z.object({
+  observedFriends: z.array(ObservedBotFriendSchema),
+  softLimit: z.number().int().min(1).max(100).optional(),
+});
+
+export const ClaimFriendshipEvictionsResponseSchema = z.object({
+  evictFriendCodes: z.array(z.string()),
+});
+
+export const CompleteFriendshipEvictionBodySchema = z.object({
+  friendCode: z.string().min(1),
+  succeeded: z.boolean(),
+});
+
+export const CompleteFriendshipEvictionResponseSchema = z.object({
+  ok: z.boolean(),
 });
 
 export const DxnetWorkerMutationErrorSchema = z.object({
@@ -290,5 +318,18 @@ export type JobVerifyResponse = z.infer<typeof JobVerifyResponseSchema>;
 export type JobPatchBody = z.infer<typeof JobPatchBodySchema>;
 export type PrepareCabinetFriendshipBody = z.infer<
   typeof PrepareCabinetFriendshipBodySchema
+>;
+export type ObservedBotFriend = z.infer<typeof ObservedBotFriendSchema>;
+export type ClaimFriendshipEvictionsBody = z.infer<
+  typeof ClaimFriendshipEvictionsBodySchema
+>;
+export type ClaimFriendshipEvictionsResponse = z.infer<
+  typeof ClaimFriendshipEvictionsResponseSchema
+>;
+export type CompleteFriendshipEvictionBody = z.infer<
+  typeof CompleteFriendshipEvictionBodySchema
+>;
+export type CompleteFriendshipEvictionResponse = z.infer<
+  typeof CompleteFriendshipEvictionResponseSchema
 >;
 export type JobRecentStats = z.infer<typeof JobRecentStatsSchema>;

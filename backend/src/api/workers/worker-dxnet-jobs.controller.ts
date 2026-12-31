@@ -9,12 +9,17 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { JobPatchBodySchema } from '@maimai-score-hub/shared';
 import {
+  ClaimFriendshipEvictionsBodySchema,
+  CompleteFriendshipEvictionBodySchema,
+  JobPatchBodySchema,
   PrepareCabinetFriendshipBodySchema,
+  type ClaimFriendshipEvictionsBody,
+  type CompleteFriendshipEvictionBody,
   type PrepareCabinetFriendshipBody,
 } from '@maimai-score-hub/shared';
 
+import { BotFriendshipPoolService } from '../../modules/bots/services/bot-friendship-pool.service';
 import { JobService } from '../../modules/job/services/job.service';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
 import { UsersService } from '../../modules/users/services/users.service';
@@ -31,6 +36,7 @@ export class WorkerDxnetJobsController {
     private readonly users: UsersService,
     private readonly qrLogin: QrLoginService,
     private readonly cabinetPreparation: DxnetCabinetPreparationService,
+    private readonly friendshipPool: BotFriendshipPoolService,
   ) {}
 
   @Get('bots/:botUserFriendCode/active-friend-codes')
@@ -38,6 +44,41 @@ export class WorkerDxnetJobsController {
     @Param('botUserFriendCode') botUserFriendCode: string,
   ) {
     return this.jobs.getActiveFriendCodesByBot(botUserFriendCode);
+  }
+
+  @Post('bots/:botUserFriendCode/friendships/claim-evictions')
+  @HttpCode(200)
+  async claimFriendshipEvictions(
+    @Param('botUserFriendCode') botUserFriendCode: string,
+    @Body(new ZodValidationPipe(ClaimFriendshipEvictionsBodySchema))
+    body: ClaimFriendshipEvictionsBody,
+  ) {
+    const [activeJobFriendCodes, protectedRivalNames] = await Promise.all([
+      this.jobs.getActiveFriendCodesByBot(botUserFriendCode),
+      this.qrLogin.getRunningRivalNames(),
+    ]);
+    return this.friendshipPool.claimEvictions({
+      botFriendCode: botUserFriendCode,
+      observedFriends: body.observedFriends,
+      activeJobFriendCodes,
+      protectedRivalNames,
+      softLimit: body.softLimit,
+    });
+  }
+
+  @Post('bots/:botUserFriendCode/friendships/complete-eviction')
+  @HttpCode(200)
+  async completeFriendshipEviction(
+    @Param('botUserFriendCode') botUserFriendCode: string,
+    @Body(new ZodValidationPipe(CompleteFriendshipEvictionBodySchema))
+    body: CompleteFriendshipEvictionBody,
+  ) {
+    await this.friendshipPool.completeEviction({
+      botFriendCode: botUserFriendCode,
+      userFriendCode: body.friendCode,
+      succeeded: body.succeeded,
+    });
+    return { ok: true };
   }
 
   @Get('qr-login/rival-names')
