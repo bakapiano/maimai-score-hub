@@ -557,7 +557,7 @@ export class BotFriendshipPoolService {
             eq(botFriendships.botFriendCode, botFriendCode),
             missingFilter,
             inArray(botFriendships.state, ['active', 'evicting']),
-            sql`(${botFriendships.state} = 'evicting' OR ${botFriendships.lastConfirmedAt} IS NULL OR ${botFriendships.lastConfirmedAt} < ${observedAt})`,
+            sql`((${botFriendships.state} = 'evicting' AND (${botFriendships.evictingSince} IS NULL OR ${botFriendships.evictingSince} <= ${observedAt})) OR (${botFriendships.state} = 'active' AND (${botFriendships.lastConfirmedAt} IS NULL OR ${botFriendships.lastConfirmedAt} < ${observedAt})))`,
           ),
         );
     });

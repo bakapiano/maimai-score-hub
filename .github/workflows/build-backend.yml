@@ -47,3 +47,50 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  integration:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: maimai
+          POSTGRES_PASSWORD: maimai-ci-test
+          POSTGRES_DB: maimai_friendship_pool_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install shared dependencies
+        run: npm --prefix ../shared install
+
+      - name: Build shared package
+        run: npm --prefix ../shared run build
+
+      - name: Install dependencies
+        run: npm install --install-links=true
+
+      - name: Run PostgreSQL 17 integration tests
+        env:
+          PG_TEST_HOST: 127.0.0.1
+          PG_TEST_PORT: "5432"
+          PG_TEST_DB: maimai_friendship_pool_test
+          PG_TEST_USER: maimai
+          PG_TEST_PASSWORD: maimai-ci-test
+        run: npm run test:int
