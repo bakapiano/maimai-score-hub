@@ -565,43 +565,49 @@ export class JobService implements OnModuleInit {
       };
     }
     if (freshBot && temporaryCabinetFriendship) {
-      await this.friendshipPool
-        ?.acquireLease({
-          jobId: input.jobId,
-          botFriendCode: freshBot,
-          userFriendCode: input.input.friendCode,
-          kind: 'cabinet_temp',
-          targetState: 'active',
-          leaseExpiresAt,
-          now: input.now,
-        })
-        .catch(() => {});
-      return {
-        assignmentMode: 'pinned',
-        botUserFriendCode: freshBot,
-        cabinetStatus: 'ready',
-      };
+      const acquired = this.friendshipPool
+        ? await this.friendshipPool
+            .tryAcquireSnapshotBot({
+              jobId: input.jobId,
+              botFriendCode: freshBot,
+              userFriendCode: input.input.friendCode,
+              kind: 'cabinet_temp',
+              leaseExpiresAt,
+              now: input.now,
+            })
+            .catch(() => false)
+        : true;
+      if (acquired) {
+        return {
+          assignmentMode: 'pinned',
+          botUserFriendCode: freshBot,
+          cabinetStatus: 'ready',
+        };
+      }
     }
     const cabinetUserId = await this.friendship.getTargetCabinetUserId(
       input.input.friendCode,
     );
     if (freshBot && cabinetUserId === null) {
-      await this.friendshipPool
-        ?.acquireLease({
-          jobId: input.jobId,
-          botFriendCode: freshBot,
-          userFriendCode: input.input.friendCode,
-          kind: 'manual',
-          targetState: 'active',
-          leaseExpiresAt,
-          now: input.now,
-        })
-        .catch(() => {});
-      return {
-        assignmentMode: 'pinned',
-        botUserFriendCode: freshBot,
-        cabinetStatus: 'not_required',
-      };
+      const acquired = this.friendshipPool
+        ? await this.friendshipPool
+            .tryAcquireSnapshotBot({
+              jobId: input.jobId,
+              botFriendCode: freshBot,
+              userFriendCode: input.input.friendCode,
+              kind: 'manual',
+              leaseExpiresAt,
+              now: input.now,
+            })
+            .catch(() => false)
+        : true;
+      if (acquired) {
+        return {
+          assignmentMode: 'pinned',
+          botUserFriendCode: freshBot,
+          cabinetStatus: 'not_required',
+        };
+      }
     }
     return this.resolveV2CabinetUpdate(input, cabinetUserId);
   }
@@ -1519,10 +1525,14 @@ export class JobService implements OnModuleInit {
           })
           .catch(() => {});
       }
+      const isNotFriendFailure =
+        entity.status === 'failed' &&
+        classifyDxnetJobErrorCode(entity, '') === 'not_friend_with_bot';
       await this.friendshipPool
         .releaseLease(entity.id, {
           markConfirmed:
             entity.status === 'completed' && entity.jobType === 'update_score',
+          markAbsent: isNotFriendFailure,
         })
         .catch(() => {});
       return;

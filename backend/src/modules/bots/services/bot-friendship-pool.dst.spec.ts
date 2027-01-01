@@ -3,6 +3,22 @@ import type {
   BotFriendshipRow,
 } from '../../../common/pg/schema';
 import {
+  applySyncSnapshotToPool,
+  BOT_CODES,
+  checkBotConvergenceError,
+  createEmptyStats,
+  DXNET_HARD_FRIEND_CAP,
+  FRESH_SNAPSHOT_MAX_AGE_MS,
+  SeededRng,
+  type BotStatusSnapshotCache,
+  type DelayedSnapshot,
+  type DstStats,
+  type PendingEviction,
+  type SimInFlightJob,
+  type SimLease,
+  type SimUser,
+} from './bot-friendship-pool.dst-types';
+import {
   DEFAULT_LEASE_TTL_MS,
   EVICTING_STALE_MS,
   FRIEND_POOL_SOFT_LIMIT,
@@ -11,78 +27,14 @@ import {
   type PoolUserActivity,
 } from './bot-friendship-pool.service';
 
-const DXNET_HARD_FRIEND_CAP = 100;
-const BOT_CODES = ['bot-1', 'bot-2'] as const;
-
-/** Mulberry32 deterministic PRNG (100% reproducible by integer seed). */
-class SeededRng {
-  private state: number;
-
-  constructor(seed: number) {
-    this.state = seed >>> 0;
-  }
-
-  next(): number {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(this.state ^ (this.state >>> 15), 1 | this.state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
-
-  int(minInclusive: number, maxInclusive: number): number {
-    return (
-      minInclusive + Math.floor(this.next() * (maxInclusive - minInclusive + 1))
-    );
-  }
-
-  pick<T>(items: readonly T[]): T {
-    return items[this.int(0, items.length - 1)];
-  }
-}
-
-interface SimUser {
-  friendCode: string;
-  userName: string;
-  cabinetUserId: number | null;
-  lastActiveAtMs: number;
-  friendListFull: boolean;
-}
-
-interface SimLease {
-  jobId: string;
-  botFriendCode: string;
-  userFriendCode: string;
-  expiresAtMs: number;
-}
-
-interface SimInFlightJob {
-  jobId: string;
-  botFriendCode: string;
-  userFriendCode: string;
-  kind: BotFriendshipKind;
-  borrowedFromPool: boolean;
-  /** Whether the job already passed addRival or borrowed an active pooled row. */
-  expectedToSucceed: boolean;
-}
-
-interface PendingEviction {
-  botFriendCode: string;
-  userFriendCode: string;
-  claimedAtMs: number;
-}
-
-interface DelayedSnapshot {
-  botFriendCode: string;
-  observedAtMs: number;
-  deliverAtMs: number;
-  friendCodes: string[];
-}
-
 /**
  * Deterministic Simulation Testing (DST) harness for the Bot Friendship Lease
  * Pool. Runs a Ground-Truth virtual DXNet server against the exact pool state
- * machine and production `selectPoolEvictions` policy under virtual time,
- * delayed snapshots, worker crashes, DXNet 500s, and user manual unfriends.
+ * machine (`tryAcquireActiveBot`, `tryAcquireSnapshotBot`, `acquireLease`,
+ * `syncSnapshot`, `claimEvictions`, `completeEviction`, `selectPoolEvictions`)
+ * across 3 bots and 120 users under virtual time, delayed out-of-order
+ * snapshots, worker crashes, DXNet 500s, user manual unfriends, and late
+ * cabinet bindings.
  */
 class FriendshipPoolDstWorld {
   readonly rng: SeededRng;
@@ -91,6 +43,8 @@ class FriendshipPoolDstWorld {
   readonly users = new Map<string, SimUser>();
   /** Ground Truth: real DXNet friend sets per bot (hard cap 100). */
   readonly dxnetFriends = new Map<string, Set<string>>();
+  /** Simulated `bot_statuses.friends` <=5m snapshot cache per bot. */
+  readonly botStatusSnapshots = new Map<string, BotStatusSnapshotCache>();
   /** Pool table: key = `${bot}:${user}`. */
   readonly poolRows = new Map<string, BotFriendshipRow>();
   /** Lease table: key = jobId. */
@@ -101,36 +55,39 @@ class FriendshipPoolDstWorld {
   readonly activeQrRivalNames = new Set<string>();
   readonly trace: string[] = [];
   private seq = 0;
-
-  // Counters for ensuring simulation actually exercises interesting paths
-  stats = {
-    poolBorrows: 0,
-    selfHeals: 0,
-    evictionsCommitted: 0,
-    evictionsRolledBack: 0,
-    evictorCrashes: 0,
-    jobCrashes: 0,
-    delayedSnapshotsApplied: 0,
-    manualUnfriends: 0,
-  };
+  readonly stats: DstStats = createEmptyStats();
 
   constructor(seed: number) {
     this.seed = seed;
     this.rng = new SeededRng(seed);
     for (const bot of BOT_CODES) {
       this.dxnetFriends.set(bot, new Set());
+      this.botStatusSnapshots.set(bot, {
+        updatedAtMs: this.nowMs,
+        friendCodes: new Set(),
+      });
     }
-    // 25 manual users + 35 cabinet-bound users (total 60 > softLimit 35)
-    for (let i = 0; i < 60; i++) {
-      const fc = `user-${String(i).padStart(2, '0')}`;
-      const isCabinet = i >= 25;
+    // 50 manual users + 70 cabinet-bound users = 120 (> 3 bots * 35 softLimit = 105)
+    for (let i = 0; i < 120; i++) {
+      const fc = `user-${String(i).padStart(3, '0')}`;
+      const isCabinet = i >= 50;
       this.users.set(fc, {
         friendCode: fc,
         userName: `Player${i}`,
         cabinetUserId: isCabinet ? 10000 + i : null,
-        lastActiveAtMs: this.nowMs - this.rng.int(0, 5 * 24 * 3600_000),
+        lastActiveAtMs: this.nowMs - this.rng.int(0, 6 * 24 * 3600_000),
         friendListFull: false,
+        manuallyUnfriendedBots: new Set(),
+        evictorCrashDeletedBots: new Set(),
       });
+    }
+    // Pre-migration cold-start state: 12 manual friends already exist on DXNet + bot_statuses
+    // snapshot BEFORE `bot_friendships` has any rows for them.
+    for (let i = 0; i < 12; i++) {
+      const bot = BOT_CODES[i % BOT_CODES.length];
+      const fc = `user-${String(i).padStart(3, '0')}`;
+      this.dxnetFriends.get(bot)!.add(fc);
+      this.botStatusSnapshots.get(bot)!.friendCodes.add(fc);
     }
   }
 
@@ -139,10 +96,15 @@ class FriendshipPoolDstWorld {
   }
 
   private record(event: string): void {
-    this.trace.push(
-      `[t+${Math.floor((this.nowMs - 1798761600000) / 1000)}s] ${event}`,
-    );
-    if (this.trace.length > 20) {
+    const line = `[t+${Math.floor((this.nowMs - 1798761600000) / 1000)}s] ${event}`;
+    if (
+      process.env.DST_TRACE_USER &&
+      event.includes(process.env.DST_TRACE_USER)
+    ) {
+      process.stdout.write(`${line}\n`);
+    }
+    this.trace.push(line);
+    if (this.trace.length > 25) {
       this.trace.shift();
     }
   }
@@ -166,6 +128,8 @@ class FriendshipPoolDstWorld {
       return { rc1: 0, rc2: 0 };
     }
     friends.add(userFc);
+    user.manuallyUnfriendedBots.delete(bot);
+    user.evictorCrashDeletedBots.delete(bot);
     return { rc1: 2, rc2: 1 };
   }
 
@@ -194,10 +158,58 @@ class FriendshipPoolDstWorld {
     });
   }
 
-  /** Step action 1: start a new update_score job (pool borrow or addRival). */
+  /** Production `tryAcquireSnapshotBot` semantics against `bot_statuses.friends`. */
+  private tryAcquireSnapshotBot(
+    jobId: string,
+    bot: string,
+    user: SimUser,
+    kind: BotFriendshipKind,
+  ): boolean {
+    const row = this.poolRows.get(this.key(bot, user.friendCode));
+    if (row) {
+      if (row.state !== 'active') {
+        this.stats.staleSnapshotRejects++;
+        return false;
+      }
+      row.lastUsedAt = new Date(this.nowMs);
+      row.updatedAt = new Date(this.nowMs);
+    } else {
+      const now = new Date(this.nowMs);
+      this.upsertPoolRow(
+        bot,
+        user.friendCode,
+        kind,
+        'active',
+        new Date(this.nowMs + getIdleTtlMs(kind)),
+        now,
+      );
+      this.stats.snapshotColdStarts++;
+    }
+    this.leases.set(jobId, {
+      jobId,
+      botFriendCode: bot,
+      userFriendCode: user.friendCode,
+      expiresAtMs: this.nowMs + DEFAULT_LEASE_TTL_MS,
+    });
+    return true;
+  }
+
+  private resolveFreshSnapshotBot(userFc: string): string | null {
+    for (const bot of BOT_CODES) {
+      const snap = this.botStatusSnapshots.get(bot)!;
+      if (
+        this.nowMs - snap.updatedAtMs <= FRESH_SNAPSHOT_MAX_AGE_MS &&
+        snap.friendCodes.has(userFc)
+      ) {
+        return bot;
+      }
+    }
+    return null;
+  }
+
+  /** Step action 1: start a new update_score job (pool borrow / snapshot / addRival). */
   startUpdateScore(): void {
     const user = this.rng.pick([...this.users.values()]);
-    // Skip if this user already has an in-flight job on any bot
     for (const job of this.inFlightJobs.values()) {
       if (job.userFriendCode === user.friendCode) {
         return;
@@ -208,7 +220,41 @@ class FriendshipPoolDstWorld {
       user.cabinetUserId !== null ? 'cabinet_temp' : 'manual';
     user.lastActiveAtMs = this.nowMs;
 
-    // 1) Try borrowing an active pooled connection (NEVER `evicting` or `absent`)
+    if (this.tryBorrowActive(jobId, user, kind)) {
+      return;
+    }
+
+    // Fallback 1: <=5m `bot_statuses.friends` snapshot for manual users (guarded by `tryAcquireSnapshotBot`)
+    if (kind === 'manual') {
+      const freshBot = this.resolveFreshSnapshotBot(user.friendCode);
+      if (
+        freshBot &&
+        this.tryAcquireSnapshotBot(jobId, freshBot, user, 'manual')
+      ) {
+        this.inFlightJobs.set(jobId, {
+          jobId,
+          botFriendCode: freshBot,
+          userFriendCode: user.friendCode,
+          kind: 'manual',
+          borrowedFromPool: true,
+        });
+        this.record(
+          `snapshot_borrow ${jobId} bot=${freshBot} user=${user.friendCode}`,
+        );
+        return;
+      }
+      this.connectManualUser(jobId, user);
+      return;
+    }
+
+    this.connectCabinetUser(jobId, user);
+  }
+
+  private tryBorrowActive(
+    jobId: string,
+    user: SimUser,
+    kind: BotFriendshipKind,
+  ): boolean {
     for (const bot of BOT_CODES) {
       const row = this.poolRows.get(this.key(bot, user.friendCode));
       if (row?.state === 'active') {
@@ -226,63 +272,82 @@ class FriendshipPoolDstWorld {
           userFriendCode: user.friendCode,
           kind,
           borrowedFromPool: true,
-          expectedToSucceed: true,
         });
         this.stats.poolBorrows++;
         this.record(`borrow ${jobId} bot=${bot} user=${user.friendCode}`);
-        return;
+        return true;
       }
     }
-
-    // 2) No active pooled connection -> pick least-loaded bot
-    const bot =
-      this.dxnetFriends.get(BOT_CODES[0])!.size <=
-      this.dxnetFriends.get(BOT_CODES[1])!.size
-        ? BOT_CODES[0]
-        : BOT_CODES[1];
-
-    if (kind === 'manual') {
-      // Unbound manual user connects via friend request (if bot not at hard cap)
-      const friends = this.dxnetFriends.get(bot)!;
-      if (friends.size >= DXNET_HARD_FRIEND_CAP || user.friendListFull) {
-        return;
-      }
-      friends.add(user.friendCode);
-      const now = new Date(this.nowMs);
-      this.upsertPoolRow(
-        bot,
-        user.friendCode,
-        'manual',
-        'active',
-        new Date(this.nowMs + getIdleTtlMs('manual')),
-        now,
-      );
-      this.leases.set(jobId, {
-        jobId,
-        botFriendCode: bot,
-        userFriendCode: user.friendCode,
-        expiresAtMs: this.nowMs + DEFAULT_LEASE_TTL_MS,
-      });
-      this.inFlightJobs.set(jobId, {
-        jobId,
-        botFriendCode: bot,
-        userFriendCode: user.friendCode,
-        kind: 'manual',
-        borrowedFromPool: false,
-        expectedToSucceed: true,
-      });
-      this.record(`manual_connect ${jobId} bot=${bot} user=${user.friendCode}`);
-      return;
-    }
-
-    // Cabinet-bound user: acquire `adding` lease + call addRival
-    this.connectCabinetUser(jobId, bot, user);
+    return false;
   }
 
-  private connectCabinetUser(jobId: string, bot: string, user: SimUser): void {
+  private pickLeastLoadedBot(): string {
+    return [...BOT_CODES].sort(
+      (a, b) => this.dxnetFriends.get(a)!.size - this.dxnetFriends.get(b)!.size,
+    )[0];
+  }
+
+  private isActivelyEvicting(row: BotFriendshipRow | undefined): boolean {
+    if (!row || row.state !== 'evicting') {
+      return false;
+    }
+    return (
+      row.evictingSince === null ||
+      this.nowMs - row.evictingSince.getTime() <= EVICTING_STALE_MS
+    );
+  }
+
+  private connectManualUser(jobId: string, user: SimUser): void {
+    const bot = this.pickLeastLoadedBot();
     const prev = this.poolRows.get(this.key(bot, user.friendCode));
-    // Never clobber an active `evicting` row until eviction finishes (wait/retry)
-    if (prev?.state === 'evicting') {
+    if (this.isActivelyEvicting(prev)) {
+      this.stats.evictionBlocks++;
+      this.record(
+        `manual_blocked_by_eviction ${jobId} bot=${bot} user=${user.friendCode}`,
+      );
+      return;
+    }
+    const friends = this.dxnetFriends.get(bot)!;
+    if (friends.size >= DXNET_HARD_FRIEND_CAP || user.friendListFull) {
+      return;
+    }
+    friends.add(user.friendCode);
+    user.manuallyUnfriendedBots.delete(bot);
+    user.evictorCrashDeletedBots.delete(bot);
+    const now = new Date(this.nowMs);
+    this.upsertPoolRow(
+      bot,
+      user.friendCode,
+      'manual',
+      'active',
+      new Date(this.nowMs + getIdleTtlMs('manual')),
+      now,
+    );
+    this.leases.set(jobId, {
+      jobId,
+      botFriendCode: bot,
+      userFriendCode: user.friendCode,
+      expiresAtMs: this.nowMs + DEFAULT_LEASE_TTL_MS,
+    });
+    this.inFlightJobs.set(jobId, {
+      jobId,
+      botFriendCode: bot,
+      userFriendCode: user.friendCode,
+      kind: 'manual',
+      borrowedFromPool: false,
+    });
+    this.record(`manual_connect ${jobId} bot=${bot} user=${user.friendCode}`);
+  }
+
+  private connectCabinetUser(jobId: string, user: SimUser): void {
+    const bot = this.pickLeastLoadedBot();
+    const prev = this.poolRows.get(this.key(bot, user.friendCode));
+    // Production `acquireLease` blocks non-stale `evicting` -> DxnetBotAssignmentBusyException
+    if (this.isActivelyEvicting(prev)) {
+      this.stats.evictionBlocks++;
+      this.record(
+        `addRival_blocked_by_eviction ${jobId} bot=${bot} user=${user.friendCode}`,
+      );
       return;
     }
     this.upsertPoolRow(
@@ -316,11 +381,9 @@ class FriendshipPoolDstWorld {
         userFriendCode: user.friendCode,
         kind: 'cabinet_temp',
         borrowedFromPool: false,
-        expectedToSucceed: true,
       });
       this.record(`addRival_ok ${jobId} bot=${bot} user=${user.friendCode}`);
     } else {
-      // Genuine 100-friend limit: mark absent & release lease
       this.upsertPoolRow(
         bot,
         user.friendCode,
@@ -345,10 +408,9 @@ class FriendshipPoolDstWorld {
     const user = this.users.get(job.userFriendCode)!;
     const dxnetSet = this.dxnetFriends.get(job.botFriendCode)!;
 
-    // Verify friendship on Ground Truth DXNet
+    let markAbsent = false;
     if (!dxnetSet.has(job.userFriendCode)) {
       if (job.kind === 'cabinet_temp') {
-        // Bad-connection self-heal (`force: true` -> addRival reconnect)
         const heal = this.dxnetAddFriend(job.botFriendCode, job.userFriendCode);
         if (heal.rc1 > 0 || dxnetSet.has(job.userFriendCode)) {
           this.stats.selfHeals++;
@@ -371,12 +433,23 @@ class FriendshipPoolDstWorld {
             step,
             `cabinet_temp job ${job.jobId} hit unhealed not_friend_with_bot for ${job.userFriendCode}`,
           );
+        } else {
+          markAbsent = true;
+        }
+      } else {
+        markAbsent = true;
+        const expectedExternalDrop =
+          user.manuallyUnfriendedBots.has(job.botFriendCode) ||
+          user.evictorCrashDeletedBots.has(job.botFriendCode);
+        if (!expectedExternalDrop) {
+          this.fail(
+            step,
+            `manual user ${job.userFriendCode} hit unexpected not_friend_with_bot on ${job.botFriendCode}`,
+          );
         }
       }
-      // For manual users who manually unfriended the bot, not_friend_with_bot is expected.
     }
 
-    // 10% chance: worker crashes before releaseLease (tests lease TTL auto-expiry)
     if (this.rng.next() < 0.1) {
       this.stats.jobCrashes++;
       this.record(`job_crash_no_release ${job.jobId}`);
@@ -387,7 +460,15 @@ class FriendshipPoolDstWorld {
     const row = this.poolRows.get(
       this.key(job.botFriendCode, job.userFriendCode),
     );
-    if (row && row.state === 'active') {
+    if (markAbsent) {
+      if (row && (row.state === 'active' || row.state === 'adding')) {
+        row.state = 'absent';
+        row.evictingSince = null;
+        row.updatedAt = new Date(this.nowMs);
+      }
+      // Once releaseLease(markAbsent: true) marks the row absent, no second job may ever hit it!
+      user.evictorCrashDeletedBots.delete(job.botFriendCode);
+    } else if (row && row.state === 'active') {
       row.lastUsedAt = new Date(this.nowMs);
       row.lastConfirmedAt = new Date(this.nowMs);
       row.cooldownUntil = new Date(this.nowMs + getIdleTtlMs(row.kind));
@@ -456,6 +537,7 @@ class FriendshipPoolDstWorld {
   }
 
   private pruneExpiredLeasesAndStaleEvictions(bot: string): void {
+    const dxnetSet = this.dxnetFriends.get(bot)!;
     for (const [jobId, lease] of this.leases.entries()) {
       if (lease.botFriendCode === bot && lease.expiresAtMs <= this.nowMs) {
         this.leases.delete(jobId);
@@ -468,7 +550,7 @@ class FriendshipPoolDstWorld {
         row.evictingSince &&
         this.nowMs - row.evictingSince.getTime() > EVICTING_STALE_MS
       ) {
-        row.state = 'active';
+        row.state = dxnetSet.has(row.userFriendCode) ? 'active' : 'absent';
         row.evictingSince = null;
         row.updatedAt = new Date(this.nowMs);
       }
@@ -491,7 +573,7 @@ class FriendshipPoolDstWorld {
   }
 
   /** Step action 4: Evictor phase 2 (DXNet removeFriend + completeEviction or fault). */
-  evictorStepRemove(allowFaults: boolean): void {
+  evictorStepRemove(step: number, allowFaults: boolean): void {
     const item = this.pendingEvictions.shift();
     if (!item) {
       return;
@@ -503,9 +585,21 @@ class FriendshipPoolDstWorld {
       return;
     }
 
+    // Inv 4: An in-flight removeFriend MUST NEVER race a live leased job on the same (bot, user)!
+    for (const job of this.inFlightJobs.values()) {
+      if (
+        job.botFriendCode === item.botFriendCode &&
+        job.userFriendCode === item.userFriendCode
+      ) {
+        this.fail(
+          step,
+          `In-flight removeFriend collided with live job ${job.jobId} on ${item.botFriendCode}/${item.userFriendCode}!`,
+        );
+      }
+    }
+
     const roll = allowFaults ? this.rng.next() : 0;
     if (roll < 0.75) {
-      // Normal path: DXNet removeFriend succeeds + completeEviction(true)
       this.dxnetFriends.get(item.botFriendCode)!.delete(item.userFriendCode);
       row.state = 'absent';
       row.evictingSince = null;
@@ -515,7 +609,6 @@ class FriendshipPoolDstWorld {
         `evict_done bot=${item.botFriendCode} user=${item.userFriendCode}`,
       );
     } else if (roll < 0.9) {
-      // DXNet HTTP 500 -> completeEviction(false) rolls back to active
       row.state = 'active';
       row.evictingSince = null;
       row.updatedAt = new Date(this.nowMs);
@@ -524,9 +617,11 @@ class FriendshipPoolDstWorld {
         `evict_500_rollback bot=${item.botFriendCode} user=${item.userFriendCode}`,
       );
     } else {
-      // Worker crash mid-remove: half the time DXNet delete happened, callback lost!
       if (this.rng.next() < 0.5) {
         this.dxnetFriends.get(item.botFriendCode)!.delete(item.userFriendCode);
+        this.users
+          .get(item.userFriendCode)
+          ?.evictorCrashDeletedBots.add(item.botFriendCode);
       }
       this.stats.evictorCrashes++;
       this.record(
@@ -535,7 +630,7 @@ class FriendshipPoolDstWorld {
     }
   }
 
-  /** Step action 5: Capture a snapshot and schedule delayed delivery (0..60s). */
+  /** Step action 5: Capture a snapshot and schedule delayed delivery (0..120s). */
   enqueueSnapshot(bot: string, delayMs: number): void {
     this.delayedSnapshots.push({
       botFriendCode: bot,
@@ -553,6 +648,12 @@ class FriendshipPoolDstWorld {
         remaining.push(snap);
         continue;
       }
+      // Update `bot_statuses.friends` cache only if newer (matching BotFriendSnapshotService)
+      const cache = this.botStatusSnapshots.get(snap.botFriendCode)!;
+      if (snap.observedAtMs >= cache.updatedAtMs) {
+        cache.updatedAtMs = snap.observedAtMs;
+        cache.friendCodes = new Set(snap.friendCodes);
+      }
       this.applySyncSnapshot(
         snap.botFriendCode,
         snap.friendCodes,
@@ -569,71 +670,14 @@ class FriendshipPoolDstWorld {
     friendCodes: string[],
     observedAtMs: number,
   ): void {
-    const presentSet = new Set(friendCodes);
-    const observedAt = new Date(observedAtMs);
-    const staleCutoffMs = observedAtMs - EVICTING_STALE_MS;
-
-    for (const fc of presentSet) {
-      const user = this.users.get(fc);
-      const kind: BotFriendshipKind =
-        user && user.cabinetUserId === null ? 'manual' : 'cabinet_temp';
-      const k = this.key(bot, fc);
-      const prev = this.poolRows.get(k);
-      if (!prev) {
-        this.upsertPoolRow(
-          bot,
-          fc,
-          kind,
-          'active',
-          new Date(observedAtMs + getIdleTtlMs(kind)),
-          observedAt,
-        );
-        continue;
-      }
-      const keepEvicting =
-        prev.state === 'evicting' &&
-        (prev.evictingSince === null ||
-          prev.evictingSince.getTime() > staleCutoffMs);
-      prev.kind = kind;
-      prev.state = keepEvicting ? 'evicting' : 'active';
-      if (prev.state === 'active') {
-        prev.evictingSince = null;
-      }
-      if (!prev.cooldownUntil) {
-        prev.cooldownUntil = new Date(observedAtMs + getIdleTtlMs(kind));
-      }
-      const prevConfirmedMs = prev.lastConfirmedAt?.getTime() ?? 0;
-      prev.lastConfirmedAt = new Date(Math.max(prevConfirmedMs, observedAtMs));
-      prev.updatedAt = observedAt;
-    }
-
-    this.reconcileMissingSnapshotRows(bot, presentSet, observedAtMs);
-  }
-
-  private reconcileMissingSnapshotRows(
-    bot: string,
-    presentSet: ReadonlySet<string>,
-    observedAtMs: number,
-  ): void {
-    const observedAt = new Date(observedAtMs);
-    for (const row of this.poolRows.values()) {
-      if (row.botFriendCode !== bot || presentSet.has(row.userFriendCode)) {
-        continue;
-      }
-      const canDropEvicting =
-        row.state === 'evicting' &&
-        (row.evictingSince === null ||
-          row.evictingSince.getTime() <= observedAtMs);
-      const canDropActive =
-        row.state === 'active' &&
-        (row.lastConfirmedAt === null ||
-          row.lastConfirmedAt.getTime() < observedAtMs);
-      if (canDropEvicting || canDropActive) {
-        row.state = 'absent';
-        row.evictingSince = null;
-        row.updatedAt = observedAt;
-      }
-    }
+    applySyncSnapshotToPool({
+      bot,
+      friendCodes,
+      observedAtMs,
+      users: this.users,
+      poolRows: this.poolRows,
+      stats: this.stats,
+    });
   }
 
   /** Step action 6: User manually unfriends the bot on their phone. */
@@ -645,13 +689,27 @@ class FriendshipPoolDstWorld {
     }
     const fc = this.rng.pick(friends);
     this.dxnetFriends.get(bot)!.delete(fc);
+    this.users.get(fc)!.manuallyUnfriendedBots.add(bot);
     this.stats.manualUnfriends++;
     this.record(`user_unfriend bot=${bot} user=${fc}`);
   }
 
+  /** Step action 7: Unbound manual user binds their cabinet QR (transitions to cabinet_temp). */
+  upgradeManualUserToCabinet(): void {
+    const manuals = [...this.users.values()].filter(
+      (u) => u.cabinetUserId === null,
+    );
+    if (manuals.length <= 20) {
+      return;
+    }
+    const u = this.rng.pick(manuals);
+    u.cabinetUserId = 90000 + this.seq++;
+    this.stats.cabinetUpgrades++;
+    this.record(`cabinet_bind user=${u.friendCode}`);
+  }
+
   /** Global invariants asserted after EVERY single simulation step. */
   assertInvariants(step: number): void {
-    // Inv 1: In-flight job's borrowed/active friendship MUST NEVER be `evicting`!
     for (const job of this.inFlightJobs.values()) {
       const row = this.poolRows.get(
         this.key(job.botFriendCode, job.userFriendCode),
@@ -664,7 +722,6 @@ class FriendshipPoolDstWorld {
       }
     }
 
-    // Inv 2: Ground Truth DXNet friend count NEVER exceeds 100 hard cap!
     for (const bot of BOT_CODES) {
       const count = this.dxnetFriends.get(bot)!.size;
       if (count > DXNET_HARD_FRIEND_CAP) {
@@ -675,21 +732,17 @@ class FriendshipPoolDstWorld {
 
   /** Quiescence convergence check after chaos stops. */
   verifyQuiescenceConvergence(step: number): void {
-    // Drain all in-flight jobs cleanly
     while (this.inFlightJobs.size > 0) {
       this.finishUpdateScore(step);
     }
-    // Drain pending evictions without faults
     while (this.pendingEvictions.length > 0) {
-      this.evictorStepRemove(false);
+      this.evictorStepRemove(step, false);
     }
     this.activeQrRivalNames.clear();
 
-    // Advance past lease TTL + cabinet_temp cooldown + stale evicting window
-    this.nowMs += DEFAULT_LEASE_TTL_MS + EVICTING_STALE_MS + 60_000;
+    this.nowMs += DEFAULT_LEASE_TTL_MS + EVICTING_STALE_MS + 180_000;
     this.deliverDueSnapshots();
 
-    // Run 2 clean rounds of snapshot sync + eviction on every bot
     for (let round = 0; round < 2; round++) {
       for (const bot of BOT_CODES) {
         this.applySyncSnapshot(
@@ -699,7 +752,7 @@ class FriendshipPoolDstWorld {
         );
         this.evictorClaim(bot);
         while (this.pendingEvictions.length > 0) {
-          this.evictorStepRemove(false);
+          this.evictorStepRemove(step, false);
         }
         this.applySyncSnapshot(
           bot,
@@ -710,50 +763,23 @@ class FriendshipPoolDstWorld {
       this.nowMs += 60_000;
     }
 
-    // 1) Zero leaked leases
     if (this.leases.size !== 0) {
       this.fail(step, `Leaked ${this.leases.size} leases after quiescence`);
     }
 
-    // 2) Zero zombie `evicting` rows and 100% convergence with Ground Truth DXNet
     for (const bot of BOT_CODES) {
-      const realFriends = this.dxnetFriends.get(bot)!;
-      const poolActive = new Set<string>();
-      for (const row of this.poolRows.values()) {
-        if (row.botFriendCode !== bot) {
-          continue;
-        }
-        if (row.state === 'evicting') {
-          this.fail(
-            step,
-            `Zombie evicting row left on ${bot}/${row.userFriendCode}`,
-          );
-        }
-        if (row.state === 'active') {
-          poolActive.add(row.userFriendCode);
-          if (row.kind === 'cabinet_temp') {
-            this.fail(
-              step,
-              `Expired cabinet_temp ${bot}/${row.userFriendCode} was not evicted after quiescence`,
-            );
-          }
-        }
-      }
-      if (
-        poolActive.size !== realFriends.size ||
-        [...realFriends].some((fc) => !poolActive.has(fc))
-      ) {
-        this.fail(
-          step,
-          `Pool active set diverged from DXNet Ground Truth on ${bot}: pool=${poolActive.size} real=${realFriends.size}`,
-        );
-      }
-      if (realFriends.size > FRIEND_POOL_SOFT_LIMIT) {
-        this.fail(
-          step,
-          `Bot ${bot} stayed above softLimit (${realFriends.size} > ${FRIEND_POOL_SOFT_LIMIT}) after quiescence`,
-        );
-      }
+      this.assertBotConverged(step, bot);
+    }
+  }
+
+  private assertBotConverged(step: number, bot: string): void {
+    const err = checkBotConvergenceError(
+      bot,
+      this.dxnetFriends.get(bot)!,
+      this.poolRows,
+    );
+    if (err) {
+      this.fail(step, err);
     }
   }
 
@@ -761,30 +787,34 @@ class FriendshipPoolDstWorld {
     for (let step = 0; step < totalSteps; step++) {
       this.deliverDueSnapshots();
       const roll = this.rng.next();
-      if (roll < 0.28) {
+      if (roll < 0.27) {
         this.startUpdateScore();
-      } else if (roll < 0.52) {
+      } else if (roll < 0.5) {
         this.finishUpdateScore(step);
-      } else if (roll < 0.64) {
+      } else if (roll < 0.62) {
         this.evictorClaim(this.rng.pick(BOT_CODES));
-      } else if (roll < 0.78) {
-        this.evictorStepRemove(true);
-      } else if (roll < 0.86) {
-        this.enqueueSnapshot(this.rng.pick(BOT_CODES), this.rng.int(0, 60_000));
-      } else if (roll < 0.91) {
+      } else if (roll < 0.76) {
+        this.evictorStepRemove(step, true);
+      } else if (roll < 0.85) {
+        this.enqueueSnapshot(
+          this.rng.pick(BOT_CODES),
+          this.rng.int(0, 120_000),
+        );
+      } else if (roll < 0.9) {
         this.userManualUnfriend();
-      } else if (roll < 0.94) {
+      } else if (roll < 0.93) {
         const u = this.rng.pick([...this.users.values()]);
         u.friendListFull = !u.friendListFull;
-      } else if (roll < 0.97) {
+      } else if (roll < 0.96) {
         const u = this.rng.pick([...this.users.values()]);
         if (this.activeQrRivalNames.has(u.userName)) {
           this.activeQrRivalNames.delete(u.userName);
         } else {
           this.activeQrRivalNames.add(u.userName);
         }
+      } else if (roll < 0.97) {
+        this.upgradeManualUserToCabinet();
       } else {
-        // Advance virtual clock (mostly 10s..3m, rarely +8 days for manual expiry)
         const jumpMs =
           this.rng.next() < 0.05
             ? 8 * 24 * 3600_000
@@ -798,42 +828,49 @@ class FriendshipPoolDstWorld {
 }
 
 describe('BotFriendshipPool Deterministic Simulation Testing (DST)', () => {
-  it('holds all concurrency, fault-injection, and convergence invariants across 30 seeds x 500 chaos steps', () => {
+  it('holds all concurrency, fault-injection, and convergence invariants across large-scale chaos seeds', () => {
     const explicitSeed = process.env.DST_SEED
       ? Number(process.env.DST_SEED)
       : null;
+    const seedCount = process.env.DST_SEEDS
+      ? Math.max(1, Number(process.env.DST_SEEDS))
+      : 100;
+    const stepsPerSeed = process.env.DST_STEPS
+      ? Math.max(100, Number(process.env.DST_STEPS))
+      : 1000;
     const seeds =
       explicitSeed !== null && Number.isFinite(explicitSeed)
         ? [explicitSeed]
-        : Array.from({ length: 30 }, (_, idx) => 20270101 + idx * 7919);
+        : Array.from({ length: seedCount }, (_, idx) => 20270101 + idx * 7919);
 
-    const totals = {
-      poolBorrows: 0,
-      selfHeals: 0,
-      evictionsCommitted: 0,
-      evictionsRolledBack: 0,
-      evictorCrashes: 0,
-      jobCrashes: 0,
-      delayedSnapshotsApplied: 0,
-      manualUnfriends: 0,
-    };
+    const totals = createEmptyStats();
 
     for (const seed of seeds) {
       const world = new FriendshipPoolDstWorld(seed);
-      world.runSteps(500);
-      for (const k of Object.keys(totals) as Array<keyof typeof totals>) {
+      world.runSteps(stepsPerSeed);
+      for (const k of Object.keys(totals) as Array<keyof DstStats>) {
         totals[k] += world.stats[k];
       }
     }
 
+    if (process.env.DST_VERBOSE === '1') {
+      process.stdout.write(
+        `[DST] seeds=${seeds.length} stepsPerSeed=${stepsPerSeed} totalSteps=${seeds.length * stepsPerSeed} stats=${JSON.stringify(totals)}\n`,
+      );
+    }
+
     // Ensure the simulation meaningfully exercised every critical path & fault mode!
-    expect(totals.poolBorrows).toBeGreaterThan(50);
-    expect(totals.selfHeals).toBeGreaterThan(5);
-    expect(totals.evictionsCommitted).toBeGreaterThan(50);
-    expect(totals.evictionsRolledBack).toBeGreaterThan(5);
-    expect(totals.evictorCrashes).toBeGreaterThan(5);
-    expect(totals.jobCrashes).toBeGreaterThan(20);
-    expect(totals.delayedSnapshotsApplied).toBeGreaterThan(50);
-    expect(totals.manualUnfriends).toBeGreaterThan(50);
+    expect(totals.poolBorrows).toBeGreaterThan(100);
+    expect(totals.selfHeals).toBeGreaterThan(10);
+    expect(totals.evictionsCommitted).toBeGreaterThan(100);
+    expect(totals.evictionsRolledBack).toBeGreaterThan(10);
+    expect(totals.evictorCrashes).toBeGreaterThan(10);
+    expect(totals.jobCrashes).toBeGreaterThan(50);
+    expect(totals.delayedSnapshotsApplied).toBeGreaterThan(100);
+    expect(totals.manualUnfriends).toBeGreaterThan(100);
+    expect(totals.evictionBlocks).toBeGreaterThan(0);
+    expect(totals.phantomResurrectionsBlocked).toBeGreaterThan(0);
+    expect(totals.staleSnapshotRejects).toBeGreaterThan(0);
+    expect(totals.snapshotColdStarts).toBeGreaterThan(0);
   });
 });

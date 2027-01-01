@@ -736,4 +736,134 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
       await app.close();
     }
   });
+
+  it('7. real PG SQL guards for all DST-discovered edge cases (phantom resurrection, eviction fence, snapshot fallback, manual->cabinet TTL clamp, stale evicting missing, markAbsent)', async () => {
+    const t0 = new Date('2027-01-01T02:00:00.000Z');
+    const fcA = '700000000000001';
+    const fcB = '700000000000002';
+    const fcC = '700000000000003';
+    const fcD = '700000000000004';
+    await seedUser({ friendCode: fcA, cabinetUserId: null, lastActiveAt: t0 });
+    await seedUser({ friendCode: fcB, cabinetUserId: 70002, lastActiveAt: t0 });
+    await seedUser({ friendCode: fcC, cabinetUserId: null, lastActiveAt: t0 });
+    await seedUser({ friendCode: fcD, cabinetUserId: 70004, lastActiveAt: t0 });
+
+    // (1) Phantom resurrection guard (`updatedAt >= observedAt` keeps `absent`)
+    await friendshipPool.markActive({
+      botFriendCode: BOT_A,
+      userFriendCode: fcA,
+      kind: 'manual',
+      now: t0,
+    });
+    const tEvict = new Date(t0.getTime() + 10_000);
+    await db
+      .update(botFriendships)
+      .set({ state: 'evicting', evictingSince: tEvict, updatedAt: tEvict })
+      .where(
+        and(
+          eq(botFriendships.botFriendCode, BOT_A),
+          eq(botFriendships.userFriendCode, fcA),
+        ),
+      );
+    await friendshipPool.completeEviction({
+      botFriendCode: BOT_A,
+      userFriendCode: fcA,
+      succeeded: true,
+      now: tEvict,
+    });
+    expect((await getRow(BOT_A, fcA))?.state).toBe('absent');
+    // Stale snapshot at t0 AND exact-same-instant snapshot at tEvict must NOT resurrect fcA!
+    await friendshipPool.syncSnapshot(BOT_A, [{ friendCode: fcA }], t0);
+    expect((await getRow(BOT_A, fcA))?.state).toBe('absent');
+    await friendshipPool.syncSnapshot(BOT_A, [{ friendCode: fcA }], tEvict);
+    expect((await getRow(BOT_A, fcA))?.state).toBe('absent');
+
+    // (2) acquireLease refuses to clobber live non-stale `evicting` row
+    await db.insert(botFriendships).values({
+      botFriendCode: BOT_A,
+      userFriendCode: fcB,
+      kind: 'cabinet_temp',
+      state: 'evicting',
+      evictingSince: tEvict,
+      updatedAt: tEvict,
+    });
+    const blocked = await friendshipPool.acquireLease({
+      jobId: 'blocked-job',
+      botFriendCode: BOT_A,
+      userFriendCode: fcB,
+      kind: 'cabinet_temp',
+      targetState: 'adding',
+      now: new Date(tEvict.getTime() + 30_000),
+    });
+    expect(blocked).toEqual({ acquired: false, blockedByEviction: true });
+    expect((await getRow(BOT_A, fcB))?.state).toBe('evicting');
+
+    // (3) tryAcquireSnapshotBot: cold-start inserts active, rejects evicting/absent
+    expect(
+      await friendshipPool.tryAcquireSnapshotBot({
+        jobId: 'snap-cold',
+        botFriendCode: BOT_A,
+        userFriendCode: fcC,
+        kind: 'manual',
+        now: tEvict,
+      }),
+    ).toBe(true);
+    expect((await getRow(BOT_A, fcC))?.state).toBe('active');
+    expect(
+      await friendshipPool.tryAcquireSnapshotBot({
+        jobId: 'snap-reject-evicting',
+        botFriendCode: BOT_A,
+        userFriendCode: fcB,
+        kind: 'cabinet_temp',
+        now: tEvict,
+      }),
+    ).toBe(false);
+    expect(
+      await friendshipPool.tryAcquireSnapshotBot({
+        jobId: 'snap-reject-absent',
+        botFriendCode: BOT_A,
+        userFriendCode: fcA,
+        kind: 'manual',
+        now: tEvict,
+      }),
+    ).toBe(false);
+
+    // (4) manual -> cabinet_temp upgrade clamps 7d cooldown down to lastUsedAt + 4m
+    await db
+      .update(users)
+      .set({ cabinetUserId: 70003 })
+      .where(eq(users.friendCode, fcC));
+    const tLater = new Date(tEvict.getTime() + 10 * 60_000);
+    await friendshipPool.syncSnapshot(BOT_A, [{ friendCode: fcC }], tLater);
+    const upgraded = await getRow(BOT_A, fcC);
+    expect(upgraded?.kind).toBe('cabinet_temp');
+    expect(upgraded?.cooldownUntil?.getTime()).toBe(
+      tEvict.getTime() + CABINET_TEMP_IDLE_TTL_MS,
+    );
+
+    // (5) claimEvictions finalizes stale `evicting` (>2m) missing from observedCodes as `absent`
+    await db.insert(botFriendships).values({
+      botFriendCode: BOT_A,
+      userFriendCode: fcD,
+      kind: 'cabinet_temp',
+      state: 'evicting',
+      evictingSince: tEvict,
+      updatedAt: tEvict,
+    });
+    await friendshipPool.claimEvictions({
+      botFriendCode: BOT_A,
+      observedFriends: [{ friendCode: fcC, userName: 'UserC' }],
+      activeJobFriendCodes: [],
+      protectedRivalNames: [],
+      now: new Date(tEvict.getTime() + EVICTING_STALE_MS + 30_000),
+    });
+    expect((await getRow(BOT_A, fcD))?.state).toBe('absent');
+
+    // (6) releaseLease({ markAbsent: true }) marks active -> absent on not_friend_with_bot
+    await friendshipPool.releaseLease('snap-cold', {
+      markAbsent: true,
+      now: tLater,
+    });
+    expect((await getRow(BOT_A, fcC))?.state).toBe('absent');
+  });
 });

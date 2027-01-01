@@ -121,7 +121,7 @@ export class DxnetCabinetPreparationService {
         }
       }
       if (input.expectedFriendCode && this.friendshipPool) {
-        await this.friendshipPool
+        const leaseResult = await this.friendshipPool
           .acquireLease({
             jobId: job.id,
             botFriendCode: input.botFriendCode,
@@ -130,7 +130,12 @@ export class DxnetCabinetPreparationService {
             targetState: 'adding',
             leaseExpiresAt: job.deadlineAt ?? undefined,
           })
-          .catch(() => {});
+          .catch(() => ({ acquired: true, blockedByEviction: false }));
+        if (!leaseResult.acquired) {
+          throw new DxnetBotAssignmentBusyException(
+            'Bot friendship eviction is in progress; deferring addRival',
+          );
+        }
       }
       const idempotencyKey = this.addRivalIdempotencyKey(
         job.id,
@@ -178,7 +183,8 @@ export class DxnetCabinetPreparationService {
     } catch (error) {
       if (
         error instanceof ConflictException ||
-        error instanceof GoneException
+        error instanceof GoneException ||
+        error instanceof DxnetBotAssignmentBusyException
       ) {
         throw error;
       }

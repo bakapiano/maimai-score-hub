@@ -17,6 +17,7 @@ function createRoutingHarness(input: {
   freshBot: string | null;
   cabinetUserId: number | null;
   pooledBot?: { botFriendCode: string; kind: 'cabinet_temp' | 'manual' } | null;
+  snapshotBotAllowed?: boolean;
 }) {
   let insertedValues: Record<string, unknown> | null = null;
   const pg = {
@@ -34,7 +35,12 @@ function createRoutingHarness(input: {
     input.pooledBot !== undefined
       ? {
           tryAcquireActiveBot: jest.fn().mockResolvedValue(input.pooledBot),
-          acquireLease: jest.fn().mockResolvedValue(undefined),
+          tryAcquireSnapshotBot: jest
+            .fn()
+            .mockResolvedValue(input.snapshotBotAllowed ?? true),
+          acquireLease: jest
+            .fn()
+            .mockResolvedValue({ acquired: true, blockedByEviction: false }),
         }
       : undefined;
   const service = new JobService(
@@ -160,5 +166,26 @@ describe('JobService update_score stale-snapshot race protection', () => {
         status: 'not_required',
       },
     });
+  });
+
+  it('refuses stale <=5m snapshot fallback when pool knows the friendship is evicting or absent', async () => {
+    const { service, friendshipPool } = createRoutingHarness({
+      freshBot: '336560109012350',
+      cabinetUserId: null,
+      pooledBot: null,
+      snapshotBotAllowed: false,
+    });
+
+    await expect(
+      service.create({
+        friendCode: '999999999999999',
+        jobType: 'update_score',
+        source: 'user_sync',
+        cancelActiveJobs: false,
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'needs_friendship' },
+    });
+    expect(friendshipPool?.tryAcquireSnapshotBot).toHaveBeenCalledTimes(1);
   });
 });
