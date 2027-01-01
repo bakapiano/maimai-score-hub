@@ -651,7 +651,6 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
           provide: UsersService,
           useValue: {
             patchProfilesFromFriendList: jest.fn().mockResolvedValue(undefined),
-            getActivityByFriendCodes: jest.fn().mockResolvedValue([]),
           },
         },
         {
@@ -865,5 +864,17 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
       now: tLater,
     });
     expect((await getRow(BOT_A, fcC))?.state).toBe('absent');
+
+    // (7) claimEvictions revives a physically-observed friend whose DB row was `absent`
+    //     and fences it in Pass 1 (preventing multi-pass eviction lag).
+    const pass1 = await friendshipPool.claimEvictions({
+      botFriendCode: BOT_A,
+      observedFriends: [{ friendCode: fcC, userName: 'UserC' }],
+      activeJobFriendCodes: [],
+      protectedRivalNames: [],
+      now: new Date(tLater.getTime() + 1_000),
+    });
+    expect(pass1.evictFriendCodes).toEqual([fcC]);
+    expect((await getRow(BOT_A, fcC))?.state).toBe('evicting');
   });
 });

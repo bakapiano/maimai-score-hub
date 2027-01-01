@@ -137,27 +137,6 @@ export const jobContract = c.router({
       200: CompleteFriendshipEvictionResponseSchema,
     },
   },
-  getRunningQrLoginRivalNames: {
-    method: "GET",
-    path: "/workers/dxnet/qr-login/rival-names",
-    responses: {
-      200: z.array(z.string()),
-    },
-  },
-  getUsersActivity: {
-    method: "POST",
-    path: "/workers/dxnet/users/activity",
-    body: z.object({ friendCodes: z.array(z.string()) }),
-    responses: {
-      200: z.array(
-        z.object({
-          friendCode: z.string(),
-          lastActiveAt: z.string().nullable(),
-          cabinetUserId: z.number().nullable(),
-        }),
-      ),
-    },
-  },
   getTempCache: {
     method: "GET",
     path: "/workers/dxnet/jobs/:jobId/cache/:diff/:type",

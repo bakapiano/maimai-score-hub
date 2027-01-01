@@ -10,7 +10,6 @@ import {
   count,
   eq,
   gt,
-  inArray,
   isNotNull,
   isNull,
   ne,
@@ -800,34 +799,6 @@ export class UsersService {
       .update(users)
       .set({ lastActiveAt: new Date() })
       .where(eq(users.id, userId));
-  }
-
-  /**
-   * 批量查询用户活跃度
-   */
-  async getActivityByFriendCodes(friendCodes: string[]): Promise<
-    {
-      friendCode: string;
-      lastActiveAt: Date | null;
-      cabinetUserId: number | null;
-    }[]
-  > {
-    if (!friendCodes.length) {
-      return [];
-    }
-    const rows = await this.pg.db
-      .select({
-        friendCode: users.friendCode,
-        lastActiveAt: users.lastActiveAt,
-        cabinetUserId: users.cabinetUserId,
-      })
-      .from(users)
-      .where(inArray(users.friendCode, friendCodes));
-    return rows.map((u) => ({
-      friendCode: u.friendCode,
-      lastActiveAt: u.lastActiveAt ?? null,
-      cabinetUserId: u.cabinetUserId ?? null,
-    }));
   }
 
   /**

@@ -5,7 +5,6 @@ import { CookieJar } from "tough-cookie";
 import {
   cleanupForBot,
   CLEANUP_HIGH_WATERMARK_FRIENDS,
-  FRIEND_COUNT_SOFT_LIMIT,
 } from "../common/bots/background-tasks/cleanup-friends.ts";
 import { FriendListSnapshotStore } from "../common/bots/stores/friend-list-snapshot-store.ts";
 import { MaimaiClient } from "../common/maimai/client.ts";
@@ -25,10 +24,7 @@ import {
 import { RequestThrottle } from "../common/maimai/infra/request-throttle.ts";
 import type { Job, JobPatch } from "../common/types.ts";
 import type { JobExecutionContext } from "../worker/jobs/handlers/index.ts";
-import {
-  shouldRemoveTemporaryCabinetFriend,
-  updateScore,
-} from "../worker/jobs/handlers/update-score/stages/update_score.ts";
+import { updateScore } from "../worker/jobs/handlers/update-score/stages/update_score.ts";
 
 function buildFriendVsHtml(songTitle: string, score: string): string {
   return `<!DOCTYPE html><html><body>
@@ -181,7 +177,6 @@ test("mocked DXNet: bound QR user update_score releases lease without inline rem
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    assert.equal(shouldRemoveTemporaryCabinetFriend(), false);
 
     const { ctx, patches } = createJobContext({ job: boundJob, client });
     await runWithRequestContext(
@@ -333,7 +328,6 @@ test("mocked DXNet: unbound manual user update_score preserves friendship (does 
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    assert.equal(shouldRemoveTemporaryCabinetFriend(), false);
 
     const { ctx } = createJobContext({ job: unboundJob, client });
     await runWithRequestContext(
@@ -406,37 +400,16 @@ test("RequestThrottle 5-level priority: interactive > emergency cleanup > backgr
   ]);
 });
 
-test("mocked DXNet: cleanupForBot handles paginated friend list, keeps 30 recent unbound friends (<7d), evicts cabinet orphans & LRU overflow at emergency priority", async () => {
-  const nowMs = new Date("2026-12-22T02:00:00.000Z").getTime();
-  // 52 friends total (>= 50 high watermark):
-  // - 10 orphaned cabinet-bound users (should ALL be evicted)
-  // - 5 unbound users inactive > 7 days (should ALL be evicted)
-  // - 37 unbound users active within 1..5 days (oldest 7 evicted by 30-friend LRU cap, newest 30 KEPT)
-  const cabinetOrphans = Array.from({ length: 10 }, (_, i) => ({
-    friendCode: `9000000000000${String(i).padStart(2, "0")}`,
-    userName: `CabOrphan${i}`,
-    cabinetUserId: 50000 + i,
-    lastActiveAt: new Date(nowMs - 60_000).toISOString(),
-  }));
-  const staleUnbound = Array.from({ length: 5 }, (_, i) => ({
-    friendCode: `8000000000000${String(i).padStart(2, "0")}`,
-    userName: `StaleUnbound${i}`,
-    cabinetUserId: null,
-    lastActiveAt: new Date(nowMs - (8 + i) * 24 * 60 * 60_000).toISOString(),
-  }));
-  const activeUnbound = Array.from({ length: 37 }, (_, i) => ({
+test("mocked DXNet: cleanupForBot scans paginated friend list and forwards all observed friends to pool evictor", async () => {
+  const allFriends = Array.from({ length: 52 }, (_, i) => ({
     friendCode: `7000000000000${String(i).padStart(2, "0")}`,
-    userName: `ActiveUnbound${i}`,
-    cabinetUserId: null,
-    // index 0 is oldest (5 days ago), index 36 is newest (recent)
-    lastActiveAt: new Date(
-      nowMs - (5 * 24 * 60 * 60_000 - i * 3600_000),
-    ).toISOString(),
+    userName: `Friend${i}`,
   }));
-  const allFriends = [...cabinetOrphans, ...staleUnbound, ...activeUnbound];
   assert.ok(allFriends.length >= CLEANUP_HIGH_WATERMARK_FRIENDS);
 
+  let observedCount = 0;
   const removedFriendCodes: string[] = [];
+  const completed: Array<{ friendCode: string; succeeded: boolean }> = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -475,26 +448,20 @@ test("mocked DXNet: cleanupForBot handles paginated friend list, keeps 30 recent
       {
         cachedFriendCount: allFriends.length,
         getActiveFriendCodes: async () => [],
-        getRunningQrLoginRivalNames: async () => [],
-        getUsersActivity: async () =>
-          allFriends.map((f) => ({
-            friendCode: f.friendCode,
-            lastActiveAt: f.lastActiveAt,
-            cabinetUserId: f.cabinetUserId,
-          })),
-        nowMs,
+        claimFriendshipEvictions: async (_bot, observed) => {
+          observedCount = observed.length;
+          return observed.slice(0, 17).map((f) => f.friendCode);
+        },
+        completeFriendshipEviction: async (_bot, friendCode, succeeded) => {
+          completed.push({ friendCode, succeeded });
+        },
       },
     );
 
-    const expectedRemoved = [
-      ...cabinetOrphans.map((f) => f.friendCode),
-      ...staleUnbound.map((f) => f.friendCode),
-      ...activeUnbound
-        .slice(0, activeUnbound.length - FRIEND_COUNT_SOFT_LIMIT)
-        .map((f) => f.friendCode),
-    ];
-    assert.deepEqual(removedFriendCodes, expectedRemoved);
-    assert.equal(allFriends.length - removedFriendCodes.length, FRIEND_COUNT_SOFT_LIMIT);
+    assert.equal(observedCount, allFriends.length);
+    assert.equal(removedFriendCodes.length, 17);
+    assert.equal(completed.length, 17);
+    assert.ok(completed.every((c) => c.succeeded));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -548,7 +515,6 @@ test("mocked DXNet: cleanupForBot executes two-phase pool eviction and reports s
       {
         cachedFriendCount: 3,
         getActiveFriendCodes: async () => [],
-        getRunningQrLoginRivalNames: async () => [],
         claimFriendshipEvictions: async (botFriendCode, observedFriends) => {
           claimedCalls.push({
             botFriendCode,

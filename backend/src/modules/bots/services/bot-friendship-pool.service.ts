@@ -751,8 +751,17 @@ export class BotFriendshipPoolService {
           };
         }),
       )
-      .onConflictDoNothing({
+      .onConflictDoUpdate({
         target: [botFriendships.botFriendCode, botFriendships.userFriendCode],
+        set: {
+          kind: sql`excluded.kind`,
+          state: 'active',
+          cooldownUntil: null,
+          lastConfirmedAt: sql`GREATEST(COALESCE(${botFriendships.lastConfirmedAt}, excluded.last_confirmed_at), excluded.last_confirmed_at)`,
+          evictingSince: null,
+          updatedAt: now,
+        },
+        setWhere: eq(botFriendships.state, 'absent'),
       });
   }
 
