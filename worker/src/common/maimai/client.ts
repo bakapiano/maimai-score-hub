@@ -13,7 +13,7 @@ import { MaimaiSessionApi } from "./session-api.ts";
 import type { FriendInfo } from "../types.ts";
 
 export interface MaimaiClientOptions {
-  onFriendListFetched?: (friends: FriendInfo[]) => void;
+  onFriendListFetched?: (friends: FriendInfo[], updatedAt?: Date) => void;
   onFriendRelationChecked?: (
     friendCode: string,
     isFriend: boolean,

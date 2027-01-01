@@ -551,3 +551,64 @@ test("mocked DXNet: cleanupForBot executes two-phase pool eviction and reports s
     globalThis.fetch = originalFetch;
   }
 });
+
+test("mocked DXNet: getFriendListDetailed skips snapshot overwrite on truncated partial pagination", async () => {
+  const allFriends = Array.from({ length: 35 }, (_, i) => ({
+    friendCode: `7100000000000${String(i).padStart(2, "0")}`,
+    userName: `ManualUser${i}`,
+  }));
+  const snapshotStore = new FriendListSnapshotStore();
+  snapshotStore.replace(
+    allFriends.map((f) => ({ ...f, isFavorite: false })),
+    new Date("2027-01-01T14:00:00.000Z"),
+  );
+
+  let page2Hits = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === MAIMAI_URLS.friendList) {
+      return new Response(
+        buildFriendListHtml(allFriends.slice(0, 10), allFriends.length),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/friend/pages/?idx=2")) {
+      page2Hits += 1;
+      return new Response("<html><body>empty page</body></html>", {
+        status: 200,
+      });
+    }
+    if (url.includes("/friend/pages/?idx=3")) {
+      return new Response("<html><body>empty page</body></html>", {
+        status: 200,
+      });
+    }
+    if (url.includes("/friend/pages/?idx=4")) {
+      return new Response(
+        buildFriendListHtml(allFriends.slice(30, 35), allFriends.length),
+        { status: 200 },
+      );
+    }
+    return new Response("<html><body>end</body></html>", { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const client = new MaimaiClient(createCookieJar(), {
+      onFriendListFetched: (friends, updatedAt) =>
+        snapshotStore.replace(friends, updatedAt),
+    });
+    const res = await client.friends.getFriendListDetailed();
+    assert.equal(res.expectedCount, 35);
+    assert.equal(res.friends.length, 15);
+    assert.equal(res.isComplete, false);
+    assert.equal(page2Hits, 2, "empty non-tail page should be retried once");
+    assert.equal(
+      snapshotStore.getSnapshot()?.friends.length,
+      35,
+      "truncated partial scrape must NEVER overwrite existing full snapshot",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

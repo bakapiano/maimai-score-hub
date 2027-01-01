@@ -24,9 +24,16 @@ import { parseUserProfile } from "./parsers/user-profile-parser.ts";
 import type { MaimaiHttpClient } from "./infra/http-client.ts";
 
 export interface MaimaiFriendApiOptions {
-  onFriendListFetched?: (friends: FriendInfo[]) => void;
+  onFriendListFetched?: (friends: FriendInfo[], updatedAt?: Date) => void;
   onFriendRelationChecked?: (friendCode: string, isFriend: boolean) => void;
   onFriendListRefreshRequested?: () => void;
+}
+
+export interface FriendListFetchResult {
+  friends: FriendInfo[];
+  expectedCount: number | null;
+  isComplete: boolean;
+  startedAt: Date;
 }
 
 export class MaimaiFriendApi {
@@ -45,7 +52,15 @@ export class MaimaiFriendApi {
    * 第一页返回最多 10 个好友，通过好友数计算总页数后逐页获取
    */
   async getFriendList(opts?: { maxPages?: number }): Promise<FriendInfo[]> {
+    const result = await this.getFriendListDetailed(opts);
+    return result.friends;
+  }
+
+  async getFriendListDetailed(opts?: {
+    maxPages?: number;
+  }): Promise<FriendListFetchResult> {
     console.log(`[MaimaiClient] Start get friend list`);
+    const startedAt = new Date();
 
     const firstPage = await this.http.requestPage({
       url: MAIMAI_URLS.friendList,
@@ -55,17 +70,22 @@ export class MaimaiFriendApi {
     const friendCount = parseFriendCount(firstText);
 
     if (friendCount === null || friendCount <= 10) {
+      const isComplete =
+        friendCount === null || friends.length >= Math.max(0, friendCount - 2);
       console.log(
-        `[MaimaiClient] Done get friend list (single page), count=${friends.length}`,
+        `[MaimaiClient] Done get friend list (single page), count=${friends.length} expected=${friendCount ?? "unknown"}`,
       );
-      this.recordFriendList(friends);
-      return friends;
+      if (isComplete) {
+        this.recordFriendList(friends, startedAt);
+      }
+      return { friends, expectedCount: friendCount, isComplete, startedAt };
     }
 
     const naturalTotalPages = Math.ceil(friendCount / 10) + 1;
     const totalPages = opts?.maxPages
       ? Math.min(naturalTotalPages, Math.max(1, opts.maxPages))
       : naturalTotalPages;
+    const expectedNonEmptyPages = Math.ceil(friendCount / 10);
     console.log(
       `[MaimaiClient] Friend count: ${friendCount}, fetching pages 2..${totalPages}${
         opts?.maxPages && totalPages < naturalTotalPages
@@ -74,12 +94,19 @@ export class MaimaiFriendApi {
       }`,
     );
 
+    const pageCounts: number[] = [friends.length];
     for (let page = 2; page <= totalPages; page++) {
-      const pageResult = await this.http.requestPage({
+      let pageResult = await this.http.requestPage({
         url: MAIMAI_URLS.friendListPage(page),
       });
-      const pageText = pageResult.body;
-      const pageFriends = parseFriendList(pageText);
+      let pageFriends = parseFriendList(pageResult.body);
+      if (pageFriends.length === 0 && page <= expectedNonEmptyPages) {
+        pageResult = await this.http.requestPage({
+          url: MAIMAI_URLS.friendListPage(page),
+        });
+        pageFriends = parseFriendList(pageResult.body);
+      }
+      pageCounts.push(pageFriends.length);
       friends.push(...pageFriends);
     }
 
@@ -89,18 +116,33 @@ export class MaimaiFriendApi {
       seen.add(f.friendCode);
       return true;
     });
-    console.log(
-      `[MaimaiClient] Done get friend list (${totalPages} pages), count=${uniqueFriends.length}`,
-    );
-    if (totalPages === naturalTotalPages) {
-      this.recordFriendList(uniqueFriends);
+    const isFullAttempt = totalPages === naturalTotalPages;
+    const minExpected = Math.max(1, friendCount - 5);
+    const isComplete = isFullAttempt && uniqueFriends.length >= minExpected;
+
+    if (isFullAttempt && !isComplete) {
+      console.warn(
+        `[MaimaiClient] Partial friend list scrape detected: count=${uniqueFriends.length} expected=${friendCount} pages=[${pageCounts.join(",")}]; skipping snapshot overwrite`,
+      );
+    } else {
+      console.log(
+        `[MaimaiClient] Done get friend list (${totalPages} pages), count=${uniqueFriends.length} pages=[${pageCounts.join(",")}]`,
+      );
     }
-    return uniqueFriends;
+    if (isComplete) {
+      this.recordFriendList(uniqueFriends, startedAt);
+    }
+    return {
+      friends: uniqueFriends,
+      expectedCount: friendCount,
+      isComplete,
+      startedAt,
+    };
   }
 
-  private recordFriendList(friends: FriendInfo[]): void {
+  private recordFriendList(friends: FriendInfo[], updatedAt?: Date): void {
     try {
-      this.options.onFriendListFetched?.(friends);
+      this.options.onFriendListFetched?.(friends, updatedAt);
     } catch (err) {
       console.warn("[MaimaiClient] Failed to record friend list:", err);
     }

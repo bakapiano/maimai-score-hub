@@ -109,14 +109,21 @@ export async function cleanupForBot(
     const scanPriority = resolveCleanupScanPriority(
       options.cachedFriendCount ?? 0,
     );
-    const [sentRequests, acceptRequests, friendInfos] =
-      await runWithRequestContext({ requestPriority: scanPriority }, () =>
-        Promise.all([
+    const { sentRequests, acceptRequests, friendInfos } =
+      await runWithRequestContext({ requestPriority: scanPriority }, async () => {
+        const [sent, accept] = await Promise.all([
           client.friends.getSentRequests(),
           client.friends.getAcceptRequests(),
-          client.friends.getFriendList(),
-        ]),
-      );
+        ]);
+        // Fetch paginated friend list sequentially after request pages so
+        // /friend/invite/ and /friend/accept/ do not interleave with /friend/pages/.
+        const friendsList = await client.friends.getFriendList();
+        return {
+          sentRequests: sent,
+          acceptRequests: accept,
+          friendInfos: friendsList,
+        };
+      });
     const friends = friendInfos.map((f) => f.friendCode);
 
     console.log(
