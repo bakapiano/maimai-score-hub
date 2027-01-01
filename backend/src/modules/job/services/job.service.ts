@@ -963,7 +963,7 @@ export class JobService implements OnModuleInit {
   ): boolean {
     return (
       bot.friendCount !== null &&
-      bot.friendCount < 50 &&
+      bot.friendCount < 70 &&
       !!bot.friendsUpdatedAt &&
       new Date(bot.friendsUpdatedAt).getTime() >=
         now.getTime() - DXNET_BOT_FRIENDS_FRESHNESS_MS
@@ -1373,7 +1373,7 @@ export class JobService implements OnModuleInit {
     ) {
       throw botIneligible('snapshot_stale');
     }
-    if (bot.friendCount === null || bot.friendCount >= 50) {
+    if (bot.friendCount === null || bot.friendCount >= 70) {
       throw botIneligible('capacity');
     }
   }
@@ -1533,6 +1533,7 @@ export class JobService implements OnModuleInit {
           markConfirmed:
             entity.status === 'completed' && entity.jobType === 'update_score',
           markAbsent: isNotFriendFailure,
+          immediateEvict: isAutoUpdateJob(entity),
         })
         .catch(() => {});
       return;

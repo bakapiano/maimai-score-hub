@@ -1,16 +1,27 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { and, eq, gt, inArray, lt, lte, notInArray, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  gt,
+  inArray,
+  lt,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 
 import { PgService } from '../../../common/pg/pg.service';
 import {
   botFriendshipLeases,
   botFriendships,
+  jobs,
   users,
   type BotFriendshipKind,
 } from '../../../common/pg/schema';
 import {
   CABINET_TEMP_IDLE_TTL_MS,
-  DEFAULT_LEASE_TTL_MS,
+  clampLeaseExpiresAt,
   EVICTING_STALE_MS,
   FRIEND_POOL_SOFT_LIMIT,
   getIdleTtlMs,
@@ -56,8 +67,7 @@ export class BotFriendshipPoolService {
       return null;
     }
     const now = input.now ?? new Date();
-    const expiresAt =
-      input.leaseExpiresAt ?? new Date(now.getTime() + DEFAULT_LEASE_TTL_MS);
+    const expiresAt = clampLeaseExpiresAt(input.leaseExpiresAt, now);
 
     return this.pg.db.transaction(async (tx) => {
       const rows = await tx
@@ -137,8 +147,7 @@ export class BotFriendshipPoolService {
     now?: Date;
   }): Promise<boolean> {
     const now = input.now ?? new Date();
-    const expiresAt =
-      input.leaseExpiresAt ?? new Date(now.getTime() + DEFAULT_LEASE_TTL_MS);
+    const expiresAt = clampLeaseExpiresAt(input.leaseExpiresAt, now);
     const cooldownUntil = new Date(now.getTime() + getIdleTtlMs(input.kind));
 
     return this.pg.db.transaction(async (tx) => {
@@ -221,8 +230,7 @@ export class BotFriendshipPoolService {
   }): Promise<{ acquired: boolean; blockedByEviction: boolean }> {
     const now = input.now ?? new Date();
     const targetState = input.targetState ?? 'adding';
-    const expiresAt =
-      input.leaseExpiresAt ?? new Date(now.getTime() + DEFAULT_LEASE_TTL_MS);
+    const expiresAt = clampLeaseExpiresAt(input.leaseExpiresAt, now);
     const cooldownUntil = new Date(now.getTime() + getIdleTtlMs(input.kind));
 
     return this.pg.db.transaction(async (tx) => {
@@ -355,7 +363,7 @@ export class BotFriendshipPoolService {
       );
   }
 
-  async hasFreshActiveFriendship(
+  async hasRecentlyConfirmedFriendship(
     botFriendCode: string,
     userFriendCode: string,
     maxAgeMs: number,
@@ -369,8 +377,10 @@ export class BotFriendshipPoolService {
         and(
           eq(botFriendships.botFriendCode, botFriendCode),
           eq(botFriendships.userFriendCode, userFriendCode),
-          eq(botFriendships.state, 'active'),
-          gt(botFriendships.lastConfirmedAt, freshAfter),
+          or(
+            eq(botFriendships.state, 'active'),
+            gt(botFriendships.lastConfirmedAt, freshAfter),
+          ),
         ),
       )
       .limit(1);
@@ -379,14 +389,15 @@ export class BotFriendshipPoolService {
 
   /**
    * Release a job's lease and either mark the pooled connection `absent` (when
-   * the job proved `not_friend_with_bot`) or extend its idle cooldown
-   * (`cabinet_temp`: +4m, `manual`: +7d) without deleting the friendship.
+   * the job proved `not_friend_with_bot`) or update its idle cooldown
+   * (`immediateEvict` -> `now` for background `auto_update`, otherwise +4m / +7d).
    */
   async releaseLease(
     jobId: string,
     options: {
       markConfirmed?: boolean;
       markAbsent?: boolean;
+      immediateEvict?: boolean;
       now?: Date;
     } = {},
   ): Promise<void> {
@@ -438,7 +449,10 @@ export class BotFriendshipPoolService {
         row.state === 'active' ||
         (options.markConfirmed && row.state === 'adding')
       ) {
-        const cooldownUntil = new Date(now.getTime() + getIdleTtlMs(row.kind));
+        const cooldownUntil =
+          options.immediateEvict && row.kind === 'cabinet_temp'
+            ? now
+            : new Date(now.getTime() + getIdleTtlMs(row.kind));
         await tx
           .update(botFriendships)
           .set({
@@ -596,14 +610,19 @@ export class BotFriendshipPoolService {
     const staleEvictingCutoff = new Date(now.getTime() - EVICTING_STALE_MS);
 
     return this.pg.db.transaction(async (tx) => {
-      await tx
-        .delete(botFriendshipLeases)
-        .where(
-          and(
-            eq(botFriendshipLeases.botFriendCode, input.botFriendCode),
+      await tx.delete(botFriendshipLeases).where(
+        and(
+          eq(botFriendshipLeases.botFriendCode, input.botFriendCode),
+          or(
             lte(botFriendshipLeases.expiresAt, now),
+            sql`EXISTS (
+                SELECT 1 FROM ${jobs}
+                WHERE ${jobs.id} = ${botFriendshipLeases.jobId}
+                  AND ${jobs.status} IN ('completed', 'failed', 'canceled')
+              )`,
           ),
-        );
+        ),
+      );
 
       await this.reconcileStaleEvictionsInTx(
         tx,

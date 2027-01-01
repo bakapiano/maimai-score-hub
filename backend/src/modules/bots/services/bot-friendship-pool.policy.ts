@@ -43,6 +43,18 @@ export function getIdleTtlMs(kind: BotFriendshipKind): number {
     : MANUAL_IDLE_TTL_MS;
 }
 
+/** Caps any lease expiry at `now + DEFAULT_LEASE_TTL_MS` (10m) so 6h background deadlines never pin slots. */
+export function clampLeaseExpiresAt(
+  leaseExpiresAt: Date | undefined,
+  now: Date,
+): Date {
+  const maxMs = now.getTime() + DEFAULT_LEASE_TTL_MS;
+  if (!leaseExpiresAt) {
+    return new Date(maxMs);
+  }
+  return new Date(Math.min(leaseExpiresAt.getTime(), maxMs));
+}
+
 export function normalizeRivalName(
   name: string | null | undefined,
 ): string | null {

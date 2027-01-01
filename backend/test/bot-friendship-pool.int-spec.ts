@@ -1,4 +1,4 @@
-/* eslint-disable max-lines-per-function */
+/* eslint-disable max-lines, max-lines-per-function */
 /**
  * Real PostgreSQL integration & concurrency E2E test for the Bot Friendship
  * Lease Pool (`0015_bot_friendships.sql` + `BotFriendshipPoolService` +
@@ -876,5 +876,67 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
     });
     expect(pass1.evictFriendCodes).toEqual([fcC]);
     expect((await getRow(BOT_A, fcC))?.state).toBe('evicting');
+
+    // (8) Lease TTL capped at 10m (6h deadlineAt clamped), immediateEvict sets cooldownUntil=now,
+    //     and claimEvictions prunes leases belonging to terminal jobs!
+    const tCap = new Date(tLater.getTime() + 5_000);
+    await friendshipPool.acquireLease({
+      jobId: 'six-hour-bg-job',
+      botFriendCode: BOT_A,
+      userFriendCode: fcD,
+      kind: 'cabinet_temp',
+      targetState: 'active',
+      leaseExpiresAt: new Date(tCap.getTime() + 6 * 3600_000),
+      now: tCap,
+    });
+    const [cappedLease] = await db
+      .select()
+      .from(botFriendshipLeases)
+      .where(eq(botFriendshipLeases.jobId, 'six-hour-bg-job'));
+    expect(cappedLease.expiresAt.getTime() - tCap.getTime()).toBe(10 * 60_000);
+
+    await friendshipPool.releaseLease('six-hour-bg-job', {
+      markConfirmed: true,
+      immediateEvict: true,
+      now: tCap,
+    });
+    expect((await getRow(BOT_A, fcD))?.cooldownUntil?.getTime()).toBe(
+      tCap.getTime(),
+    );
+    expect(
+      await friendshipPool.hasRecentlyConfirmedFriendship(
+        BOT_A,
+        fcD,
+        10 * 60_000,
+        new Date(tCap.getTime() + 60_000),
+      ),
+    ).toBe(true);
+
+    // Terminal failed job lease is auto-pruned by claimEvictions
+    const failedJobId = randomUUID();
+    await db.insert(jobs).values({
+      id: failedJobId,
+      friendCode: fcD,
+      jobType: 'update_score',
+      priority: 1,
+      botUserFriendCode: BOT_A,
+      status: 'failed',
+      stage: 'update_score',
+    });
+    await db.insert(botFriendshipLeases).values({
+      jobId: failedJobId,
+      botFriendCode: BOT_A,
+      userFriendCode: fcD,
+      leasedAt: tCap,
+      expiresAt: new Date(tCap.getTime() + 10 * 60_000),
+    });
+    const afterPrune = await friendshipPool.claimEvictions({
+      botFriendCode: BOT_A,
+      observedFriends: [{ friendCode: fcD, userName: 'UserD' }],
+      activeJobFriendCodes: [],
+      protectedRivalNames: [],
+      now: new Date(tCap.getTime() + 1_000),
+    });
+    expect(afterPrune.evictFriendCodes).toEqual([fcD]);
   });
 });

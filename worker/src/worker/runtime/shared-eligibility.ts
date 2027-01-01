@@ -32,13 +32,13 @@ export class SharedEligibility {
               snapshot = botManager.friendListSnapshots.getSnapshot();
             }
             if (!snapshot) throw new LocalEligibilityError();
-            if (snapshot.friends.length >= 50) {
+            if (snapshot.friends.length >= 70) {
               await runCleanup(botManager);
               botManager.friendListSnapshots.requestRefresh();
               await refreshBotFriendList(botManager);
               snapshot = botManager.friendListSnapshots.getSnapshot();
             }
-            if (!snapshot || snapshot.friends.length >= 50) {
+            if (!snapshot || snapshot.friends.length >= 70) {
               throw new LocalEligibilityError();
             }
             await reportBotSnapshot(botManager);

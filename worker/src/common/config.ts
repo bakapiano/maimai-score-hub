@@ -59,8 +59,8 @@ function getEnvInt(key: string, fallback: number): number {
 export const WORKER_DEFAULTS = {
   /** Friend VS 并发数 */
   friendVSConcurrency: 2,
-  /** 清理任务间隔 (ms) - 默认 2 分钟（防止晚高峰 auto_update 5 分钟内冲到 100 好友上限） */
-  cleanupIntervalMs: 2 * 60_000,
+  /** 清理任务间隔 (ms) - 默认 1 分钟（保持 Bot 好友数稳定低于 50，避免阻塞好友码登录） */
+  cleanupIntervalMs: 60_000,
   /** Cookie 健康检查间隔 (ms) - 默认 1 分钟 */
   cookieHealthCheckIntervalMs: 60 * 1000,
   /** Cookie 健康检查冷启动延迟 (ms) - 默认 3 秒，避免与容器重启残余流量叠加 */
