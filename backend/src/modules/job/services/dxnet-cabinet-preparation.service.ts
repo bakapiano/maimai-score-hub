@@ -313,6 +313,26 @@ export class DxnetCabinetPreparationService {
     }
   }
 
+  private async findExistingBotFriendshipSource(
+    botFriendCode: string,
+    targetFriendCode: string,
+  ): Promise<'snapshot' | 'pool' | null> {
+    if (await this.isFriendInBotSnapshot(botFriendCode, targetFriendCode)) {
+      return 'snapshot';
+    }
+    if (!this.friendshipPool) {
+      return null;
+    }
+    const confirmed = await this.friendshipPool
+      .hasRecentlyConfirmedFriendship(
+        botFriendCode,
+        targetFriendCode,
+        10 * 60_000,
+      )
+      .catch(() => false);
+    return confirmed ? 'pool' : null;
+  }
+
   private async isFriendInBotSnapshot(
     botFriendCode: string,
     friendCode: string,
@@ -430,6 +450,7 @@ export class DxnetCabinetPreparationService {
       throw new ConflictException({ code: 'stale_execution' });
     }
     await this.syncPoolAfterTerminal(
+      job.id,
       job.botUserFriendCode,
       targetFriendCode,
       outcome.status,
@@ -438,6 +459,7 @@ export class DxnetCabinetPreparationService {
   }
 
   private async syncPoolAfterTerminal(
+    jobId: string,
     botFriendCode: string | null,
     targetFriendCode: string | null,
     status: CabinetFriendshipStatus,
@@ -460,6 +482,7 @@ export class DxnetCabinetPreparationService {
           userFriendCode: targetFriendCode,
         })
         .catch(() => {});
+      await this.friendshipPool.releaseLease(jobId).catch(() => {});
     }
   }
 
@@ -580,24 +603,23 @@ export class DxnetCabinetPreparationService {
       };
     }
 
-    if (
-      targetFriendCode &&
-      job.botUserFriendCode &&
-      (await this.isFriendInBotSnapshot(
+    if (targetFriendCode && job.botUserFriendCode) {
+      const knownSource = await this.findExistingBotFriendshipSource(
         job.botUserFriendCode,
         targetFriendCode,
-      ))
-    ) {
-      this.logger.warn(
-        `addRival returned (0, 0) for job=${job.id} fc=${targetFriendCode} bot=${job.botUserFriendCode} already present in bot snapshot; continuing to DXNet verification`,
       );
-      return {
-        status: 'uncertain',
-        errorCode: null,
-        failureMessage: 'add_rival_rc_0_0',
-        returnCode1: 0,
-        returnCode2: 0,
-      };
+      if (knownSource) {
+        this.logger.warn(
+          `addRival returned (0, 0) for job=${job.id} fc=${targetFriendCode} bot=${job.botUserFriendCode} already present (${knownSource}); continuing to DXNet verification`,
+        );
+        return {
+          status: 'uncertain',
+          errorCode: null,
+          failureMessage: 'add_rival_rc_0_0',
+          returnCode1: 0,
+          returnCode2: 0,
+        };
+      }
     }
 
     this.logger.warn(
