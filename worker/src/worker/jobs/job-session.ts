@@ -7,7 +7,10 @@ import type {
 
 import type { MaimaiClient } from "../../common/maimai/client.ts";
 import type { JobExecutionContext } from "./handlers/index.ts";
-import { updateJob } from "../../common/backend/jobs.ts";
+import {
+  prepareCabinetFriendship,
+  updateJob,
+} from "../../common/backend/jobs.ts";
 
 const PATCH_BACKOFF_MS = [0, 1_000, 3_000] as const;
 const TRANSIENT_PATCH_ERROR =
@@ -24,9 +27,6 @@ export class JobSession {
     client: MaimaiClient,
     execution: JobExecutionIdentity,
     abortController: AbortController,
-    options?: {
-      shouldKeepTemporaryFriend?: (friendCode: string) => boolean;
-    },
   ) {
     this.execution = execution;
     this.abortController = abortController;
@@ -39,8 +39,22 @@ export class JobSession {
       fail: (error, patch) => this.fail(error, patch),
       completeJob: () => this.completeJob(),
       sleep: (ms) => this.sleep(ms),
-      shouldKeepTemporaryFriend: options?.shouldKeepTemporaryFriend,
+      ensureCabinetFriendship: (options) =>
+        this.ensureCabinetFriendship(options),
     };
+  }
+
+  async ensureCabinetFriendship(options?: {
+    force?: boolean;
+  }): Promise<Job["cabinetFriendshipStatus"]> {
+    const prepared = await prepareCabinetFriendship(
+      this.ctx.job.id,
+      this.execution,
+      this.signal,
+      options,
+    );
+    this.ctx.job.cabinetFriendshipStatus = prepared.status;
+    return prepared.status;
   }
 
   get job(): Job {

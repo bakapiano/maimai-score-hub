@@ -19,15 +19,12 @@ export function hasPreparedCabinetFriendship(
 }
 
 /**
- * Bound QR users' temporary cabinet friendships (added via SDGB addRival)
- * are removed immediately after score scraping completes so the bot friend
- * list never accumulates toward DXNet's 100-friend cap. Unbound manual-friend
- * users (pinned + cabinetFriendshipStatus='not_required') are kept for LRU reuse.
+ * Friendship eviction is now owned exclusively by the backend-fenced
+ * Friendship Lease Pool Evictor (`CleanupService`). `update_score` releases
+ * its lease on completion and never deletes friends inline.
  */
-export function shouldRemoveTemporaryCabinetFriend(
-  job: Pick<Job, "routing" | "cabinetFriendshipStatus">,
-): boolean {
-  return hasPreparedCabinetFriendship(job);
+export function shouldRemoveTemporaryCabinetFriend(): boolean {
+  return false;
 }
 
 export function usesOptimisticFcfsFriendshipCheck(
@@ -82,9 +79,8 @@ export async function updateScore(ctx: JobExecutionContext): Promise<void> {
     !targets.length && usesOptimisticFcfsFriendshipCheck(ctx.job);
   let firstDiffConfirmed = false;
   const scoreAggregator = new ScoreAggregator(ctx.client);
-  let aggregated: UpdateScoreResult;
-  try {
-    aggregated = await scoreAggregator.fetchAndAggregate(friendCode, {
+  const runFetch = () =>
+    scoreAggregator.fetchAndAggregate(friendCode, {
       jobId: ctx.job.id,
       difficulties,
       targets,
@@ -112,19 +108,44 @@ export async function updateScore(ctx: JobExecutionContext): Promise<void> {
             },
           }),
     });
+
+  let aggregated: UpdateScoreResult;
+  try {
+    aggregated = await runFetch();
   } catch (error) {
     if (
-      optimisticFcfs &&
       !firstDiffConfirmed &&
       error instanceof FriendVsFriendshipUnconfirmedError
     ) {
-      await ctx.fail(CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE, {
-        errorCode: "cabinet_friendship_unconfirmed",
-        updatedAt: new Date(),
-      });
-      return;
+      const healed = await trySelfHealCabinetFriendship(ctx, friendCode);
+      if (healed === "failed") {
+        return;
+      }
+      if (healed === "healed") {
+        try {
+          aggregated = await runFetch();
+        } catch (retryError) {
+          if (retryError instanceof FriendVsFriendshipUnconfirmedError) {
+            await ctx.fail(CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE, {
+              errorCode: "cabinet_friendship_unconfirmed",
+              updatedAt: new Date(),
+            });
+            return;
+          }
+          throw retryError;
+        }
+      } else if (optimisticFcfs) {
+        await ctx.fail(CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE, {
+          errorCode: "cabinet_friendship_unconfirmed",
+          updatedAt: new Date(),
+        });
+        return;
+      } else {
+        throw error;
+      }
+    } else {
+      throw error;
     }
-    throw error;
   }
 
   if (targets.length) {
@@ -144,19 +165,59 @@ export async function updateScore(ctx: JobExecutionContext): Promise<void> {
 
   const cost = ctx.job.updatedAt.getTime() - ctx.job.createdAt.getTime();
   console.log(`[JobHandler] Job ${ctx.job.id}: Completed! Cost: ${cost}ms`);
+}
 
+/**
+ * Bad-connection self-heal for pooled friendships: when DXNet reports
+ * `friend_vs_block` missing on the first diff (e.g. the user manually unfriended
+ * the bot while the pooled connection was still `active`), ask backend to force
+ * a one-shot `addRival` reconnect if the user has a bound `cabinetUserId`.
+ */
+async function trySelfHealCabinetFriendship(
+  ctx: JobExecutionContext,
+  friendCode: string,
+): Promise<"healed" | "failed" | "skipped"> {
   if (
-    shouldRemoveTemporaryCabinetFriend(ctx.job) &&
-    !ctx.shouldKeepTemporaryFriend?.(friendCode) &&
-    typeof ctx.client.friends?.removeFriend === "function"
+    !ctx.ensureCabinetFriendship ||
+    hasPreparedCabinetFriendship(ctx.job)
   ) {
-    try {
-      await ctx.client.friends.removeFriend(friendCode);
-    } catch (err) {
-      console.warn(
-        `[JobHandler] Job ${ctx.job.id}: Best-effort temporary friend removal failed for ${friendCode}:`,
-        err,
-      );
+    return "skipped";
+  }
+  let status: Job["cabinetFriendshipStatus"];
+  try {
+    status = await ctx.ensureCabinetFriendship({ force: true });
+  } catch (err) {
+    console.warn(
+      `[JobHandler] Job ${ctx.job.id}: Self-heal prepareCabinetFriendship skipped/failed for ${friendCode}:`,
+      err,
+    );
+    return "skipped";
+  }
+  if (status === "failed") {
+    return "failed";
+  }
+  if (status !== "ready" && status !== "uncertain") {
+    return "skipped";
+  }
+  console.log(
+    `[JobHandler] Job ${ctx.job.id}: Self-healed pooled friendship for ${friendCode} (status=${status}); confirming on DXNet`,
+  );
+  for (const delayMs of CABINET_FRIENDSHIP_RETRY_DELAYS_MS) {
+    if (delayMs > 0) await ctx.sleep(delayMs);
+    const isFriend =
+      typeof ctx.client.friends?.inspectFriendBySearchPage === "function"
+        ? (await ctx.client.friends.inspectFriendBySearchPage(friendCode))
+            .isFriend
+        : typeof ctx.client.friends?.isFriend === "function"
+          ? await ctx.client.friends.isFriend(friendCode)
+          : true;
+    if (isFriend) {
+      return "healed";
     }
   }
+  await ctx.fail(CABINET_FRIENDSHIP_UNCONFIRMED_MESSAGE, {
+    errorCode: "cabinet_friendship_unconfirmed",
+    updatedAt: new Date(),
+  });
+  return "failed";
 }

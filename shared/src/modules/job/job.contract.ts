@@ -3,6 +3,10 @@ import {
   TempCacheResponseSchema,
 } from "./job-extra.schema";
 import {
+  ClaimFriendshipEvictionsBodySchema,
+  ClaimFriendshipEvictionsResponseSchema,
+  CompleteFriendshipEvictionBodySchema,
+  CompleteFriendshipEvictionResponseSchema,
   JobByFriendCodeActiveResponseSchema,
   JobCreateBodySchema,
   JobCreateResponseSchema,
@@ -113,6 +117,24 @@ export const jobContract = c.router({
     pathParams: z.object({ botUserFriendCode: z.string() }),
     responses: {
       200: z.array(z.string()),
+    },
+  },
+  claimFriendshipEvictions: {
+    method: "POST",
+    path: "/workers/dxnet/bots/:botUserFriendCode/friendships/claim-evictions",
+    pathParams: z.object({ botUserFriendCode: z.string() }),
+    body: ClaimFriendshipEvictionsBodySchema,
+    responses: {
+      200: ClaimFriendshipEvictionsResponseSchema,
+    },
+  },
+  completeFriendshipEviction: {
+    method: "POST",
+    path: "/workers/dxnet/bots/:botUserFriendCode/friendships/complete-eviction",
+    pathParams: z.object({ botUserFriendCode: z.string() }),
+    body: CompleteFriendshipEvictionBodySchema,
+    responses: {
+      200: CompleteFriendshipEvictionResponseSchema,
     },
   },
   getRunningQrLoginRivalNames: {

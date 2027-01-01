@@ -29,7 +29,6 @@ import {
   shouldRemoveTemporaryCabinetFriend,
   updateScore,
 } from "../worker/jobs/handlers/update-score/stages/update_score.ts";
-import { ActiveExecutionRegistry } from "../worker/runtime/active-executions.ts";
 
 function buildFriendVsHtml(songTitle: string, score: string): string {
   return `<!DOCTYPE html><html><body>
@@ -84,7 +83,9 @@ function createCookieJar(): CookieJar {
 function createJobContext(input: {
   job: Job;
   client: MaimaiClient;
-  shouldKeepTemporaryFriend?: (friendCode: string) => boolean;
+  ensureCabinetFriendship?: (options?: {
+    force?: boolean;
+  }) => Promise<Job["cabinetFriendshipStatus"]>;
 }): { ctx: JobExecutionContext; patches: JobPatch[] } {
   const patches: JobPatch[] = [];
   const ctx: JobExecutionContext = {
@@ -122,12 +123,12 @@ function createJobContext(input: {
     },
     completeJob: async () => undefined,
     sleep: async () => undefined,
-    shouldKeepTemporaryFriend: input.shouldKeepTemporaryFriend,
+    ensureCabinetFriendship: input.ensureCabinetFriendship,
   };
   return { ctx, patches };
 }
 
-test("mocked DXNet: bound QR user update_score removes temporary friend immediately after completion", async () => {
+test("mocked DXNet: bound QR user update_score releases lease without inline removeFriend (single-writer pool evictor)", async () => {
   const recordedRequests: Array<{ url: string; method: string; body: string }> =
     [];
   const snapshotStore = new FriendListSnapshotStore();
@@ -148,12 +149,6 @@ test("mocked DXNet: bound QR user update_score removes temporary friend immediat
     }
     if (url.includes("/friend/friendGenreVs/") || url.includes("/friend/friendLevelVs/")) {
       return new Response(buildFriendVsHtml("METATRON", "100.8039%"), {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
-    }
-    if (url === MAIMAI_URLS.friendDetail && method === "POST") {
-      return new Response("<html><body>removed</body></html>", {
         status: 200,
         headers: { "content-type": "text/html; charset=utf-8" },
       });
@@ -186,7 +181,7 @@ test("mocked DXNet: bound QR user update_score removes temporary friend immediat
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    assert.equal(shouldRemoveTemporaryCabinetFriend(boundJob), true);
+    assert.equal(shouldRemoveTemporaryCabinetFriend(), false);
 
     const { ctx, patches } = createJobContext({ job: boundJob, client });
     await runWithRequestContext(
@@ -196,31 +191,24 @@ test("mocked DXNet: bound QR user update_score removes temporary friend immediat
 
     assert.equal(ctx.job.status, "completed");
     assert.ok(patches.some((p) => p.status === "completed"));
-    // Verify POST to friendDetail (removeFriend) happened AFTER scraping
+    // Verify update_score NEVER deletes friends inline; pool evictor owns removal.
     const removeReq = recordedRequests.find(
       (r) => r.url === MAIMAI_URLS.friendDetail && r.method === "POST",
     );
-    assert.ok(removeReq, "expected removeFriend POST for bound QR user");
-    assert.match(removeReq.body, /idx=634142510810999/);
-    assert.match(removeReq.body, /token=mock-token-123/);
+    assert.equal(removeReq, undefined, "update_score must not call removeFriend inline");
 
-    // Verify snapshot updated: bound temporary friend removed, other friend retained
     const remaining = snapshotStore
       .getSnapshot()!
       .friends.map((f) => f.friendCode);
-    assert.deepEqual(remaining, ["111111111111111"]);
+    assert.deepEqual(remaining, ["634142510810999", "111111111111111"]);
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 
-test("mocked DXNet: bound QR user skips removeFriend when another active execution targets same friendCode", async () => {
-  const removeCalls: string[] = [];
-  const active = new ActiveExecutionRegistry();
-  const exec1 = active.begin("delivery-1", "background");
-  exec1.friendCode = "634142510810999";
-  const exec2 = active.begin("delivery-2", "user_sync");
-  exec2.friendCode = "634142510810999";
+test("mocked DXNet: pooled update_score self-heals bad connection via forced addRival and succeeds", async () => {
+  let friendVsAttempts = 0;
+  let healCalls = 0;
 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -230,21 +218,31 @@ test("mocked DXNet: bound QR user skips removeFriend when another active executi
       return new Response(null, { status: method === "GET" ? 404 : 200 });
     }
     if (url.includes("/friend/friendGenreVs/") || url.includes("/friend/friendLevelVs/")) {
+      friendVsAttempts += 1;
+      if (friendVsAttempts === 1) {
+        return new Response("<html><body><div>not friends</div></body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
       return new Response(buildFriendVsHtml("METATRON", "100.8039%"), {
         status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
-    if (url === MAIMAI_URLS.friendDetail && method === "POST") {
-      removeCalls.push(url);
-      return new Response("<html><body>removed</body></html>", { status: 200 });
+    if (url.includes("/friend/search/searchUser/")) {
+      return new Response(
+        `<html><body><div class="name_block">HealedUser</div><div class="rating_block">15000</div><div class="t_r m_t_5 gray f_13">好友<img src="https://maimai.wahlap.com/maimai-mobile/img/icon_each.png" /></div></body></html>`,
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
     }
     throw new Error(`Unexpected request: ${method} ${url}`);
   }) as typeof fetch;
 
   try {
     const client = new MaimaiClient(createCookieJar());
-    const boundJob: Job = {
-      id: "job-bound-concurrent",
+    const pooledJob: Job = {
+      id: "job-pooled-heal",
       friendCode: "634142510810999",
       jobType: "update_score",
       status: "processing",
@@ -254,30 +252,33 @@ test("mocked DXNet: bound QR user skips removeFriend when another active executi
       routing: {
         version: 2,
         deliveryEpoch: 1,
-        source: "auto_update",
-        lane: "background",
-        assignmentMode: "claim",
-        deliveryMode: "shared",
+        source: "user_sync",
+        lane: "user_sync",
+        assignmentMode: "pinned",
+        deliveryMode: "pinned",
       },
-      cabinetFriendshipStatus: "ready",
+      cabinetFriendshipStatus: "not_required",
       createdAt: new Date(),
       updatedAt: new Date(),
     };
     const { ctx } = createJobContext({
-      job: boundJob,
+      job: pooledJob,
       client,
-      shouldKeepTemporaryFriend: (fc) =>
-        active.hasOtherActiveExecutionForFriendCode(fc, "delivery-1"),
+      ensureCabinetFriendship: async (options) => {
+        assert.equal(options?.force, true);
+        healCalls += 1;
+        pooledJob.cabinetFriendshipStatus = "ready";
+        return "ready";
+      },
     });
     await runWithRequestContext(
-      { requestPriority: REQUEST_PRIORITY_BACKGROUND },
+      { requestPriority: REQUEST_PRIORITY_USER_SYNC },
       () => updateScore(ctx),
     );
     assert.equal(ctx.job.status, "completed");
-    assert.equal(removeCalls.length, 0);
+    assert.equal(healCalls, 1);
+    assert.equal(friendVsAttempts, 2);
   } finally {
-    active.end(exec1);
-    active.end(exec2);
     globalThis.fetch = originalFetch;
   }
 });
@@ -332,7 +333,7 @@ test("mocked DXNet: unbound manual user update_score preserves friendship (does 
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    assert.equal(shouldRemoveTemporaryCabinetFriend(unboundJob), false);
+    assert.equal(shouldRemoveTemporaryCabinetFriend(), false);
 
     const { ctx } = createJobContext({ job: unboundJob, client });
     await runWithRequestContext(
@@ -494,6 +495,92 @@ test("mocked DXNet: cleanupForBot handles paginated friend list, keeps 30 recent
     ];
     assert.deepEqual(removedFriendCodes, expectedRemoved);
     assert.equal(allFriends.length - removedFriendCodes.length, FRIEND_COUNT_SOFT_LIMIT);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("mocked DXNet: cleanupForBot executes two-phase pool eviction and reports succeeded/failed completions", async () => {
+  const claimedCalls: Array<{
+    botFriendCode: string;
+    observedCount: number;
+  }> = [];
+  const completedCalls: Array<{
+    botFriendCode: string;
+    friendCode: string;
+    succeeded: boolean;
+  }> = [];
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? init.body : "";
+    if (url.includes("/friend/invite/") || url.includes("/friend/accept/")) {
+      return new Response(buildEmptyRequestsHtml(), { status: 200 });
+    }
+    if (url.endsWith("/friend/") || url.includes("/friend/pages/")) {
+      return new Response(
+        buildFriendListHtml(
+          [
+            { friendCode: "100000000000001", userName: "EvictOk" },
+            { friendCode: "100000000000002", userName: "EvictFail" },
+            { friendCode: "100000000000003", userName: "KeepWarm" },
+          ],
+          3,
+        ),
+        { status: 200 },
+      );
+    }
+    if (url === MAIMAI_URLS.friendDetail && method === "POST") {
+      if (body.includes("idx=100000000000002")) {
+        return new Response("server error", { status: 500 });
+      }
+      return new Response("<html><body>removed</body></html>", { status: 200 });
+    }
+    throw new Error(`Unexpected mocked request: ${method} ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const client = new MaimaiClient(createCookieJar());
+    await cleanupForBot(
+      { friendCode: "336560109012350", expired: false, client },
+      {
+        cachedFriendCount: 3,
+        getActiveFriendCodes: async () => [],
+        getRunningQrLoginRivalNames: async () => [],
+        claimFriendshipEvictions: async (botFriendCode, observedFriends) => {
+          claimedCalls.push({
+            botFriendCode,
+            observedCount: observedFriends.length,
+          });
+          return ["100000000000001", "100000000000002"];
+        },
+        completeFriendshipEviction: async (
+          botFriendCode,
+          friendCode,
+          succeeded,
+        ) => {
+          completedCalls.push({ botFriendCode, friendCode, succeeded });
+        },
+      },
+    );
+
+    assert.deepEqual(claimedCalls, [
+      { botFriendCode: "336560109012350", observedCount: 3 },
+    ]);
+    assert.deepEqual(completedCalls, [
+      {
+        botFriendCode: "336560109012350",
+        friendCode: "100000000000001",
+        succeeded: true,
+      },
+      {
+        botFriendCode: "336560109012350",
+        friendCode: "100000000000002",
+        succeeded: false,
+      },
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }

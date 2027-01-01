@@ -5,6 +5,9 @@
 
 import type { BotManager, ManagedBot } from "../bot-manager.ts";
 import {
+  claimFriendshipEvictions,
+  completeFriendshipEviction,
+  DxnetWorkerApiError,
   getActiveFriendCodes,
   getRunningQrLoginRivalNames,
   getUsersActivity,
@@ -185,6 +188,16 @@ export interface CleanupForBotOptions {
   getActiveFriendCodes?: (botFriendCode: string) => Promise<string[]>;
   getRunningQrLoginRivalNames?: () => Promise<string[]>;
   getUsersActivity?: (friendCodes: string[]) => Promise<UserActivity[]>;
+  claimFriendshipEvictions?: (
+    botFriendCode: string,
+    observedFriends: Array<{ friendCode: string; userName?: string | null }>,
+    softLimit?: number,
+  ) => Promise<string[]>;
+  completeFriendshipEviction?: (
+    botFriendCode: string,
+    friendCode: string,
+    succeeded: boolean,
+  ) => Promise<void>;
   nowMs?: number;
 }
 
@@ -204,6 +217,13 @@ export async function cleanupForBot(
   const fetchRunningQrNames =
     options.getRunningQrLoginRivalNames ?? getRunningQrLoginRivalNames;
   const fetchUsersActivity = options.getUsersActivity ?? getUsersActivity;
+  const useLegacyLocalSelection =
+    options.getUsersActivity !== undefined &&
+    options.claimFriendshipEvictions === undefined;
+  const claimPoolEvictions =
+    options.claimFriendshipEvictions ?? claimFriendshipEvictions;
+  const reportPoolEviction =
+    options.completeFriendshipEviction ?? completeFriendshipEviction;
 
   try {
     const scanPriority = resolveCleanupScanPriority(
@@ -276,36 +296,69 @@ export async function cleanupForBot(
         }
       }
 
-      // 5. 清除孤儿机台临时好友 & 超过 7 天未活跃或超出 30 人 LRU 软上限的未绑码好友
-      const friendsToRemove: string[] = [];
-      {
+      // 5. Single-writer two-phase eviction via backend Friendship Lease Pool
+      //    (fences candidates as `evicting` before DXNet removeFriend, then
+      //    commits `absent` or rolls back to `active`).
+      let friendsToRemove: string[] = [];
+      let usingPoolEvictor = false;
+      if (!useLegacyLocalSelection && friends.length > 0) {
+        try {
+          friendsToRemove = await claimPoolEvictions(
+            botFriendCode,
+            friendInfos.map((friend) => ({
+              friendCode: friend.friendCode,
+              userName: friend.userName ?? null,
+            })),
+          );
+          usingPoolEvictor = true;
+        } catch (err) {
+          if (err instanceof DxnetWorkerApiError && err.status === 404) {
+            console.warn(
+              `[CleanupService] Pool eviction endpoint unavailable (404), falling back to legacy selection`,
+            );
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (!usingPoolEvictor) {
         const activityData = await fetchUsersActivity(friends);
-
-        const inactiveFriends = selectInactiveFriends({
+        friendsToRemove = selectInactiveFriends({
           friends: friendInfos,
           activeFriendCodes: activeSet,
           protectedRivalNames: protectedRivalNameSet,
           activityData,
           nowMs: options.nowMs,
         });
+      }
 
-        if (inactiveFriends.length > 0) {
-          console.log(
-            `[CleanupService] Bot ${botFriendCode} evicting ${inactiveFriends.length} inactive/abandoned friends (priority=${removalPriority})`,
-          );
-          friendsToRemove.push(...inactiveFriends);
-        }
+      if (friendsToRemove.length > 0) {
+        console.log(
+          `[CleanupService] Bot ${botFriendCode} evicting ${friendsToRemove.length} friendships (pool=${usingPoolEvictor}, priority=${removalPriority})`,
+        );
       }
 
       for (const friendCode of friendsToRemove) {
+        let removed = false;
         try {
           console.log(`[CleanupService] Removing friend ${friendCode}`);
           await client.friends.removeFriend(friendCode);
+          removed = true;
         } catch (err) {
           console.error(
             `[CleanupService] Failed to remove friend ${friendCode}:`,
             err,
           );
+        }
+        if (usingPoolEvictor) {
+          try {
+            await reportPoolEviction(botFriendCode, friendCode, removed);
+          } catch (err) {
+            console.warn(
+              `[CleanupService] Failed to report eviction outcome for ${friendCode} (removed=${removed}):`,
+              err,
+            );
+          }
         }
       }
 

@@ -5058,6 +5058,8 @@ paths:
                     - deliveryEpoch
                     - attemptsStarted
                     - workerId
+                force:
+                  type: boolean
               required:
                 - execution
       responses:
@@ -5179,6 +5181,93 @@ paths:
                 type: array
                 items:
                   type: string
+  /workers/dxnet/bots/{botUserFriendCode}/friendships/claim-evictions:
+    post:
+      tags: *a7
+      parameters:
+        - name: botUserFriendCode
+          in: path
+          required: true
+          schema:
+            type: string
+      operationId: job.claimFriendshipEvictions
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                observedFriends:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      friendCode:
+                        type: string
+                        minLength: 1
+                      userName:
+                        type: string
+                        nullable: true
+                    required:
+                      - friendCode
+                softLimit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+              required:
+                - observedFriends
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  evictFriendCodes:
+                    type: array
+                    items:
+                      type: string
+                required:
+                  - evictFriendCodes
+  /workers/dxnet/bots/{botUserFriendCode}/friendships/complete-eviction:
+    post:
+      tags: *a7
+      parameters:
+        - name: botUserFriendCode
+          in: path
+          required: true
+          schema:
+            type: string
+      operationId: job.completeFriendshipEviction
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                friendCode:
+                  type: string
+                  minLength: 1
+                succeeded:
+                  type: boolean
+              required:
+                - friendCode
+                - succeeded
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                required:
+                  - ok
   /workers/dxnet/qr-login/rival-names:
     get:
       tags: *a7
@@ -9224,6 +9313,8 @@ paths:
                         enum:
                           - pwa
                           - browser
+                          - wechat_miniprogram
+                          - qq_miniprogram
                           - unknown
                       traceId:
                         type: string
@@ -9306,6 +9397,8 @@ paths:
                         enum:
                           - pwa
                           - browser
+                          - wechat_miniprogram
+                          - qq_miniprogram
                           - unknown
                       properties:
                         type: object

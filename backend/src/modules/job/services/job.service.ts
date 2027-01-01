@@ -51,6 +51,7 @@ import {
   type NewJobRow,
 } from '../../../common/pg/schema';
 import { AutoUpdateActivityService } from '../../auto-update/services/auto-update-activity.service';
+import { BotFriendshipPoolService } from '../../bots/services/bot-friendship-pool.service';
 import {
   BotStatusService,
   DXNET_BOT_FRIENDS_FRESHNESS_MS,
@@ -249,6 +250,7 @@ export class JobService implements OnModuleInit {
     @Optional()
     @Inject(forwardRef(() => AutoUpdateActivityService))
     private readonly autoUpdateActivity?: AutoUpdateActivityService,
+    @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
   ) {}
 
   onModuleInit(): void {
@@ -423,6 +425,7 @@ export class JobService implements OnModuleInit {
     );
     const { assignmentMode, botUserFriendCode, cabinetStatus } =
       await this.resolveV2Assignment({
+        jobId: id,
         input,
         jobType,
         source,
@@ -472,6 +475,7 @@ export class JobService implements OnModuleInit {
   }
 
   private async resolveV2Assignment(input: {
+    jobId: string;
     input: CreateDxnetJobInput;
     jobType: JobType;
     source: DxnetJobSource;
@@ -497,6 +501,7 @@ export class JobService implements OnModuleInit {
   }
 
   private async resolveV2UpdateScore(input: {
+    jobId: string;
     input: CreateDxnetJobInput;
     source: DxnetJobSource;
     definition: DxnetRouteDefinition;
@@ -506,11 +511,33 @@ export class JobService implements OnModuleInit {
   }): Promise<V2Assignment> {
     const requestedBot = input.input.botUserFriendCode ?? null;
     const healthyCodes = input.healthyBots.map((bot) => bot.friendCode);
+    const candidateBotCodes = requestedBot
+      ? healthyCodes.filter((code) => code === requestedBot)
+      : healthyCodes;
+    const temporaryCabinetFriendship =
+      input.input.context?.temporaryCabinetFriendship === true;
+    const leaseExpiresAt = getDxnetDeadlineAt(input.definition.lane, input.now);
+
+    if (this.friendshipPool) {
+      const leased = await this.friendshipPool.tryAcquireActiveBot({
+        jobId: input.jobId,
+        userFriendCode: input.input.friendCode,
+        candidateBotFriendCodes: candidateBotCodes,
+        leaseExpiresAt,
+        now: input.now,
+      });
+      if (leased) {
+        return {
+          assignmentMode: 'pinned',
+          botUserFriendCode: leased.botFriendCode,
+          cabinetStatus: temporaryCabinetFriendship ? 'ready' : 'not_required',
+        };
+      }
+    }
+
     const freshBot = await this.friendship.resolveFreshSnapshotBot({
       friendCode: input.input.friendCode,
-      botFriendCodes: requestedBot
-        ? healthyCodes.filter((code) => code === requestedBot)
-        : healthyCodes,
+      botFriendCodes: candidateBotCodes,
       now: input.now,
     });
     const proofBot = await this.resolveV2ProofBot(
@@ -519,9 +546,18 @@ export class JobService implements OnModuleInit {
       healthyCodes,
       input.now,
     );
-    const temporaryCabinetFriendship =
-      input.input.context?.temporaryCabinetFriendship === true;
     if (proofBot) {
+      await this.friendshipPool
+        ?.acquireLease({
+          jobId: input.jobId,
+          botFriendCode: proofBot,
+          userFriendCode: input.input.friendCode,
+          kind: temporaryCabinetFriendship ? 'cabinet_temp' : 'manual',
+          targetState: 'active',
+          leaseExpiresAt,
+          now: input.now,
+        })
+        .catch(() => {});
       return {
         assignmentMode: 'pinned',
         botUserFriendCode: proofBot,
@@ -529,25 +565,49 @@ export class JobService implements OnModuleInit {
       };
     }
     if (freshBot && temporaryCabinetFriendship) {
-      return {
-        assignmentMode: 'pinned',
-        botUserFriendCode: freshBot,
-        cabinetStatus: 'ready',
-      };
+      const acquired = this.friendshipPool
+        ? await this.friendshipPool
+            .tryAcquireSnapshotBot({
+              jobId: input.jobId,
+              botFriendCode: freshBot,
+              userFriendCode: input.input.friendCode,
+              kind: 'cabinet_temp',
+              leaseExpiresAt,
+              now: input.now,
+            })
+            .catch(() => false)
+        : true;
+      if (acquired) {
+        return {
+          assignmentMode: 'pinned',
+          botUserFriendCode: freshBot,
+          cabinetStatus: 'ready',
+        };
+      }
     }
     const cabinetUserId = await this.friendship.getTargetCabinetUserId(
       input.input.friendCode,
     );
-    // Only unbound manual-friend users can safely trust a <=5m bot_statuses.friends
-    // snapshot to skip cabinet preparation. Cabinet-bound users' temporary friendships
-    // are removed immediately at the end of update_score, so a recent snapshot can be
-    // stale right after a prior sync finishes and cause not_friend_with_bot.
     if (freshBot && cabinetUserId === null) {
-      return {
-        assignmentMode: 'pinned',
-        botUserFriendCode: freshBot,
-        cabinetStatus: 'not_required',
-      };
+      const acquired = this.friendshipPool
+        ? await this.friendshipPool
+            .tryAcquireSnapshotBot({
+              jobId: input.jobId,
+              botFriendCode: freshBot,
+              userFriendCode: input.input.friendCode,
+              kind: 'manual',
+              leaseExpiresAt,
+              now: input.now,
+            })
+            .catch(() => false)
+        : true;
+      if (acquired) {
+        return {
+          assignmentMode: 'pinned',
+          botUserFriendCode: freshBot,
+          cabinetStatus: 'not_required',
+        };
+      }
     }
     return this.resolveV2CabinetUpdate(input, cabinetUserId);
   }
@@ -1432,12 +1492,72 @@ export class JobService implements OnModuleInit {
       );
     }
     this.cleanupFinalJobCache(existing.id, entity.status, finalStatuses);
+    await this.syncFriendshipPoolForPatch(entity, generation, finalStatuses);
     if (!stagedDataCompletion) {
       await this.handleCompletedUpdateScore(entity, existing.id);
       await this.handleCompletedRegisterAuthJob(existing, entity);
     }
     this.recordPatchTimeline(existing, entity, body);
     return toWorkerJobResponse(entity);
+  }
+
+  private async syncFriendshipPoolForPatch(
+    entity: JobRow,
+    generation: 'new' | 'same',
+    finalStatuses: JobStatus[],
+  ): Promise<void> {
+    if (!this.friendshipPool) {
+      return;
+    }
+    if (finalStatuses.includes(entity.status)) {
+      if (
+        entity.status === 'completed' &&
+        (entity.jobType === 'send_friend_request' ||
+          entity.jobType === 'accept_friend_request') &&
+        entity.botUserFriendCode &&
+        entity.friendCode
+      ) {
+        await this.friendshipPool
+          .markActive({
+            botFriendCode: entity.botUserFriendCode,
+            userFriendCode: entity.friendCode,
+            kind: 'manual',
+          })
+          .catch(() => {});
+      }
+      const isNotFriendFailure =
+        entity.status === 'failed' &&
+        classifyDxnetJobErrorCode(entity, '') === 'not_friend_with_bot';
+      await this.friendshipPool
+        .releaseLease(entity.id, {
+          markConfirmed:
+            entity.status === 'completed' && entity.jobType === 'update_score',
+          markAbsent: isNotFriendFailure,
+        })
+        .catch(() => {});
+      return;
+    }
+    if (
+      generation === 'new' &&
+      entity.status === 'processing' &&
+      entity.botUserFriendCode &&
+      entity.friendCode
+    ) {
+      const cfStatus = entity.cabinetFriendship?.status ?? 'not_required';
+      await this.friendshipPool
+        .acquireLease({
+          jobId: entity.id,
+          botFriendCode: entity.botUserFriendCode,
+          userFriendCode: entity.friendCode,
+          kind: cfStatus === 'not_required' ? 'manual' : 'cabinet_temp',
+          targetState:
+            cfStatus === 'not_required' || cfStatus === 'ready'
+              ? 'active'
+              : 'adding',
+          leaseExpiresAt: entity.deadlineAt ?? undefined,
+        })
+        .catch(() => {});
+    }
   }
 
   private async finalizeStagedCompletion(
