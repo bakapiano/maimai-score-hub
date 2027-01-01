@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
   and,
+  asc,
   eq,
   gt,
   inArray,
@@ -481,7 +482,7 @@ export class BotFriendshipPoolService {
     friends: ReadonlyArray<{ friendCode: string }>,
     observedAt = new Date(),
   ): Promise<void> {
-    const friendCodes = [...new Set(friends.map((f) => f.friendCode))];
+    const friendCodes = [...new Set(friends.map((f) => f.friendCode))].sort();
     const userActivityMap = await this.loadUserActivityMap(friendCodes);
     const staleEvictingCutoff = new Date(
       observedAt.getTime() - EVICTING_STALE_MS,
@@ -596,7 +597,7 @@ export class BotFriendshipPoolService {
     const now = input.now ?? new Date();
     const observedCodes = [
       ...new Set(input.observedFriends.map((friend) => friend.friendCode)),
-    ];
+    ].sort();
     if (observedCodes.length === 0) {
       return { evictFriendCodes: [] };
     }
@@ -661,6 +662,7 @@ export class BotFriendshipPoolService {
               inArray(botFriendships.state, ['active', 'adding']),
             ),
           )
+          .orderBy(asc(botFriendships.userFriendCode))
           .for('update', { skipLocked: true }),
       ]);
 

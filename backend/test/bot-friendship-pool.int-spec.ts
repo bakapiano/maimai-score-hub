@@ -939,4 +939,27 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
     });
     expect(afterPrune.evictFriendCodes).toEqual([fcD]);
   });
+
+  it('8. prevents PostgreSQL deadlocks when syncSnapshot and claimEvictions race with opposite friendCode orders', async () => {
+    const friends = Array.from({ length: 30 }, (_, i) => ({
+      friendCode: `8000000000000${String(i).padStart(2, '0')}`,
+      userName: `LockUser${i}`,
+    }));
+    const reversed = [...friends].reverse();
+    const baseMs = new Date('2027-01-01T03:00:00.000Z').getTime();
+
+    for (let round = 0; round < 15; round++) {
+      const t = new Date(baseMs + round * 1_000);
+      await Promise.all([
+        friendshipPool.syncSnapshot(BOT_A, reversed, t),
+        friendshipPool.claimEvictions({
+          botFriendCode: BOT_A,
+          observedFriends: friends,
+          activeJobFriendCodes: [],
+          protectedRivalNames: [],
+          now: t,
+        }),
+      ]);
+    }
+  });
 });
