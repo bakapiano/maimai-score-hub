@@ -22,7 +22,7 @@
 
 ## 单写者两阶段 CAS 驱逐（CleanupService）
 
-`update_score` 完成后只释放租约并刷新 `cooldown_until`，不再行内调用 `removeFriend`。所有好友删除由 `worker/src/common/bots/background-tasks/cleanup-friends.ts` 统一按周期（默认 5 分钟，`CLEANUP_INTERVAL_MS` 可配）执行：
+`update_score` 完成后只释放租约并刷新 `cooldown_until`，不再行内调用 `removeFriend`。所有好友删除由 `worker/src/common/bots/background-tasks/cleanup-friends.ts` 统一按周期（默认 2 分钟，`CLEANUP_INTERVAL_MS` 可配）执行：
 
 1. 拉取当前 Bot 的已发送好友请求、待接受好友请求和完整好友列表（当好友数 `>= 50` 时提升请求优先级至 `REQUEST_PRIORITY_EMERGENCY_CLEANUP`，防止被后台自动更新饿死）。
 2. 调用 `GET /api/v1/workers/dxnet/bots/:botUserFriendCode/active-friend-codes` 清理不在活跃任务中的过期好友请求。

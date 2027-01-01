@@ -149,11 +149,15 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
 
   const refreshPromise = (async () => {
     try {
+      // Stamp `observedAt` BEFORE the multi-page scrape starts so concurrent
+      // `addRival` calls completing during the 8-12s scrape have a newer
+      // `lastConfirmedAt` and are never falsely reconciled to `absent`.
+      const scrapeStartedAt = new Date();
       const list = await bot.client.friends.getFriendList();
-      recordFriendList(manager, list);
+      recordFriendList(manager, list, scrapeStartedAt);
       const refreshed = getFriendListSnapshot(manager) ?? {
         friends: list,
-        updatedAt: new Date(),
+        updatedAt: scrapeStartedAt,
       };
       await postSnapshotStatus(manager, bot, refreshed, {});
     } catch (err) {
