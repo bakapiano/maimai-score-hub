@@ -36,8 +36,8 @@ export class BotManager {
       client: new MaimaiClient(this.jar, {
         onCookieExpired: () => this._markExpired(),
         onCookieChanged: () => this.notifyStateChanged(),
-        onFriendListFetched: (friends) =>
-          this.friendListSnapshots.replace(friends),
+        onFriendListFetched: (friends, updatedAt) =>
+          this.friendListSnapshots.replace(friends, updatedAt),
         onFriendRelationChecked: (friendCode, isFriend) =>
           this.friendListSnapshots.recordFriendRelation(friendCode, isFriend),
         onFriendListRefreshRequested: () =>
