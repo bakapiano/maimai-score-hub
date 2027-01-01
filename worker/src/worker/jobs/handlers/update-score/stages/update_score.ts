@@ -18,15 +18,6 @@ export function hasPreparedCabinetFriendship(
   );
 }
 
-/**
- * Friendship eviction is now owned exclusively by the backend-fenced
- * Friendship Lease Pool Evictor (`CleanupService`). `update_score` releases
- * its lease on completion and never deletes friends inline.
- */
-export function shouldRemoveTemporaryCabinetFriend(): boolean {
-  return false;
-}
-
 export function usesOptimisticFcfsFriendshipCheck(
   job: Pick<
     Job,

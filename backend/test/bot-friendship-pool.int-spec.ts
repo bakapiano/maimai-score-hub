@@ -651,7 +651,6 @@ describe('BotFriendshipPoolService real PostgreSQL concurrency & lifecycle E2E',
           provide: UsersService,
           useValue: {
             patchProfilesFromFriendList: jest.fn().mockResolvedValue(undefined),
-            getActivityByFriendCodes: jest.fn().mockResolvedValue([]),
           },
         },
         {
