@@ -11,7 +11,6 @@ import { Test } from '@nestjs/testing';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import request from 'supertest';
-import type { App } from 'supertest/types';
 
 import { WorkerDxnetJobsController } from '../src/api/workers/worker-dxnet-jobs.controller';
 import { SharedSecretGuard } from '../src/common/guards/shared-secret.guard';
@@ -51,6 +50,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
   let pool: Pool;
   let db: ReturnType<typeof drizzle<typeof pgSchema>>;
   let app: INestApplication;
+  let baseUrl: string;
   let barrier: BotFriendMutationBarrierService;
   let snapshotService: BotFriendSnapshotService;
   let identityMatcher: CabinetIdentityMatcherService;
@@ -139,7 +139,8 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     app = moduleRef.createNestApplication();
     app.setGlobalPrefix('api/v1');
     app.useGlobalFilters(new DxnetBotAssignmentBusyFilter());
-    await app.init();
+    await app.listen(0, '127.0.0.1');
+    baseUrl = await app.getUrl();
     barrier = moduleRef.get(BotFriendMutationBarrierService);
     snapshotService = moduleRef.get(BotFriendSnapshotService);
     identityMatcher = moduleRef.get(CabinetIdentityMatcherService);
@@ -166,7 +167,6 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
   });
 
   it('freezes claim-evictions and background prepare, while interactive prepare waits and succeeds after unfreeze', async () => {
-    const httpServer = app.getHttpServer() as App;
     const now = new Date();
     const bgJobId = randomUUID();
     const fgJobId = randomUUID();
@@ -217,7 +217,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     }
 
     // 1. Acquire scan freeze via real worker HTTP endpoint
-    const freezeRes = await request(httpServer)
+    const freezeRes = await request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-freeze`)
       .send({ holderId: 'holder-1', ttlMs: 10_000 })
       .expect(200);
@@ -228,7 +228,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     });
 
     // 2. claim-evictions immediately yields empty array while frozen
-    const evictRes = await request(httpServer)
+    const evictRes = await request(baseUrl)
       .post(
         `/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/claim-evictions`,
       )
@@ -239,7 +239,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     expect(evictRes.body).toEqual({ evictFriendCodes: [] });
 
     // 3. Background prepare fails fast with 409/503 bot_assignment_busy without calling SDGB addRival
-    const bgRes = await request(httpServer)
+    const bgRes = await request(baseUrl)
       .post(`/api/v1/workers/dxnet/jobs/${bgJobId}/prepare-cabinet-friendship`)
       .send({
         execution: {
@@ -254,7 +254,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
 
     // 4. Interactive prepare waits briefly and completes cleanly once unfreeze arrives
     let fgDone = false;
-    const fgPromise = request(httpServer)
+    const fgPromise = request(baseUrl)
       .post(`/api/v1/workers/dxnet/jobs/${fgJobId}/prepare-cabinet-friendship`)
       .send({
         execution: {
@@ -271,7 +271,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     await new Promise((r) => setTimeout(r, 120));
     expect(fgDone).toBe(false);
 
-    const unfreezeRes = await request(httpServer)
+    const unfreezeRes = await request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-unfreeze`)
       .send({ holderId: 'holder-1' })
       .expect(200);
@@ -284,7 +284,6 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
   });
 
   it('waits for an in-flight addRival to drain before returning scan-freeze drained=true while rejecting new background prepares', async () => {
-    const httpServer = app.getHttpServer() as App;
     const now = new Date();
     const slowJobId = randomUUID();
     const secondBgJobId = randomUUID();
@@ -347,7 +346,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
       await gatePromise;
     };
 
-    const slowPreparePromise = request(httpServer)
+    const slowPreparePromise = request(baseUrl)
       .post(
         `/api/v1/workers/dxnet/jobs/${slowJobId}/prepare-cabinet-friendship`,
       )
@@ -365,7 +364,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
 
     // Start scan-freeze while addRival is still in-flight; it must block until drained.
     let freezeDone = false;
-    const freezePromise = request(httpServer)
+    const freezePromise = request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-freeze`)
       .send({ holderId: 'holder-drain', ttlMs: 10_000, drainTimeoutMs: 5_000 })
       .then((res) => {
@@ -377,7 +376,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     expect(freezeDone).toBe(false);
 
     // New background prepare during drain must fail fast with bot_assignment_busy.
-    const secondBgRes = await request(httpServer)
+    const secondBgRes = await request(baseUrl)
       .post(
         `/api/v1/workers/dxnet/jobs/${secondBgJobId}/prepare-cabinet-friendship`,
       )
@@ -409,7 +408,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
       inFlightRemaining: 0,
     });
 
-    await request(httpServer)
+    await request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-unfreeze`)
       .send({ holderId: 'holder-drain' })
       .expect(200);
@@ -418,7 +417,6 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
   });
 
   it('survives a 20-way concurrent race on real Redis + PG with zero 500s, serial freeze ownership, and zero leaked counters', async () => {
-    const httpServer = app.getHttpServer() as App;
     const now = new Date();
     const bgIds: string[] = [];
     const fgIds: string[] = [];
@@ -479,7 +477,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     waitHook = () => new Promise((r) => setTimeout(r, 25));
 
     const timeline: string[] = [];
-    const holder1Promise = request(httpServer)
+    const holder1Promise = request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-freeze`)
       .send({ holderId: 'holder-1', ttlMs: 2_000, waitTimeoutMs: 5_000 })
       .then((res) => {
@@ -488,7 +486,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
         );
         return res;
       });
-    const holder2Promise = request(httpServer)
+    const holder2Promise = request(baseUrl)
       .post(`/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/scan-freeze`)
       .send({ holderId: 'holder-2', ttlMs: 2_000, waitTimeoutMs: 5_000 })
       .then((res) => {
@@ -507,7 +505,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
     }, 300);
 
     const bgPromises = bgIds.map((id) =>
-      request(httpServer)
+      request(baseUrl)
         .post(`/api/v1/workers/dxnet/jobs/${id}/prepare-cabinet-friendship`)
         .send({
           execution: {
@@ -518,7 +516,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
         }),
     );
     const fgPromises = fgIds.map((id) =>
-      request(httpServer)
+      request(baseUrl)
         .post(`/api/v1/workers/dxnet/jobs/${id}/prepare-cabinet-friendship`)
         .send({
           execution: {
@@ -529,7 +527,7 @@ describe('Friend Scan Freeze real PG + Redis E2E', () => {
         }),
     );
     const evictPromises = Array.from({ length: 6 }, (_, i) =>
-      request(httpServer)
+      request(baseUrl)
         .post(
           `/api/v1/workers/dxnet/bots/${BOT_CODE}/friendships/claim-evictions`,
         )
