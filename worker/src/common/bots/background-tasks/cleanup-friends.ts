@@ -60,6 +60,12 @@ export async function runCleanup(manager: BotManager): Promise<void> {
   if (manager.isUpstreamMaintenanceActive()) {
     return;
   }
+  if (manager.isFriendScanFrozen()) {
+    console.log(
+      "[CleanupService] Friend scan freeze active; yielding cleanup cycle",
+    );
+    return;
+  }
 
   cleanupRunning = true;
   console.log("[CleanupService] Starting cleanup...");
@@ -67,7 +73,11 @@ export async function runCleanup(manager: BotManager): Promise<void> {
   try {
     const cachedFriendCount =
       manager.friendListSnapshots.getEffectiveFriendCount();
-    await cleanupForBot(bot, { cachedFriendCount });
+    await cleanupForBot(bot, {
+      cachedFriendCount,
+      shouldYield: () => manager.isFriendScanFrozen(),
+      trackRemoveFriend: (fn) => manager.runTrackedRemoveFriend(fn),
+    });
     console.log("[CleanupService] Cleanup completed");
   } catch (err) {
     if (err instanceof DxnetMaintenanceError) {
@@ -84,6 +94,8 @@ export async function runCleanup(manager: BotManager): Promise<void> {
 
 export interface CleanupForBotOptions {
   cachedFriendCount?: number;
+  shouldYield?: () => boolean;
+  trackRemoveFriend?: <T>(fn: () => Promise<T>) => Promise<T>;
   getActiveFriendCodes?: (botFriendCode: string) => Promise<string[]>;
   claimFriendshipEvictions?: (
     botFriendCode: string,
@@ -215,12 +227,37 @@ export async function cleanupForBot(
           );
         }
 
-        for (const friendCode of friendsToRemove) {
+        let removedCount = 0;
+        const shouldYield = options.shouldYield;
+        const trackRemoveFriend =
+          options.trackRemoveFriend ?? (<T>(fn: () => Promise<T>) => fn());
+        for (let idx = 0; idx < friendsToRemove.length; idx++) {
+          if (shouldYield?.()) {
+            const remaining = friendsToRemove.slice(idx);
+            console.log(
+              `[CleanupService] Bot ${botFriendCode} yielding eviction loop for friend scan freeze; rolling back ${remaining.length} remaining friendships`,
+            );
+            for (const remainingCode of remaining) {
+              try {
+                await reportPoolEviction(botFriendCode, remainingCode, false);
+              } catch (err) {
+                console.warn(
+                  `[CleanupService] Failed to roll back yielded eviction for ${remainingCode}:`,
+                  err,
+                );
+              }
+            }
+            break;
+          }
+          const friendCode = friendsToRemove[idx];
           let removed = false;
           try {
             console.log(`[CleanupService] Removing friend ${friendCode}`);
-            await client.friends.removeFriend(friendCode);
+            await trackRemoveFriend(() =>
+              client.friends.removeFriend(friendCode),
+            );
             removed = true;
+            removedCount += 1;
           } catch (err) {
             console.error(
               `[CleanupService] Failed to remove friend ${friendCode}:`,
@@ -238,7 +275,7 @@ export async function cleanupForBot(
         }
 
         console.log(
-          `[CleanupService] Bot ${botFriendCode} cleanup done: canceled ${requestsToCancel.length} sent requests, blocked ${requestsToBlock.length} accept requests, removed ${friendsToRemove.length} friends`,
+          `[CleanupService] Bot ${botFriendCode} cleanup done: canceled ${requestsToCancel.length} sent requests, blocked ${requestsToBlock.length} accept requests, removed ${removedCount} friends`,
         );
       },
     );

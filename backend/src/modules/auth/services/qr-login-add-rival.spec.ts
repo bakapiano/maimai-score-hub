@@ -1,3 +1,4 @@
+/* eslint-disable max-lines-per-function */
 import { QrLoginService } from './qr-login.service';
 
 const NOW = new Date();
@@ -215,5 +216,132 @@ describe('QrLoginService addRival (0, 0) already-friend vs 100-friend-limit', ()
       'failed',
       'cabinet_friend_limit_reached',
     );
+  });
+
+  it('matches directly from job.result.friends even when global snapshot is stale (partial-scrape fix)', async () => {
+    const attempt = makeAttempt({
+      id: 'attempt-result-friends',
+      purpose: 'cabinet_binding',
+      ownerUserId: '507f1f77bcf86cd799439011',
+      expectedFriendCode: '223692109830390',
+      dxnetJobId: 'job-result-friends',
+      createdAt: new Date('2027-01-02T08:47:37.000Z'),
+    });
+    const stalePreScanTs = new Date('2027-01-02T08:46:36.000Z');
+    const resolveAttemptFromFriends = jest.fn(() =>
+      Promise.resolve({
+        kind: 'found' as const,
+        friendCode: '223692109830390',
+        botFriendCode: '336560109012350',
+      }),
+    );
+    const resolveAttemptSnapshot = jest.fn(() =>
+      Promise.resolve({
+        kind: 'failed' as const,
+        error: 'should not be called when result.friends matches',
+      }),
+    );
+    const { pg, updateSetMock } = makePgMock([[attempt], [attempt]]);
+    const metrics = {
+      recordCabinetBind: jest.fn(),
+      recordAuthRegister: jest.fn(),
+    };
+    const service = new QrLoginService(
+      {} as never,
+      {
+        bindCabinetUserIdIfUnbound: jest.fn(() => Promise.resolve(true)),
+      } as never,
+      {
+        resolveAttemptFromFriends,
+        resolveAttemptSnapshot,
+      } as never,
+      {} as never,
+      pg as never,
+      {
+        getWorker: jest.fn(() =>
+          Promise.resolve({
+            id: 'job-result-friends',
+            status: 'completed',
+            botUserFriendCode: '336560109012350',
+            cabinetFriendshipStatus: 'ready',
+            result: {
+              friendCount: 53,
+              isComplete: false,
+              friendsUpdatedAt: stalePreScanTs.toISOString(),
+              friends: [
+                {
+                  friendCode: '223692109830390',
+                  userName: 'PLAYER',
+                  rating: 15000,
+                  awakeningCount: 100,
+                },
+              ],
+            },
+            updatedAt: new Date('2027-01-02T08:47:49.000Z').toISOString(),
+          }),
+        ),
+      } as never,
+      {
+        run: jest.fn(
+          (
+            _opts: unknown,
+            fn: (ctx: {
+              signal: AbortSignal;
+              assertActive: jest.Mock;
+            }) => Promise<unknown>,
+          ) =>
+            fn({
+              signal: new AbortController().signal,
+              assertActive: jest.fn(),
+            }).then((value: unknown) => ({ acquired: true, value })),
+        ),
+      } as never,
+      metrics as never,
+    );
+
+    await (
+      service as unknown as { runClaimAttemptReconcile(): Promise<void> }
+    ).runClaimAttemptReconcile();
+
+    expect(resolveAttemptFromFriends).toHaveBeenCalledWith(attempt, [
+      {
+        friendCode: '223692109830390',
+        userName: 'PLAYER',
+        rating: 15000,
+        awakeningCount: 100,
+      },
+    ]);
+    expect(resolveAttemptSnapshot).not.toHaveBeenCalled();
+    expect(updateSetMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'matched',
+        resolvedFriendCode: '223692109830390',
+      }),
+    );
+    expect(metrics.recordCabinetBind).toHaveBeenCalledWith('success');
+  });
+
+  it('clamps claimSnapshotFreshAfter so pre-scan timestamps can never satisfy matching', () => {
+    const { service } = makeReconcileHarness({
+      attempt: makeAttempt(),
+      job: {},
+    });
+    const attemptCreatedAt = new Date('2027-01-02T08:47:37.000Z');
+    const preScanTs = new Date('2027-01-02T08:46:36.000Z');
+    const clamped = (
+      service as unknown as {
+        claimSnapshotFreshAfter(
+          job: Record<string, unknown>,
+          attemptCreatedAt: Date,
+        ): Date;
+      }
+    ).claimSnapshotFreshAfter(
+      {
+        result: { friendsUpdatedAt: preScanTs.toISOString() },
+        updatedAt: '2027-01-02T08:47:49.000Z',
+      },
+      attemptCreatedAt,
+    );
+    expect(clamped.getTime()).toBe(attemptCreatedAt.getTime());
   });
 });

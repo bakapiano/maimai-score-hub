@@ -7,6 +7,10 @@ import {
   ClaimFriendshipEvictionsResponseSchema,
   CompleteFriendshipEvictionBodySchema,
   CompleteFriendshipEvictionResponseSchema,
+  AcquireFriendScanFreezeBodySchema,
+  AcquireFriendScanFreezeResponseSchema,
+  ReleaseFriendScanFreezeBodySchema,
+  ReleaseFriendScanFreezeResponseSchema,
   JobByFriendCodeActiveResponseSchema,
   JobCreateBodySchema,
   JobCreateResponseSchema,
@@ -135,6 +139,24 @@ export const jobContract = c.router({
     body: CompleteFriendshipEvictionBodySchema,
     responses: {
       200: CompleteFriendshipEvictionResponseSchema,
+    },
+  },
+  acquireFriendScanFreeze: {
+    method: "POST",
+    path: "/workers/dxnet/bots/:botUserFriendCode/friendships/scan-freeze",
+    pathParams: z.object({ botUserFriendCode: z.string() }),
+    body: AcquireFriendScanFreezeBodySchema,
+    responses: {
+      200: AcquireFriendScanFreezeResponseSchema,
+    },
+  },
+  releaseFriendScanFreeze: {
+    method: "POST",
+    path: "/workers/dxnet/bots/:botUserFriendCode/friendships/scan-unfreeze",
+    pathParams: z.object({ botUserFriendCode: z.string() }),
+    body: ReleaseFriendScanFreezeBodySchema,
+    responses: {
+      200: ReleaseFriendScanFreezeResponseSchema,
     },
   },
   getTempCache: {

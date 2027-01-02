@@ -25,6 +25,7 @@ import {
   type JobRow,
   type NewJobRow,
 } from '../../../common/pg/schema';
+import { BotFriendMutationBarrierService } from '../../bots/services/bot-friend-mutation-barrier.service';
 import { BotFriendshipPoolService } from '../../bots/services/bot-friendship-pool.service';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { SdgbJobDispatcher } from '../../sdgb-worker/services/sdgb-job.dispatcher';
@@ -46,6 +47,8 @@ export class DxnetCabinetPreparationService {
     private readonly sdgb: SdgbJobDispatcher,
     @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
     @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
+    @Optional()
+    private readonly friendMutationBarrier?: BotFriendMutationBarrierService,
   ) {}
 
   async prepare(jobId: string, body: PrepareCabinetFriendshipBody) {
@@ -152,59 +155,70 @@ export class DxnetCabinetPreparationService {
           return { status: 'ready' };
         }
       }
-      if (input.expectedFriendCode && this.friendshipPool) {
-        const leaseResult = await this.friendshipPool
-          .acquireLease({
-            jobId: job.id,
-            botFriendCode: input.botFriendCode,
-            userFriendCode: input.expectedFriendCode,
-            kind: 'cabinet_temp',
-            targetState: 'adding',
-            leaseExpiresAt: job.deadlineAt ?? undefined,
-          })
-          .catch(() => ({ acquired: true, blockedByEviction: false }));
-        if (!leaseResult.acquired) {
-          throw new DxnetBotAssignmentBusyException(
-            'Bot friendship eviction is in progress; deferring addRival',
-          );
+      const lane =
+        job.routing?.lane === 'background' ? 'background' : 'interactive';
+      const executeWithLeaseAndAddRival = async () => {
+        if (input.expectedFriendCode && this.friendshipPool) {
+          const leaseResult = await this.friendshipPool
+            .acquireLease({
+              jobId: job.id,
+              botFriendCode: input.botFriendCode,
+              userFriendCode: input.expectedFriendCode,
+              kind: 'cabinet_temp',
+              targetState: 'adding',
+              leaseExpiresAt: job.deadlineAt ?? undefined,
+            })
+            .catch(() => ({ acquired: true, blockedByEviction: false }));
+          if (!leaseResult.acquired) {
+            throw new DxnetBotAssignmentBusyException(
+              'Bot friendship eviction is in progress; deferring addRival',
+            );
+          }
         }
-      }
-      const idempotencyKey = this.addRivalIdempotencyKey(
-        job.id,
-        input.execution.deliveryEpoch,
-        input.botFriendCode,
-        input.force,
-      );
-      const sdgbJobId = await this.enqueueOrReuseAddRival(
-        job,
-        input.execution,
-        input.botFriendCode,
-        input.botCabinetUserId,
-        input.targetCabinetUserId,
-        input.force,
-      );
-      const runningPatch = JSON.stringify({
-        status: 'running',
-        sdgbJobId,
-        lastError: null,
-      });
-      const [running] = await this.pg.db
-        .update(jobs)
-        .set({
-          cabinetFriendship:
-            sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${runningPatch}::jsonb` as unknown as JobCabinetFriendship,
-          updatedAt: new Date(),
-        })
-        .where(this.executionFilter(job, input.execution))
-        .returning();
-      if (!running) {
-        throw new ConflictException({ code: 'stale_execution' });
-      }
-      job = running;
-      const terminal = await this.sdgb.waitForTerminal(sdgbJobId, {
-        timeoutMs: 90_000,
-        idempotencyKey,
-      });
+        const idempotencyKey = this.addRivalIdempotencyKey(
+          job.id,
+          input.execution.deliveryEpoch,
+          input.botFriendCode,
+          input.force,
+        );
+        const sdgbJobId = await this.enqueueOrReuseAddRival(
+          job,
+          input.execution,
+          input.botFriendCode,
+          input.botCabinetUserId,
+          input.targetCabinetUserId,
+          input.force,
+        );
+        const runningPatch = JSON.stringify({
+          status: 'running',
+          sdgbJobId,
+          lastError: null,
+        });
+        const [running] = await this.pg.db
+          .update(jobs)
+          .set({
+            cabinetFriendship:
+              sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${runningPatch}::jsonb` as unknown as JobCabinetFriendship,
+            updatedAt: new Date(),
+          })
+          .where(this.executionFilter(job, input.execution))
+          .returning();
+        if (!running) {
+          throw new ConflictException({ code: 'stale_execution' });
+        }
+        job = running;
+        return this.sdgb.waitForTerminal(sdgbJobId, {
+          timeoutMs: 90_000,
+          idempotencyKey,
+        });
+      };
+      const terminal = this.friendMutationBarrier
+        ? await this.friendMutationBarrier.runWithMutationSlot(
+            input.botFriendCode,
+            lane,
+            executeWithLeaseAndAddRival,
+          )
+        : await executeWithLeaseAndAddRival();
       return this.applyTerminal(
         job,
         input.execution,

@@ -259,6 +259,27 @@ export const CompleteFriendshipEvictionBodySchema = z.object({
   succeeded: z.boolean(),
 });
 
+export const AcquireFriendScanFreezeBodySchema = z.object({
+  holderId: z.string().min(1).max(128),
+  ttlMs: z.number().int().min(1000).max(30000).optional(),
+  waitTimeoutMs: z.number().int().min(0).max(30000).optional(),
+  drainTimeoutMs: z.number().int().min(0).max(10000).optional(),
+});
+
+export const AcquireFriendScanFreezeResponseSchema = z.object({
+  acquired: z.boolean(),
+  drained: z.boolean(),
+  inFlightRemaining: z.number().int().nonnegative(),
+});
+
+export const ReleaseFriendScanFreezeBodySchema = z.object({
+  holderId: z.string().min(1).max(128),
+});
+
+export const ReleaseFriendScanFreezeResponseSchema = z.object({
+  released: z.boolean(),
+});
+
 export const CompleteFriendshipEvictionResponseSchema = z.object({
   ok: z.boolean(),
 });
@@ -332,5 +353,17 @@ export type CompleteFriendshipEvictionBody = z.infer<
 >;
 export type CompleteFriendshipEvictionResponse = z.infer<
   typeof CompleteFriendshipEvictionResponseSchema
+>;
+export type AcquireFriendScanFreezeBody = z.infer<
+  typeof AcquireFriendScanFreezeBodySchema
+>;
+export type AcquireFriendScanFreezeResponse = z.infer<
+  typeof AcquireFriendScanFreezeResponseSchema
+>;
+export type ReleaseFriendScanFreezeBody = z.infer<
+  typeof ReleaseFriendScanFreezeBodySchema
+>;
+export type ReleaseFriendScanFreezeResponse = z.infer<
+  typeof ReleaseFriendScanFreezeResponseSchema
 >;
 export type JobRecentStats = z.infer<typeof JobRecentStatsSchema>;

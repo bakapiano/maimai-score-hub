@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 
 import {
@@ -11,6 +11,7 @@ import {
 import { PgService } from '../../../common/pg/pg.service';
 import { musics, qrLoginAttempts, users } from '../../../common/pg/schema';
 import { getRating } from '../../../common/rating';
+import { BotFriendMutationBarrierService } from '../../bots/services/bot-friend-mutation-barrier.service';
 import {
   BotFriendSnapshotService,
   type BotFriendRow,
@@ -69,6 +70,8 @@ export class CabinetIdentityMatcherService {
     private readonly jobs: JobService,
     private readonly pg: PgService,
     private readonly routingControl: DxnetRoutingControlService,
+    @Optional()
+    private readonly friendMutationBarrier?: BotFriendMutationBarrierService,
   ) {}
 
   async isClaimIdentityEnabled(): Promise<boolean> {
@@ -218,6 +221,44 @@ export class CabinetIdentityMatcherService {
     }
   }
 
+  async resolveAttemptFromFriends(
+    attempt: QrIdentityAttempt,
+    friends: ReadonlyArray<BotFriendRow>,
+  ): Promise<
+    | { kind: 'found'; friendCode: string; botFriendCode: string }
+    | { kind: 'failed'; error: string }
+  > {
+    if (
+      !attempt.botUserFriendCode ||
+      !attempt.rivalName ||
+      attempt.computedRating === null
+    ) {
+      return {
+        kind: 'failed',
+        error: '二维码匹配上下文不完整',
+      };
+    }
+    try {
+      return {
+        kind: 'found',
+        friendCode: await this.findUniqueFriendCode(friends, {
+          cabinetUserId: attempt.cabinetUserId,
+          rivalName: attempt.rivalName,
+          rating: attempt.computedRating,
+          totalAwake: attempt.expectedAwakeningCount ?? null,
+          ratingSource: attempt.ratingSource ?? 'computed_b50',
+          beforeFriendCodes: attempt.beforeFriendCodes ?? null,
+        }),
+        botFriendCode: attempt.botUserFriendCode,
+      };
+    } catch (error) {
+      return {
+        kind: 'failed',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
   async prepare(scan: CabinetIdentityScan): Promise<PreparedCabinetIdentity> {
     const identity = await this.prepareIdentity(scan);
 
@@ -261,17 +302,25 @@ export class CabinetIdentityMatcherService {
         : null;
 
       await options.onStage?.('adding_rival');
-      const rival = await this.sdgb.addRival(
-        {
-          botCabinetUserId: identity.bot.cabinetUserId,
-          targetCabinetUserId: identity.cabinetUserId,
-        },
-        {
-          tag: `${options.tagPrefix}-add:${identity.cabinetUserId}`,
-          timeoutMs: 60_000,
-          priority: DXNET_PRIORITY.immediate,
-        },
-      );
+      const runAddRival = () =>
+        this.sdgb.addRival(
+          {
+            botCabinetUserId: identity.bot.cabinetUserId,
+            targetCabinetUserId: identity.cabinetUserId,
+          },
+          {
+            tag: `${options.tagPrefix}-add:${identity.cabinetUserId}`,
+            timeoutMs: 60_000,
+            priority: DXNET_PRIORITY.immediate,
+          },
+        );
+      const rival = this.friendMutationBarrier
+        ? await this.friendMutationBarrier.runWithMutationSlot(
+            identity.bot.friendCode,
+            'interactive',
+            runAddRival,
+          )
+        : await runAddRival();
       this.logger.log(
         `${options.context} addRival rc1=${rival.returnCode1} rc2=${rival.returnCode2}`,
       );

@@ -27,6 +27,7 @@ import {
   CabinetIdentityMatcherService,
   type PreparedCabinetIdentity,
 } from './cabinet-identity-matcher.service';
+import type { BotFriendRow } from '../../bots/services/bot-friend-snapshot.service';
 import { AuthService } from './auth.service';
 import type { SessionMeta } from './auth-session.service';
 import { JobService } from '../../job/services/job.service';
@@ -718,11 +719,37 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     if (!current || !ACTIVE_ATTEMPT_STATUSES.includes(current.status)) {
       return;
     }
-    const freshAfter = this.claimSnapshotFreshAfter(job);
-    const resolved = await this.identityMatcher.resolveAttemptSnapshot(
-      current,
-      freshAfter,
-    );
+    const freshAfter = this.claimSnapshotFreshAfter(job, current.createdAt);
+    const resultFriends = extractJobResultFriends(job);
+    let resolved:
+      | { kind: 'waiting' }
+      | { kind: 'found'; friendCode: string; botFriendCode: string }
+      | { kind: 'failed'; error: string };
+    if (resultFriends && resultFriends.length > 0) {
+      resolved = await this.identityMatcher.resolveAttemptFromFriends(
+        current,
+        resultFriends,
+      );
+      if (
+        resolved.kind === 'failed' &&
+        isJobResultIncomplete(job) &&
+        typeof this.identityMatcher.resolveAttemptSnapshot === 'function'
+      ) {
+        const snapshotResolved =
+          await this.identityMatcher.resolveAttemptSnapshot(
+            current,
+            freshAfter,
+          );
+        if (snapshotResolved.kind === 'found') {
+          resolved = snapshotResolved;
+        }
+      }
+    } else {
+      resolved = await this.identityMatcher.resolveAttemptSnapshot(
+        current,
+        freshAfter,
+      );
+    }
     if (resolved.kind === 'waiting') {
       const snapshotWaitStartedAt = Math.max(
         freshAfter.getTime(),
@@ -777,16 +804,25 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
     return row?.cf?.returnCode1 === 0 && row?.cf?.returnCode2 === 0;
   }
 
-  private claimSnapshotFreshAfter(job: WorkerJobView): Date {
+  private claimSnapshotFreshAfter(
+    job: WorkerJobView,
+    attemptCreatedAt?: Date | string | null,
+  ): Date {
     const refreshTimestamp =
       job.result && typeof job.result === 'object'
         ? (job.result as { friendsUpdatedAt?: unknown }).friendsUpdatedAt
         : null;
     const parsed =
       typeof refreshTimestamp === 'string' ? new Date(refreshTimestamp) : null;
-    return parsed && Number.isFinite(parsed.getTime())
-      ? parsed
-      : new Date(job.updatedAt);
+    const candidateMs =
+      parsed && Number.isFinite(parsed.getTime())
+        ? parsed.getTime()
+        : new Date(job.updatedAt).getTime();
+    const attemptMs = attemptCreatedAt
+      ? new Date(attemptCreatedAt).getTime()
+      : 0;
+    const floorMs = Number.isFinite(attemptMs) ? attemptMs : 0;
+    return new Date(Math.max(candidateMs, floorMs));
   }
 
   private async completeResolvedClaim(
@@ -878,4 +914,45 @@ export class QrLoginService implements OnModuleInit, OnModuleDestroy {
       ),
     ];
   }
+}
+
+function extractJobResultFriends(job: WorkerJobView): BotFriendRow[] | null {
+  if (!job.result || typeof job.result !== 'object') {
+    return null;
+  }
+  const rawFriends = (job.result as { friends?: unknown }).friends;
+  if (!Array.isArray(rawFriends)) {
+    return null;
+  }
+  const out: BotFriendRow[] = [];
+  for (const item of rawFriends) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    if (typeof row.friendCode !== 'string' || !row.friendCode.trim()) {
+      continue;
+    }
+    out.push({
+      friendCode: row.friendCode.trim(),
+      userName: typeof row.userName === 'string' ? row.userName : null,
+      rating:
+        typeof row.rating === 'number' && Number.isFinite(row.rating)
+          ? row.rating
+          : null,
+      awakeningCount:
+        typeof row.awakeningCount === 'number' &&
+        Number.isFinite(row.awakeningCount)
+          ? row.awakeningCount
+          : null,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+function isJobResultIncomplete(job: WorkerJobView): boolean {
+  if (!job.result || typeof job.result !== 'object') {
+    return false;
+  }
+  return (job.result as { isComplete?: unknown }).isComplete === false;
 }
