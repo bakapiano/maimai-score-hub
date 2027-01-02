@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { providerDefault } from '../prober-export.types';
 import {
   classifyProberExportError,
+  isValidProberImportToken,
   ProberExportService,
 } from './prober-export.service';
 
@@ -236,7 +237,7 @@ describe('ProberExportService', () => {
         'prober.export.v1.auto',
         expect.any(Uint8Array),
         expect.objectContaining({
-          msgID: expect.stringMatching(/^auto-export-[0-9a-f]+$/),
+          msgID: expect.stringMatching(/^auto-export-[0-9a-f]+-v5$/),
         }),
       );
       expect(
@@ -1118,5 +1119,228 @@ describe('ProberExportService', () => {
         expect(classifyProberExportError(invalidToken, message)).toBe(expected);
       },
     );
+  });
+
+  describe('PR 1 dedup, self-recheck, 404 backoff, and token validation', () => {
+    it('generates distinct JetStream msgIDs across scoreVersion updates', async () => {
+      const { service, selectQueue, users, publish } = createHarness();
+      users.findByFriendCode.mockResolvedValue({
+        id: 'u-1',
+        divingFishImportToken: 'df-tok',
+        lxnsImportToken: null,
+      });
+      selectQueue.push(
+        [
+          makeState({
+            friendCode: 'fc-ver',
+            ownerUserId: 'u-1',
+            divingFishEnabled: true,
+          }),
+        ],
+        [
+          makeState({
+            friendCode: 'fc-ver',
+            ownerUserId: 'u-1',
+            divingFishEnabled: true,
+          }),
+        ],
+      );
+
+      await service.ensureAutoExportWake('fc-ver', 554);
+      await service.ensureAutoExportWake('fc-ver', 555);
+
+      expect(publish).toHaveBeenCalledTimes(2);
+      const id1 = publish.mock.calls[0][2].msgID as string;
+      const id2 = publish.mock.calls[1][2].msgID as string;
+      expect(id1).toMatch(/^auto-export-[0-9a-f]+-v554$/);
+      expect(id2).toMatch(/^auto-export-[0-9a-f]+-v555$/);
+      expect(id1).not.toBe(id2);
+    });
+
+    it('re-wakes auto-export in self-recheck when a newer scoreVersion arrived during export', async () => {
+      const {
+        service,
+        db,
+        selectQueue,
+        insertQueue,
+        updateQueue,
+        users,
+        syncs,
+        publish,
+      } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-recheck',
+        ownerUserId: 'u-1',
+        divingFishEnabled: true,
+        divingFishLastSuccessVersion: 1,
+      });
+      users.findByFriendCode.mockResolvedValue({
+        id: 'u-1',
+        divingFishImportToken: 'df-tok',
+        lxnsImportToken: null,
+      });
+      syncs.getCurrentExportSnapshot.mockResolvedValue({
+        syncId: 's-1',
+        friendCode: 'fc-recheck',
+        scoreVersion: 2,
+        scores: [],
+      });
+      syncs.exportSnapshotToDivingFish.mockResolvedValue({
+        status: 200,
+        exported: 1,
+      });
+      syncs.getExportVersions.mockResolvedValue([
+        { friendCode: 'fc-recheck', syncId: 's-2', scoreVersion: 3 },
+      ]);
+      insertQueue.push([
+        {
+          id: 'job-recheck',
+          kind: 'auto',
+          trigger: 'auto_latest',
+          friendCode: 'fc-recheck',
+          syncId: 's-1',
+          targets: ['divingFish'],
+          status: 'processing',
+          attempts: 1,
+          result: null,
+          error: null,
+          completedAt: null,
+          createdAt: new Date(),
+        },
+      ]);
+      const claimTokenCapture: { value: string | null } = { value: null };
+      db.update.mockImplementationOnce(() => {
+        const b = makeUpdateBuilder([state]);
+        b.set.mockImplementation((val: { claimToken?: string }) => {
+          claimTokenCapture.value = val.claimToken ?? null;
+          return b;
+        });
+        return b;
+      });
+      // verifyTargetStillActive (before loop) + ensureStateFromUser (mocked upload skips beforeRequest)
+      selectQueue.length = 0;
+      db.select
+        .mockImplementationOnce(() =>
+          makeSelectBuilder([
+            { claimToken: claimTokenCapture.value, providers: state.providers },
+          ]),
+        )
+        .mockImplementationOnce(() => makeSelectBuilder([{ ...state }]));
+      // updateQueue:
+      // 1: markProvidersProcessing
+      // 2: publishStateResult
+      // 3: completeAttempt
+      // 4: releaseClaim
+      updateQueue.push(
+        [state],
+        [{ friendCode: 'fc-recheck', providers: state.providers }],
+        [
+          {
+            id: 'job-recheck',
+            kind: 'auto',
+            trigger: 'auto_latest',
+            friendCode: 'fc-recheck',
+            syncId: 's-1',
+            targets: ['divingFish'],
+            status: 'completed',
+            attempts: 1,
+            result: {},
+            error: null,
+            completedAt: new Date(),
+            createdAt: new Date(),
+          },
+        ],
+        [],
+      );
+      const lease = {
+        signal: new AbortController().signal,
+        assertActive: jest.fn(),
+      };
+      await (service as any).processUnderLease(
+        { kind: 'auto', friendCode: 'fc-recheck' },
+        lease,
+      );
+
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish.mock.calls[0][2].msgID).toMatch(
+        /^auto-export-[0-9a-f]+-v3$/,
+      );
+    });
+
+    it('backs off LXNS 404 failures for ~24h instead of 1m', async () => {
+      const { service, updateBuilders, updateQueue } = createHarness();
+      const state = makeState({
+        friendCode: 'fc-404',
+        lxnsEnabled: true,
+        divingFishEnabled: false,
+      });
+      updateQueue.push([{ friendCode: 'fc-404', providers: state.providers }]);
+      const beforeMs = Date.now();
+      await (service as any).publishStateResult({
+        friendCode: 'fc-404',
+        claimToken: 'tok',
+        scoreVersion: 10,
+        executions: new Map([
+          [
+            'lxns',
+            {
+              invalidToken: false,
+              result: {
+                status: 'failed',
+                message: 'LXNS responded 404: player not found',
+              },
+            },
+          ],
+        ]),
+        providersBefore: state.providers,
+        capturedRevisions: { divingFish: 0, lxns: 0 },
+      });
+      const setArg = updateBuilders[0].set.mock.calls[0][0];
+      const dialect = new PgDialect();
+      const sqlText = dialect.sqlToQuery(setArg.providers).sql;
+      const match = dialect
+        .sqlToQuery(setArg.providers)
+        .params.find(
+          (p): p is string =>
+            typeof p === 'string' && p.includes('nextAttemptAt'),
+        );
+      expect(sqlText).toContain('jsonb_set');
+      expect(match).toBeDefined();
+      const parsed = JSON.parse(match!) as { nextAttemptAt: string };
+      const deltaMs = Date.parse(parsed.nextAttemptAt) - beforeMs;
+      expect(deltaMs).toBeGreaterThan(23 * 60 * 60_000);
+      expect(deltaMs).toBeLessThan(25 * 60 * 60_000);
+    });
+
+    it('rejects non-ASCII prober import tokens and clears them safely', async () => {
+      expect(isValidProberImportToken('abc-123_XYZ.99')).toBe(true);
+      expect(isValidProberImportToken('提示文字abc')).toBe(false);
+      expect(isValidProberImportToken('abc def')).toBe(false);
+
+      const { service, users, syncs } = createHarness();
+      const res = await (service as any).exportTarget(
+        {
+          syncId: 's-1',
+          friendCode: '450340159843061',
+          scoreVersion: 1,
+          scores: [],
+        },
+        'lxns',
+        {
+          id: 'u-bad',
+          lxnsImportToken: '请填写 Token',
+        },
+        new AbortController().signal,
+      );
+
+      expect(syncs.exportSnapshotToLxns).not.toHaveBeenCalled();
+      expect(users.clearProberImportToken).toHaveBeenCalledWith(
+        '450340159843061',
+        'lxns',
+        '请填写 Token',
+      );
+      expect(res.invalidToken).toBe(true);
+      expect(res.result.status).toBe('failed');
+    });
   });
 });

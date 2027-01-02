@@ -2317,6 +2317,7 @@ export class JobService implements OnModuleInit {
     committed: boolean;
     shouldWakeExport: boolean;
     hasUnresolvedCharts: boolean;
+    scoreVersion: number | null;
   }> {
     if (
       updated.status !== 'completed' ||
@@ -2328,6 +2329,7 @@ export class JobService implements OnModuleInit {
         committed: false,
         shouldWakeExport: false,
         hasUnresolvedCharts: false,
+        scoreVersion: null,
       };
     }
     const ownerUserId =
@@ -2350,19 +2352,33 @@ export class JobService implements OnModuleInit {
         committed: false,
         shouldWakeExport: false,
         hasUnresolvedCharts: false,
+        scoreVersion: null,
       };
     }
+    const rawVersion = (sync as { scoreVersion?: unknown }).scoreVersion;
     return {
       committed: true,
       shouldWakeExport: sync.changedChartCount > 0,
       hasUnresolvedCharts: Boolean(
         (sync as { hasUnresolvedCharts?: boolean }).hasUnresolvedCharts,
       ),
+      scoreVersion:
+        typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+          ? rawVersion
+          : null,
     };
   }
 
-  private scheduleAutoExportWake(friendCode: string, jobId: string): void {
-    this.proberExports.ensureAutoExportWake(friendCode).catch((err: Error) => {
+  private scheduleAutoExportWake(
+    friendCode: string,
+    jobId: string,
+    scoreVersion?: number | null,
+  ): void {
+    const promise =
+      typeof scoreVersion === 'number' && Number.isFinite(scoreVersion)
+        ? this.proberExports.ensureAutoExportWake(friendCode, scoreVersion)
+        : this.proberExports.ensureAutoExportWake(friendCode);
+    promise.catch((err: Error) => {
       this.logger.error(
         `Failed to enqueue auto-export for job ${jobId}: ${err?.message}`,
       );
@@ -2373,13 +2389,13 @@ export class JobService implements OnModuleInit {
     updated: JobRow,
     jobId: string,
   ): Promise<boolean> {
-    const { committed, shouldWakeExport } =
+    const { committed, shouldWakeExport, scoreVersion } =
       await this.commitCompletedUpdateScore(updated);
     if (!committed) {
       return false;
     }
     if (shouldWakeExport && updated.friendCode) {
-      this.scheduleAutoExportWake(updated.friendCode, jobId);
+      this.scheduleAutoExportWake(updated.friendCode, jobId, scoreVersion);
     }
     return true;
   }

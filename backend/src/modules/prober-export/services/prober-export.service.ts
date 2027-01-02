@@ -164,6 +164,7 @@ const HARD_TIMEOUT_MS = Number(
 const ORPHAN_PROCESSING_MS = Number(
   process.env.PROBER_EXPORT_ORPHAN_PROCESSING_MS ?? 30 * 60_000,
 );
+const NOT_FOUND_404_RETRY_MS = 24 * 60 * 60_000;
 const TERMINAL_STATUSES: ProberExportStatus[] = [
   'completed',
   'partial_failed',
@@ -230,6 +231,10 @@ function isInvalidTokenError(
     return /Diving-fish responded 400/i.test(message) && /token/i.test(message);
   }
   return /LXNS responded 401/i.test(message);
+}
+
+export function isValidProberImportToken(token: string): boolean {
+  return /^[\x21-\x7E]+$/.test(token);
 }
 
 export function classifyProberExportError(
@@ -301,12 +306,17 @@ export class ProberExportService implements OnModuleInit {
     syncId: string;
     sourceJobId?: string | null;
     sourceTaskId?: string | null;
+    scoreVersion?: number | null;
   }): Promise<null> {
-    await this.ensureAutoExportWake(input.friendCode);
+    await this.ensureAutoExportWake(input.friendCode, input.scoreVersion);
     return null;
   }
 
-  async ensureAutoExportWake(friendCode: string): Promise<void> {
+  async ensureAutoExportWake(
+    friendCode: string,
+    scoreVersion?: number | null,
+    options?: { uniqueSalt?: string | null },
+  ): Promise<void> {
     if (!this.autoExportEnabled) {
       return;
     }
@@ -314,8 +324,21 @@ export class ProberExportService implements OnModuleInit {
     if (!state || !this.hasEnabledProvider(state)) {
       return;
     }
+    let resolvedVersion =
+      typeof scoreVersion === 'number' && Number.isFinite(scoreVersion)
+        ? scoreVersion
+        : null;
+    if (resolvedVersion === null) {
+      const [ver] = await this.syncs.getExportVersions([friendCode]);
+      resolvedVersion =
+        ver &&
+        typeof ver.scoreVersion === 'number' &&
+        Number.isFinite(ver.scoreVersion)
+          ? ver.scoreVersion
+          : null;
+    }
     await this.ensureQueueDelivery(
-      this.autoWakeId(friendCode),
+      this.autoWakeId(friendCode, resolvedVersion, options?.uniqueSalt),
       { kind: 'auto', friendCode },
       10,
     );
@@ -332,7 +355,9 @@ export class ProberExportService implements OnModuleInit {
       input.resetProviders ?? [],
     );
     if (state && this.hasEnabledProvider(state)) {
-      await this.ensureAutoExportWake(input.friendCode);
+      await this.ensureAutoExportWake(input.friendCode, null, {
+        uniqueSalt: String(Date.now()),
+      });
     }
   }
 
@@ -606,7 +631,7 @@ export class ProberExportService implements OnModuleInit {
       const version = byFriendCode.get(state.friendCode);
       if (version && this.stateNeedsExport(state, version.scoreVersion, now)) {
         await this.ensureQueueDelivery(
-          this.autoWakeId(state.friendCode),
+          this.autoWakeId(state.friendCode, version.scoreVersion),
           { kind: 'auto', friendCode: state.friendCode },
           10,
         );
@@ -919,13 +944,11 @@ export class ProberExportService implements OnModuleInit {
           completedJob.completedAt ?? new Date(),
         );
       }
-      if (supersededTargets.length > 0) {
-        await this.ensureAutoExportWake(data.friendCode).catch((err) => {
-          this.logger.warn(
-            `failed to reschedule auto-export after config supersede fc=${data.friendCode}: ${errorMessage(err)}`,
-          );
-        });
-      }
+      await this.recheckAutoExportAfterPublish(
+        data.friendCode,
+        snapshot.scoreVersion,
+        supersededTargets.length > 0,
+      );
       return 'done';
     } catch (error) {
       const reason = errorMessage(error);
@@ -1026,6 +1049,88 @@ export class ProberExportService implements OnModuleInit {
     return id;
   }
 
+  private async recheckAutoExportAfterPublish(
+    friendCode: string,
+    exportedScoreVersion: number,
+    configSuperseded: boolean,
+  ): Promise<void> {
+    const [latest] = await this.syncs
+      .getExportVersions([friendCode])
+      .catch(() => []);
+    if (configSuperseded) {
+      await this.ensureAutoExportWake(
+        friendCode,
+        latest?.scoreVersion ?? exportedScoreVersion,
+        { uniqueSalt: String(Date.now()) },
+      ).catch((err) => {
+        this.logger.warn(
+          `failed to reschedule auto-export after config supersede fc=${friendCode}: ${errorMessage(err)}`,
+        );
+      });
+      return;
+    }
+    if (latest && latest.scoreVersion > exportedScoreVersion) {
+      await this.ensureAutoExportWake(friendCode, latest.scoreVersion).catch(
+        (err) => {
+          this.logger.warn(
+            `failed to reschedule auto-export for newer scoreVersion fc=${friendCode} v=${latest.scoreVersion}: ${errorMessage(err)}`,
+          );
+        },
+      );
+    }
+  }
+
+  private computeNextAttemptAtIso(
+    now: Date,
+    succeeded: boolean,
+    execution: ProviderExecution,
+    failureCount: number,
+  ): string | null {
+    if (succeeded) {
+      return null;
+    }
+    if (!execution.invalidToken) {
+      const errorClass = classifyProberExportError(
+        false,
+        execution.result.message ?? '',
+      );
+      if (errorClass === 'not_found_404') {
+        return new Date(now.getTime() + NOT_FOUND_404_RETRY_MS).toISOString();
+      }
+    }
+    return this.nextRetryAt(now, failureCount).toISOString();
+  }
+
+  private async rejectNonAsciiToken(
+    friendCode: string,
+    target: ProberExportProvider,
+    provider: 'diving_fish' | 'lxns',
+    kind: 'auto' | 'manual',
+    token: string,
+  ): Promise<ProviderExecution> {
+    const cleared = await this.users.clearProberImportToken(
+      friendCode,
+      target,
+      token,
+    );
+    const tokenSuperseded = cleared === false;
+    this.metrics?.recordProberExport({
+      provider,
+      kind,
+      status: 'failed',
+      errorClass: 'invalid_token',
+      durationSeconds: 0,
+    });
+    return {
+      invalidToken: !tokenSuperseded,
+      tokenSuperseded,
+      result: {
+        status: 'failed',
+        message: '导入 Token 包含非法字符，请重新填写纯 ASCII 字符 Token',
+      },
+    };
+  }
+
   private async publishStateResult(
     input: {
       friendCode: string;
@@ -1053,6 +1158,12 @@ export class ProberExportService implements OnModuleInit {
       const failureCount = succeeded
         ? 0
         : (input.providersBefore[target].failureCount ?? 0) + 1;
+      const nextAttemptAt = this.computeNextAttemptAtIso(
+        now,
+        succeeded,
+        execution,
+        failureCount,
+      );
       const patch: Record<string, unknown> = {
         lastAttemptVersion: input.scoreVersion,
         status: succeeded ? 'idle' : 'failed',
@@ -1060,9 +1171,7 @@ export class ProberExportService implements OnModuleInit {
         error: succeeded ? null : (execution.result.message ?? 'export failed'),
         result: execution.result,
         updatedAt: now.toISOString(),
-        nextAttemptAt: succeeded
-          ? null
-          : this.nextRetryAt(now, failureCount).toISOString(),
+        nextAttemptAt,
       };
       if (execution.invalidToken) {
         patch.enabled = false;
@@ -1224,6 +1333,15 @@ export class ProberExportService implements OnModuleInit {
               : 'User missing lxnsImportToken',
         },
       };
+    }
+    if (!isValidProberImportToken(token.trim())) {
+      return this.rejectNonAsciiToken(
+        snapshot.friendCode,
+        target,
+        provider,
+        kind,
+        token,
+      );
     }
     try {
       const response =
@@ -2047,8 +2165,19 @@ export class ProberExportService implements OnModuleInit {
     };
   }
 
-  private autoWakeId(friendCode: string): string {
-    return `auto-export-${this.friendHash(friendCode)}`;
+  private autoWakeId(
+    friendCode: string,
+    scoreVersion?: number | null,
+    uniqueSalt?: string | null,
+  ): string {
+    const hash = this.friendHash(friendCode);
+    if (uniqueSalt) {
+      return `auto-export-${hash}-v${scoreVersion ?? 'any'}-${uniqueSalt}`;
+    }
+    if (typeof scoreVersion === 'number' && Number.isFinite(scoreVersion)) {
+      return `auto-export-${hash}-v${scoreVersion}`;
+    }
+    return `auto-export-${hash}-t${Math.floor(Date.now() / 10_000)}`;
   }
 
   private friendHash(friendCode: string): string {

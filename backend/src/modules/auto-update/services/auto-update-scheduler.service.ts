@@ -1291,7 +1291,13 @@ export class AutoUpdateSchedulerService
     const isNewObservedActivity =
       sync.changedChartCount > 0 || hash !== state.lastObservedRivalHash;
     if (sync.changedChartCount > 0) {
-      this.enqueueRivalAutoExport(state.friendCode);
+      const rawVersion = (sync as { scoreVersion?: unknown }).scoreVersion;
+      this.enqueueRivalAutoExport(
+        state.friendCode,
+        typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+          ? rawVersion
+          : null,
+      );
     }
     const changes: ScoreChangeDraft[] = Array.isArray(sync.changes)
       ? sync.changes
@@ -1495,9 +1501,12 @@ export class AutoUpdateSchedulerService
     };
   }
 
-  private enqueueRivalAutoExport(friendCode: string): void {
+  private enqueueRivalAutoExport(
+    friendCode: string,
+    scoreVersion?: number | null,
+  ): void {
     this.proberExports
-      .ensureAutoExportWake(friendCode)
+      .ensureAutoExportWake(friendCode, scoreVersion)
       .catch((err) =>
         this.logger.warn(
           `failed to enqueue rival auto-export fc=${friendCode}: ${
