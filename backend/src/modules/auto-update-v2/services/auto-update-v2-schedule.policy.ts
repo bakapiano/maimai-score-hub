@@ -1,5 +1,5 @@
 import { DAY_MS, HOUR_MS, MINUTE_MS } from '../auto-update-v2.config';
-import { CN_HOLIDAYS_2027 } from '../data/cn-holidays-2027';
+import { CN_HOLIDAYS_2027 } from '../cn-holidays-2027';
 
 export type ScheduleCurveKind = 'weekday' | 'holiday_weekend';
 
