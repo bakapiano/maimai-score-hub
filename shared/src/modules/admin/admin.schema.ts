@@ -19,6 +19,48 @@ export const BotStatusItemSchema = z
   })
   .passthrough();
 
+export const UpstreamChannelSchema = z.enum(["dxnet", "sdgb"]);
+export type UpstreamChannel = z.infer<typeof UpstreamChannelSchema>;
+
+export const UpstreamCircuitStateSchema = z.enum([
+  "closed",
+  "open",
+  "half_open",
+  "recovering",
+]);
+export type UpstreamCircuitState = z.infer<typeof UpstreamCircuitStateSchema>;
+
+export const BotUpstreamHealthSchema = z.object({
+  state: z.enum(["ok", "maintenance", "error"]),
+  reason: z.string().max(120).optional(),
+  observedAt: z.string().datetime().optional(),
+});
+export type BotUpstreamHealth = z.infer<typeof BotUpstreamHealthSchema>;
+
+export const UpstreamChannelStatusSchema = z.object({
+  channel: UpstreamChannelSchema,
+  state: UpstreamCircuitStateSchema,
+  maintenance: z.boolean(),
+  softWindow: z.boolean(),
+  allowInteractive: z.boolean(),
+  allowBackgroundDispatch: z.boolean(),
+  backgroundScale: z.number().min(0).max(1),
+  heavyScale: z.number().min(0).max(1),
+  reason: z.string().nullable(),
+  since: z.string().nullable(),
+  retryAfterSec: z.number().int().nonnegative(),
+});
+export type UpstreamChannelStatus = z.infer<typeof UpstreamChannelStatusSchema>;
+
+export const UpstreamStatusResponseSchema = z.object({
+  dxnet: UpstreamChannelStatusSchema,
+  sdgb: UpstreamChannelStatusSchema,
+  evaluatedAt: z.string(),
+});
+export type UpstreamStatusResponse = z.infer<
+  typeof UpstreamStatusResponseSchema
+>;
+
 export const ReportBotStatusBodySchema = z.object({
   bots: z.array(
     z.object({
@@ -29,6 +71,7 @@ export const ReportBotStatusBodySchema = z.object({
       workerId: z.string().min(1).optional(),
       revision: z.string().min(1).optional(),
       consumersReady: z.array(z.string().min(1)).max(6).optional(),
+      upstreamHealth: BotUpstreamHealthSchema.optional(),
       /**
        * Optional rich friend list for the QR-login reverse-mapping
        * feature. Workers populate this on every status tick when the bot

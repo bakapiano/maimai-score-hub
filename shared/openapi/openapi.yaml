@@ -301,6 +301,7 @@ paths:
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
+                          - upstream_maintenance
                         nullable: true
                       scoreProgress:
                         type: object
@@ -510,6 +511,7 @@ paths:
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
+                          - upstream_maintenance
                         nullable: true
                       scoreProgress:
                         type: object
@@ -3620,6 +3622,7 @@ paths:
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
+                          - upstream_maintenance
                         nullable: true
                       scoreProgress:
                         type: object
@@ -3836,6 +3839,7 @@ paths:
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
+                      - upstream_maintenance
                     nullable: true
                   scoreProgress:
                     type: object
@@ -4014,6 +4018,7 @@ paths:
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
+                          - upstream_maintenance
                         nullable: true
                       scoreProgress:
                         type: object
@@ -4249,6 +4254,7 @@ paths:
                           - cabinet_friendship_failed
                           - cabinet_friendship_unconfirmed
                           - job_deadline_exceeded
+                          - upstream_maintenance
                         nullable: true
                       scoreProgress:
                         type: object
@@ -4426,6 +4432,7 @@ paths:
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
+                      - upstream_maintenance
                     nullable: true
                   scoreProgress:
                     type: object
@@ -4650,6 +4657,7 @@ paths:
                     - cabinet_friendship_failed
                     - cabinet_friendship_unconfirmed
                     - job_deadline_exceeded
+                    - upstream_maintenance
                   nullable: true
                 friendRequestSentAt:
                   type: string
@@ -4769,6 +4777,7 @@ paths:
                       - cabinet_friendship_failed
                       - cabinet_friendship_unconfirmed
                       - job_deadline_exceeded
+                      - upstream_maintenance
                     nullable: true
                   scoreProgress:
                     type: object
@@ -5658,6 +5667,23 @@ paths:
                           type: string
                           minLength: 1
                         maxItems: 6
+                      upstreamHealth:
+                        type: object
+                        properties:
+                          state:
+                            type: string
+                            enum:
+                              - ok
+                              - maintenance
+                              - error
+                          reason:
+                            type: string
+                            maxLength: 120
+                          observedAt:
+                            type: string
+                            format: date-time
+                        required:
+                          - state
                       friends:
                         type: array
                         items:

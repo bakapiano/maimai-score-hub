@@ -48,6 +48,7 @@ export interface JobPatchBody {
     | 'cabinet_friendship_failed'
     | 'cabinet_friendship_unconfirmed'
     | 'job_deadline_exceeded'
+    | 'upstream_maintenance'
     | null;
   friendRequestSentAt?: string | null;
   friendRequestWaitStartedAt?: string | null;
@@ -99,6 +100,7 @@ export interface JobResponse {
     | 'cabinet_friendship_failed'
     | 'cabinet_friendship_unconfirmed'
     | 'job_deadline_exceeded'
+    | 'upstream_maintenance'
     | null;
   createdAt: string;
   updatedAt: string;

@@ -3,6 +3,7 @@ import { CookieJar } from "tough-cookie";
 import { TIMEOUTS } from "../constants.ts";
 import {
   CookieExpiredError,
+  DxnetMaintenanceError,
   MaimaiRateLimitedError,
   NonRetryableError,
 } from "./errors.ts";
@@ -27,6 +28,7 @@ export interface ExecuteMaimaiPageRequestOptions {
   request: MaimaiPageRequest;
   onCookieExpired?: () => void;
   onCookieChanged?: () => void;
+  onMaintenanceDetected?: (error: DxnetMaintenanceError) => void;
 }
 
 export async function executeMaimaiPageRequest({
@@ -34,6 +36,7 @@ export async function executeMaimaiPageRequest({
   request,
   onCookieExpired,
   onCookieChanged,
+  onMaintenanceDetected,
 }: ExecuteMaimaiPageRequestOptions): Promise<MaimaiPageResponse> {
   const dxnetSession = createDxnetSession(cookieJar, { onCookieChanged });
   const requestPlan = buildMaimaiRequestPlan(request, {
@@ -136,6 +139,10 @@ export async function executeMaimaiPageRequest({
         onCookieExpired?.();
         throw e;
       }
+      if (e instanceof DxnetMaintenanceError) {
+        onMaintenanceDetected?.(e);
+        throw e;
+      }
       if (e instanceof NonRetryableError) {
         throw e;
       }
@@ -195,6 +202,9 @@ export async function executeMaimaiPageRequest({
 function getRequestErrorClass(error: unknown, statusCode: number): string {
   if (statusCode === 567 || error instanceof MaimaiRateLimitedError) {
     return "rate_limit_567";
+  }
+  if (error instanceof DxnetMaintenanceError || statusCode === 503) {
+    return "upstream_maintenance";
   }
   if (error instanceof CookieExpiredError) {
     return "cookie_expired";

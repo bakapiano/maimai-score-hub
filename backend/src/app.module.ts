@@ -7,6 +7,7 @@ import { AppController } from './app.controller';
 import { OssMediaModule } from './common/oss/oss-media.module';
 import { PgModule } from './common/pg/pg.module';
 import { RedisModule } from './common/redis/redis.module';
+import { UpstreamCircuitModule } from './common/upstream-circuit';
 import { ObservabilityModule } from './modules/observability/observability.module';
 
 @Module({
@@ -17,6 +18,7 @@ import { ObservabilityModule } from './modules/observability/observability.modul
     PgModule,
     RedisModule,
     ObservabilityModule,
+    UpstreamCircuitModule,
     BackendApiModule,
   ],
   controllers: [AppController],

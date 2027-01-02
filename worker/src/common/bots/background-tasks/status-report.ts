@@ -1,4 +1,5 @@
-import type { BotManager, ManagedBot } from "../bot-manager.ts";
+import type { BotManager, LocalUpstreamHealth, ManagedBot } from "../bot-manager.ts";
+import { DxnetMaintenanceError } from "../../maimai/infra/errors.ts";
 
 import type { FriendInfo } from "../../types.ts";
 import type { PeriodicTask } from "./index.ts";
@@ -17,6 +18,7 @@ interface BotStatusPayload {
   workerId?: string;
   revision?: string;
   consumersReady?: string[];
+  upstreamHealth?: LocalUpstreamHealth;
 }
 
 const FRIEND_LIST_RECENT_MS = Number(
@@ -104,12 +106,23 @@ export async function reportBotHeartbeat(manager: BotManager): Promise<void> {
   }
 
   const snapshot = getFriendListSnapshot(manager);
+  const upstreamHealth = manager.getUpstreamHealth() ?? undefined;
+  const observedCount = manager.friendListSnapshots.getObservedFriendCount();
+  const payload = snapshot
+    ? buildHeartbeatFromSnapshot(bot, snapshot, observedCount)
+    : observedCount
+      ? {
+          friendCode: bot.friendCode,
+          available: true,
+          friendCount: observedCount.count,
+          friendsUpdatedAt: observedCount.updatedAt.toISOString(),
+        }
+      : { friendCode: bot.friendCode, available: true };
   await postStatus(
-    withWorkerMetadata(
-      snapshot
-        ? buildHeartbeatFromSnapshot(bot, snapshot)
-        : { friendCode: bot.friendCode, available: true },
-    ),
+    withWorkerMetadata({
+      ...payload,
+      ...(upstreamHealth ? { upstreamHealth } : {}),
+    }),
   );
 }
 
@@ -140,7 +153,7 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
   }
 
   const bot = manager.getBot();
-  if (!bot || bot.expired) return;
+  if (!bot || bot.expired || manager.isUpstreamMaintenanceActive()) return;
 
   const snapshot = getFriendListSnapshot(manager);
   if (snapshot && isRecent(snapshot.updatedAt)) {
@@ -154,6 +167,20 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
         console.warn(
           `[BotFriendListRefresh] Skipping incomplete snapshot (parsed=${result.friends.length} expected=${result.expectedCount ?? "unknown"})`,
         );
+        if (result.expectedCount !== null) {
+          manager.friendListSnapshots.recordObservedFriendCount(
+            result.expectedCount,
+            result.startedAt,
+          );
+          await postStatus(
+            withWorkerMetadata({
+              friendCode: bot.friendCode,
+              available: true,
+              friendCount: result.expectedCount,
+              friendsUpdatedAt: result.startedAt.toISOString(),
+            }),
+          );
+        }
         return;
       }
       recordFriendList(manager, result.friends, result.startedAt);
@@ -163,6 +190,12 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
       };
       await postSnapshotStatus(manager, bot, refreshed, {});
     } catch (err) {
+      if (err instanceof DxnetMaintenanceError) {
+        console.warn(
+          `[BotFriendListRefresh] Paused due to upstream maintenance (${err.reason})`,
+        );
+        return;
+      }
       console.warn("[BotFriendListRefresh] Refresh failed:", err);
     }
   })();
@@ -245,12 +278,19 @@ function withWorkerMetadata(bot: BotStatusPayload): BotStatusPayload {
 function buildHeartbeatFromSnapshot(
   bot: ManagedBot,
   snapshot: { friends: FriendInfo[]; updatedAt: Date },
+  observedCount?: { count: number; updatedAt: Date } | null,
 ): BotStatusPayload {
+  const useObserved =
+    observedCount &&
+    observedCount.updatedAt.getTime() >= snapshot.updatedAt.getTime();
   return {
     friendCode: bot.friendCode,
     available: true,
-    friendCount: snapshot.friends.length,
-    friendsUpdatedAt: snapshot.updatedAt.toISOString(),
+    friendCount: useObserved ? observedCount.count : snapshot.friends.length,
+    friendsUpdatedAt: (useObserved
+      ? observedCount.updatedAt
+      : snapshot.updatedAt
+    ).toISOString(),
   };
 }
 

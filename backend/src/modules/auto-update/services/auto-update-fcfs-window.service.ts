@@ -3,6 +3,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -17,10 +18,14 @@ import {
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
 import { RedisService } from '../../../common/redis/redis.service';
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
-import { JobService } from '../../job/services/job.service';
+import {
+  JobService,
+  classifyDxnetJobErrorCode,
+} from '../../job/services/job.service';
 import { ObservabilityIngestService } from '../../observability/services/observability-ingest.service';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
@@ -89,6 +94,7 @@ export class AutoUpdateFcfsWindowService
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly leases: RedisLeaseService,
     private readonly redis: RedisService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   onModuleInit(): void {
@@ -157,14 +163,42 @@ export class AutoUpdateFcfsWindowService
     this.assertActive(outerSignal, leaseSignal);
     const healthyBots = (await this.botStatus.getHealthyBots(null)).length;
     const activeBgJobs = await this.countActiveBackgroundJobs();
+    const dxnetPolicy = await this.upstreamCircuit?.getTrafficPolicy(
+      'dxnet',
+      now,
+    );
+    if (
+      dxnetPolicy &&
+      (!dxnetPolicy.allowBackgroundDispatch || dxnetPolicy.backgroundScale <= 0)
+    ) {
+      return this.finishFastDrain(now, {
+        healthyBots,
+        ratePerMinute: 0,
+        reconciled,
+        due: 0,
+        dispatched: 0,
+        deferred: 0,
+        rateLimited: 0,
+        failed: 0,
+        backpressureLevel: 'L0',
+        activeBgJobs,
+      });
+    }
     const backpressureLevel = this.resolveBackpressureLevel(
       healthyBots,
       activeBgJobs,
     );
-    const ratePerMinute =
+    const rawRatePerMinute =
       backpressureLevel === 'L2'
         ? 0
         : this.timing.fastFcfsRateForHealthyBots(healthyBots);
+    const ratePerMinute =
+      dxnetPolicy && this.upstreamCircuit
+        ? this.upstreamCircuit.scaleLimit(
+            rawRatePerMinute,
+            dxnetPolicy.backgroundScale,
+          )
+        : rawRatePerMinute;
 
     if (backpressureLevel === 'L2' || ratePerMinute <= 0) {
       await this.demotePendingNonApDiffs(now);
@@ -581,6 +615,22 @@ export class AutoUpdateFcfsWindowService
       const error = job.error ?? `tracked job ${job.status}`;
       if (
         job.status === 'failed' &&
+        (job.errorCode === 'upstream_maintenance' ||
+          classifyDxnetJobErrorCode(
+            {
+              jobType: job.jobType,
+              stage: job.stage,
+              errorCode: job.errorCode ?? null,
+              error: job.error ?? null,
+            },
+            '',
+          ) === 'upstream_maintenance')
+      ) {
+        await this.deferMaintenanceTask(task, now, error, job.id);
+        return true;
+      }
+      if (
+        job.status === 'failed' &&
         job.errorCode === 'cabinet_friend_limit_reached'
       ) {
         await this.skipFriendLimitBlockedTask(task, now, error, job.id);
@@ -668,6 +718,52 @@ export class AutoUpdateFcfsWindowService
         diffCount: this.metricNumberArray(task, 'diffs').length,
       },
     });
+  }
+
+  private async deferMaintenanceTask(
+    task: AutoUpdateTaskRow,
+    now: Date,
+    error: string,
+    previousJobId?: string,
+  ): Promise<void> {
+    const diffs = this.metricNumberArray(task, 'diffs');
+    const apDiffs = this.metricNumberArray(task, 'apDiffs');
+    const retryAt = this.upstreamCircuit
+      ? this.upstreamCircuit.computeDeferredRunAt('dxnet', now, task.friendCode)
+      : new Date(now.getTime() + this.timing.fastFcfsRetryDelayMs);
+    await this.transitionTaskAndState(
+      task,
+      {
+        status: 'canceled',
+        lastError: error,
+        metrics: {
+          ...(task.metrics ?? {}),
+          dxnetJobId: null,
+          ...(previousJobId ? { previousJobId } : {}),
+          outcome: 'deferred_upstream_maintenance',
+          deferredUntil: retryAt.toISOString(),
+        },
+      },
+      {
+        ...(diffs.length > 0
+          ? {
+              pendingFastFcfsDiffs: sqlSmallintArrayUnion(
+                autoUpdateProbeStates.pendingFastFcfsDiffs,
+                diffs,
+              ),
+            }
+          : {}),
+        ...(apDiffs.length > 0
+          ? {
+              pendingFastApDiffs: sqlSmallintArrayUnion(
+                autoUpdateProbeStates.pendingFastApDiffs,
+                apDiffs,
+              ),
+            }
+          : {}),
+        nextFastFcfsAt: retryAt,
+      },
+    );
   }
 
   private async skipFriendLimitBlockedTask(

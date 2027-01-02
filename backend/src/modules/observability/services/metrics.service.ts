@@ -146,6 +146,10 @@ export class MetricsService {
     'target' | 'url_group' | 'status_code' | 'bot'
   >;
   private readonly externalApiDurationMs: Histogram<'target' | 'url_group'>;
+  private readonly upstreamCircuitState: Gauge<'upstream'>;
+  private readonly upstreamCircuitTransitionsTotal: Counter<
+    'upstream' | 'from' | 'to' | 'reason'
+  >;
 
   // eslint-disable-next-line max-lines-per-function
   constructor() {
@@ -427,6 +431,18 @@ export class MetricsService {
       help: 'External upstream API latency in milliseconds',
       labelNames: ['target', 'url_group'],
       buckets: [25, 50, 100, 250, 500, 1000, 2500, 5000, 15000],
+      registers: [this.registry],
+    });
+    this.upstreamCircuitState = new Gauge({
+      name: 'msh_upstream_circuit_state',
+      help: 'Global upstream circuit breaker state (0=closed, 1=open, 2=half_open, 3=recovering)',
+      labelNames: ['upstream'],
+      registers: [this.registry],
+    });
+    this.upstreamCircuitTransitionsTotal = new Counter({
+      name: 'msh_upstream_circuit_transitions_total',
+      help: 'Total upstream circuit breaker state transitions',
+      labelNames: ['upstream', 'from', 'to', 'reason'],
       registers: [this.registry],
     });
   }
@@ -841,6 +857,35 @@ export class MetricsService {
         input.durationMs,
       );
     }
+  }
+
+  setUpstreamCircuitState(
+    upstream: 'dxnet' | 'sdgb',
+    state: 'closed' | 'open' | 'half_open' | 'recovering',
+  ): void {
+    const numeric =
+      state === 'closed'
+        ? 0
+        : state === 'open'
+          ? 1
+          : state === 'half_open'
+            ? 2
+            : 3;
+    this.upstreamCircuitState.set({ upstream }, numeric);
+  }
+
+  incUpstreamCircuitTransition(
+    upstream: 'dxnet' | 'sdgb',
+    from: string,
+    to: string,
+    reason: string,
+  ): void {
+    this.upstreamCircuitTransitionsTotal.inc({
+      upstream,
+      from: sanitizeLabel(from, 24, 'unknown'),
+      to: sanitizeLabel(to, 24, 'unknown'),
+      reason: sanitizeLabel(reason, 48, 'unknown'),
+    });
   }
 }
 

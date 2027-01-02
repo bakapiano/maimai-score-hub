@@ -6,9 +6,22 @@ import {
 } from "../constants.ts";
 import {
   CookieExpiredError,
+  DxnetMaintenanceError,
   MaimaiRateLimitedError,
   extractContainerRedMessage,
 } from "./errors.ts";
+
+const MAINTENANCE_HTML_MARKERS = ["系统正在维护中", "正在维护中"] as const;
+
+export function isDxnetMaintenanceResponse(
+  status: number,
+  body: string,
+): boolean {
+  if (status === 503) {
+    return true;
+  }
+  return MAINTENANCE_HTML_MARKERS.some((marker) => body.includes(marker));
+}
 
 export interface MaimaiPageRequest {
   url: string;
@@ -108,6 +121,17 @@ export async function assertMaimaiPageResponse(params: {
 
   if (page.status === 567) {
     throw new MaimaiRateLimitedError();
+  }
+
+  if (isDxnetMaintenanceResponse(page.status, body)) {
+    const reason =
+      page.status === 503
+        ? "dxnet_http_503_maintenance"
+        : "dxnet_html_maintenance_marker";
+    throw new DxnetMaintenanceError(
+      `华立舞萌 DX NET 维护中 (HTTP ${page.status})`,
+      { status: page.status, reason },
+    );
   }
 
   if (!page.response.ok) {

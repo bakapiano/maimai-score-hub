@@ -18,12 +18,77 @@ export type ManagedBot = {
   client: MaimaiClient;
 };
 
+export type LocalUpstreamHealth = {
+  state: "ok" | "maintenance" | "error";
+  reason?: string;
+  observedAt: string;
+};
+
 export class BotManager {
   friendCode: string | null = null;
   jar: CookieJar | null = null;
   expired = false;
   readonly friendListSnapshots = new FriendListSnapshotStore();
   private readonly stateChangedListeners = new Set<() => void>();
+  private upstreamMaintenanceActive = false;
+  private upstreamMaintenanceReason: string | null = null;
+  private upstreamHealthObservedAt: Date | null = null;
+  private upstreamLastState: "ok" | "maintenance" | "error" | null = null;
+
+  isUpstreamMaintenanceActive(): boolean {
+    return this.upstreamMaintenanceActive;
+  }
+
+  getUpstreamHealth(): LocalUpstreamHealth | null {
+    if (!this.upstreamLastState || !this.upstreamHealthObservedAt) {
+      return null;
+    }
+    return {
+      state: this.upstreamLastState,
+      ...(this.upstreamMaintenanceReason
+        ? { reason: this.upstreamMaintenanceReason }
+        : {}),
+      observedAt: this.upstreamHealthObservedAt.toISOString(),
+    };
+  }
+
+  markUpstreamMaintenance(reason = "dxnet_http_503_maintenance"): boolean {
+    const entered = !this.upstreamMaintenanceActive;
+    this.upstreamMaintenanceActive = true;
+    this.upstreamMaintenanceReason = reason;
+    this.upstreamLastState = "maintenance";
+    this.upstreamHealthObservedAt = new Date();
+    if (entered) {
+      console.warn(
+        `[BotManager] DXNet upstream maintenance detected (reason=${reason}); pausing background polls`,
+      );
+    }
+    return entered;
+  }
+
+  markUpstreamHealthy(): boolean {
+    const wasMaintenance = this.upstreamMaintenanceActive;
+    this.upstreamMaintenanceActive = false;
+    this.upstreamMaintenanceReason = null;
+    this.upstreamLastState = "ok";
+    this.upstreamHealthObservedAt = new Date();
+    if (wasMaintenance) {
+      console.log(
+        `[BotManager] DXNet upstream probe succeeded; exiting local maintenance pause`,
+      );
+    }
+    return wasMaintenance;
+  }
+
+  markUpstreamError(reason = "dxnet_health_error"): void {
+    if (this.upstreamMaintenanceActive) {
+      this.upstreamHealthObservedAt = new Date();
+      return;
+    }
+    this.upstreamLastState = "error";
+    this.upstreamMaintenanceReason = reason;
+    this.upstreamHealthObservedAt = new Date();
+  }
 
   getBot(): ManagedBot | null {
     if (!this.friendCode || !this.jar) {
@@ -38,10 +103,15 @@ export class BotManager {
         onCookieChanged: () => this.notifyStateChanged(),
         onFriendListFetched: (friends, updatedAt) =>
           this.friendListSnapshots.replace(friends, updatedAt),
+        onFriendCountObserved: (count, observedAt) =>
+          this.friendListSnapshots.recordObservedFriendCount(count, observedAt),
         onFriendRelationChecked: (friendCode, isFriend) =>
           this.friendListSnapshots.recordFriendRelation(friendCode, isFriend),
         onFriendListRefreshRequested: () =>
           this.friendListSnapshots.requestRefresh(),
+        onMaintenanceDetected: (err) => {
+          this.markUpstreamMaintenance(err.reason);
+        },
       }),
     };
   }

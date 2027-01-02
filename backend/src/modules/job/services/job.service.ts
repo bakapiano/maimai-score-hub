@@ -41,6 +41,7 @@ import { randomUUID } from 'node:crypto';
 
 import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService, type PgExecutor } from '../../../common/pg/pg.service';
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import {
   ACTIVE_QUEUE_STATUSES,
   jobs,
@@ -194,6 +195,9 @@ export function classifyDxnetJobErrorCode(
   if (/HTTP\s*567|567|限流/i.test(msg)) {
     return 'dxnet_rate_limited';
   }
+  if (/HTTP\s*503|维护中|upstream_maintenance/i.test(msg)) {
+    return 'upstream_maintenance';
+  }
   if (/HTTP\s*5\d\d|ECONNRESET|请求超时|timed out|terminated/i.test(msg)) {
     return 'dxnet_upstream_error';
   }
@@ -251,6 +255,7 @@ export class JobService implements OnModuleInit {
     @Inject(forwardRef(() => AutoUpdateActivityService))
     private readonly autoUpdateActivity?: AutoUpdateActivityService,
     @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   onModuleInit(): void {
@@ -2029,6 +2034,21 @@ export class JobService implements OnModuleInit {
       updated.status === 'failed'
         ? classifyDxnetJobErrorCode(updated, `${metricKind}_job_failed`)
         : null;
+    if (
+      updated.status === 'failed' &&
+      classifiedErrorCode === 'upstream_maintenance'
+    ) {
+      void this.upstreamCircuit
+        ?.recordDxnetMaintenance('dxnet_job', 'dxnet_job_upstream_maintenance')
+        .catch(() => {});
+    } else if (
+      updated.status === 'failed' &&
+      classifiedErrorCode === 'dxnet_upstream_error'
+    ) {
+      void this.upstreamCircuit
+        ?.recordDxnetFailure('dxnet_job', 'dxnet_job_upstream_error')
+        .catch(() => {});
+    }
     this.metrics?.recordJobTerminal({
       kind: metricKind,
       type: autoUpdate

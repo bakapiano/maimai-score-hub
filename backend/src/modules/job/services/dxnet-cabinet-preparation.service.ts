@@ -15,6 +15,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
 import { DXNET_JOB_USER_ERROR_MESSAGES } from '../../../common/errors/user-error-messages';
 import { PgService } from '../../../common/pg/pg.service';
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import {
   ACTIVE_QUEUE_STATUSES,
   botStatuses,
@@ -44,6 +45,7 @@ export class DxnetCabinetPreparationService {
     private readonly bots: BotStatusService,
     private readonly sdgb: SdgbJobDispatcher,
     @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   async prepare(jobId: string, body: PrepareCabinetFriendshipBody) {
@@ -109,6 +111,37 @@ export class DxnetCabinetPreparationService {
   }): Promise<{ status: CabinetFriendshipStatus }> {
     let job = input.job;
     try {
+      const dxnetPolicy =
+        await this.upstreamCircuit?.getTrafficPolicy('dxnet');
+      if (dxnetPolicy && !dxnetPolicy.allowInteractive) {
+        const maintenanceError =
+          DXNET_JOB_USER_ERROR_MESSAGES.upstream_maintenance;
+        const failPatch = JSON.stringify({
+          status: 'failed',
+          lastError: maintenanceError,
+        });
+        const [failedJob] = await this.pg.db
+          .update(jobs)
+          .set({
+            cabinetFriendship:
+              sql`COALESCE(${jobs.cabinetFriendship}, '{}'::jsonb) || ${failPatch}::jsonb` as unknown as JobCabinetFriendship,
+            status: 'failed',
+            errorCode: 'upstream_maintenance',
+            error: maintenanceError,
+            runAt: null,
+            updatedAt: new Date(),
+          })
+          .where(this.executionFilter(job, input.execution))
+          .returning();
+        if (!failedJob) {
+          throw new ConflictException({ code: 'stale_execution' });
+        }
+        this.logger.warn(
+          `Skipping addRival during DXNet upstream maintenance job=${job.id} state=${dxnetPolicy.state}`,
+        );
+        return { status: 'failed' };
+      }
+
       if (!input.force) {
         const skipped = await this.trySkipOrRecordIdentitySnapshot(
           job,
@@ -562,6 +595,20 @@ export class DxnetCabinetPreparationService {
     returnCode1: number;
     returnCode2: number;
   }> {
+    const dxnetPolicy = await this.upstreamCircuit?.getTrafficPolicy('dxnet');
+    if (dxnetPolicy && (!dxnetPolicy.allowInteractive || dxnetPolicy.softWindow)) {
+      this.logger.warn(
+        `addRival returned (0, 0) during DXNet maintenance window job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} state=${dxnetPolicy.state} softWindow=${dxnetPolicy.softWindow}; classifying as upstream_maintenance`,
+      );
+      return {
+        status: 'failed',
+        errorCode: 'upstream_maintenance',
+        failureMessage: DXNET_JOB_USER_ERROR_MESSAGES.upstream_maintenance,
+        returnCode1: 0,
+        returnCode2: 0,
+      };
+    }
+
     const botNearLimit =
       typeof botFriendCount === 'number' &&
       botFriendCount >= BOT_FRIEND_LIMIT_THRESHOLD;

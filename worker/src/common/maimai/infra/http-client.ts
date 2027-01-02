@@ -5,6 +5,7 @@
 
 import { CookieJar } from "tough-cookie";
 
+import type { DxnetMaintenanceError } from "./errors.ts";
 import { executeMaimaiPageRequest } from "./request-executor.ts";
 import type {
   MaimaiPageRequest,
@@ -20,17 +21,22 @@ export class MaimaiHttpClient {
   private cookieJar: CookieJar;
   private readonly onCookieExpired?: () => void;
   private readonly onCookieChanged?: () => void;
+  private readonly onMaintenanceDetected?: (
+    error: DxnetMaintenanceError,
+  ) => void;
 
   constructor(
     cookieJar: CookieJar,
     options: {
       onCookieExpired?: () => void;
       onCookieChanged?: () => void;
+      onMaintenanceDetected?: (error: DxnetMaintenanceError) => void;
     } = {},
   ) {
     this.cookieJar = cookieJar;
     this.onCookieExpired = options.onCookieExpired;
     this.onCookieChanged = options.onCookieChanged;
+    this.onMaintenanceDetected = options.onMaintenanceDetected;
   }
 
   async requestPage(request: MaimaiPageRequest): Promise<MaimaiPageResponse> {
@@ -39,6 +45,7 @@ export class MaimaiHttpClient {
       request,
       onCookieExpired: this.onCookieExpired,
       onCookieChanged: this.onCookieChanged,
+      onMaintenanceDetected: this.onMaintenanceDetected,
     });
   }
 }

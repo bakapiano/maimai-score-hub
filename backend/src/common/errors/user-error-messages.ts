@@ -22,6 +22,7 @@ export const SDGB_USER_ERROR_MESSAGES: Record<string, string> = {
   BACKEND_EXECUTION_LOST: '同步服务重启中断，请稍后重新获取二维码后重试',
   QR_EXECUTION_ABANDONED: '排队等待超时，请重新获取二维码后重试',
   CIRCUIT_BREAKER_OPEN: '华立服务暂时异常，请稍后再试',
+  UPSTREAM_MAINTENANCE: '华立舞萌机台服务暂时不可用或维护中，请稍后再试',
   UPSTREAM_EMPTY: '华立服务响应异常，请稍后重试',
   UPSTREAM_NETWORK_ERROR: '华立服务连接失败，请稍后重试',
   UPSTREAM_TIMEOUT: '华立服务响应超时，请稍后重试',
@@ -52,6 +53,8 @@ export const DXNET_JOB_USER_ERROR_MESSAGES: Record<DxnetJobErrorCode, string> =
     cabinet_friendship_failed: '自动加好友失败，请稍后重试或改用二维码更新',
     cabinet_bot_unavailable: '同步服务当前繁忙，请稍后重试或改用二维码更新',
     job_deadline_exceeded: '同步等待超时，请重新发起更新',
+    upstream_maintenance:
+      '华立舞萌 DX NET 维护中（通常每日 04:00-07:00），请维护结束后再试',
   };
 
 const SDGB_KNOWN_CODE_LIST = Object.keys(SDGB_USER_ERROR_MESSAGES);

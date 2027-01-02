@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import { MetricsService } from '../../observability/services/metrics.service';
 import {
   SdgbNatsRpcService,
@@ -35,6 +36,7 @@ export class SdgbWorkerHealthMonitorService
     private readonly natsRpc: SdgbNatsRpcService,
     config: ConfigService,
     @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {
     const isTest = config.get<string>('NODE_ENV') === 'test';
     const disabled =
@@ -95,10 +97,26 @@ export class SdgbWorkerHealthMonitorService
         Boolean(res.ok),
         circuitOpen,
       );
+      await this.upstreamCircuit
+        ?.recordSdgbWorkerHealth({
+          workerClass,
+          ok: Boolean(res.ok),
+          circuitOpen,
+          reason: circuitOpen ? 'sdgb_worker_circuit_open' : null,
+        })
+        .catch(() => {});
     } catch (err) {
       const worker =
         this.lastWorkerIdByClass.get(workerClass) || `sdgb-${workerClass}`;
       this.metrics?.setSdgbWorkerHealth(worker, workerClass, false, false);
+      await this.upstreamCircuit
+        ?.recordSdgbWorkerHealth({
+          workerClass,
+          ok: false,
+          circuitOpen: false,
+          reason: 'sdgb_worker_ping_failed',
+        })
+        .catch(() => {});
       this.logger.debug(
         `SDGB health ping failed for class=${workerClass}: ${err instanceof Error ? err.message : String(err)}`,
       );

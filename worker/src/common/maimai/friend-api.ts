@@ -25,6 +25,7 @@ import type { MaimaiHttpClient } from "./infra/http-client.ts";
 
 export interface MaimaiFriendApiOptions {
   onFriendListFetched?: (friends: FriendInfo[], updatedAt?: Date) => void;
+  onFriendCountObserved?: (count: number, observedAt: Date) => void;
   onFriendRelationChecked?: (friendCode: string, isFriend: boolean) => void;
   onFriendListRefreshRequested?: () => void;
 }
@@ -68,6 +69,9 @@ export class MaimaiFriendApi {
     const firstText = firstPage.body;
     const friends = parseFriendList(firstText);
     const friendCount = parseFriendCount(firstText);
+    if (friendCount !== null) {
+      this.recordObservedFriendCount(friendCount, startedAt);
+    }
 
     if (friendCount === null || friendCount <= 10) {
       const isComplete =
@@ -145,6 +149,14 @@ export class MaimaiFriendApi {
       this.options.onFriendListFetched?.(friends, updatedAt);
     } catch (err) {
       console.warn("[MaimaiClient] Failed to record friend list:", err);
+    }
+  }
+
+  private recordObservedFriendCount(count: number, observedAt: Date): void {
+    try {
+      this.options.onFriendCountObserved?.(count, observedAt);
+    } catch (err) {
+      console.warn("[MaimaiClient] Failed to record observed friend count:", err);
     }
   }
 
