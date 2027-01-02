@@ -34,7 +34,6 @@ const FAST_DRAIN_BUCKET_KEY = 'dxnet:auto-fast-fcfs:leaky-bucket';
 const FCFS_TASK_TYPE = 'fcfs_enrichment' as const;
 const FAST_FCFS_JOB_SOURCE = 'auto_update_fast_fcfs';
 const FAST_FCFS_MAX_RETRIES = 1;
-const DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS = 72 * 60 * 60_000;
 
 export type FastFcfsBackpressureLevel = 'L0' | 'L1' | 'L2';
 export type FcfsDrainSummary = {
@@ -306,10 +305,6 @@ export class AutoUpdateFcfsWindowService
       or(
         isNull(autoUpdateProbeStates.backoffUntil),
         lte(autoUpdateProbeStates.backoffUntil, now),
-      ),
-      or(
-        isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
-        lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
       ),
     ];
   }
@@ -629,13 +624,6 @@ export class AutoUpdateFcfsWindowService
         await this.deferMaintenanceTask(task, now, error, job.id);
         return true;
       }
-      if (
-        job.status === 'failed' &&
-        job.errorCode === 'cabinet_friend_limit_reached'
-      ) {
-        await this.skipFriendLimitBlockedTask(task, now, error, job.id);
-        return true;
-      }
       await this.failFastTask(task, now, error, job.id);
       return true;
     }
@@ -764,47 +752,6 @@ export class AutoUpdateFcfsWindowService
         nextFastFcfsAt: retryAt,
       },
     );
-  }
-
-  private async skipFriendLimitBlockedTask(
-    task: AutoUpdateTaskRow,
-    now: Date,
-    error: string,
-    previousJobId?: string,
-  ): Promise<void> {
-    const cooldownMs =
-      this.timing.dxnetFriendLimitCooldownMs ??
-      DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS;
-    const blockedUntil = new Date(now.getTime() + cooldownMs);
-    const transitioned = await this.transitionTaskAndState(
-      task,
-      {
-        status: 'canceled',
-        lastError: error,
-        metrics: {
-          ...(task.metrics ?? {}),
-          dxnetJobId: null,
-          ...(previousJobId ? { previousJobId } : {}),
-          outcome: 'skipped_friend_limit',
-          blockedUntil: blockedUntil.toISOString(),
-        },
-      },
-      {
-        dxnetFriendBlockedUntil: blockedUntil,
-        pendingFastFcfsDiffs: [],
-        pendingFastApDiffs: [],
-        nextFastFcfsAt: null,
-        fastFcfsErrorCount: 0,
-        pendingSettledDiffs: [],
-        pendingFullUpdateAt: null,
-        settledErrorCount: 0,
-      },
-    );
-    if (transitioned) {
-      this.logger.warn(
-        `fast FC/FS skipped due to target friend limit fc=${task.friendCode} blockedUntil=${blockedUntil.toISOString()}`,
-      );
-    }
   }
 
   private async failFastTask(
