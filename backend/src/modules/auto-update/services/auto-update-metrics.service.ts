@@ -42,6 +42,9 @@ export class AutoUpdateMetricsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     this.cron = new CronJob(
       '* * * * *',
       () => {

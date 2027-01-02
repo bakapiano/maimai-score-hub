@@ -145,6 +145,9 @@ export class AutoUpdateSchedulerService
   ) {}
 
   onModuleInit() {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     this.cron = new CronJob(
       this.timing.cronExpr,
       () => {
@@ -484,6 +487,14 @@ export class AutoUpdateSchedulerService
       activeFriendCodes.add(user.friendCode);
       const existing = existingByFriendCode.get(user.friendCode);
       if (
+        existing &&
+        existing.enabled === true &&
+        existing.cabinetUserId === user.cabinetUserId &&
+        existing.schedulerVersion === 'v2-delegated'
+      ) {
+        continue;
+      }
+      if (
         !existing ||
         existing.enabled !== true ||
         existing.cabinetUserId !== user.cabinetUserId ||
@@ -537,6 +548,7 @@ export class AutoUpdateSchedulerService
             schedulerVersion: SCHEDULER_VERSION,
             updatedAt: now,
           },
+          setWhere: sql`${autoUpdateProbeStates.schedulerVersion} <> 'v2-delegated' OR ${autoUpdateProbeStates.cabinetUserId} IS DISTINCT FROM excluded.cabinet_user_id`,
         });
     }
 
