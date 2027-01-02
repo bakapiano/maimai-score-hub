@@ -6,6 +6,7 @@
 import { CookieJar } from "tough-cookie";
 
 import { MaimaiFriendApi } from "./friend-api.ts";
+import type { DxnetMaintenanceError } from "./infra/errors.ts";
 import { MaimaiHttpClient } from "./infra/http-client.ts";
 import { MaimaiProfileApi } from "./profile-api.ts";
 import { MaimaiScoreApi } from "./score-api.ts";
@@ -14,6 +15,7 @@ import type { FriendInfo } from "../types.ts";
 
 export interface MaimaiClientOptions {
   onFriendListFetched?: (friends: FriendInfo[], updatedAt?: Date) => void;
+  onFriendCountObserved?: (count: number, observedAt: Date) => void;
   onFriendRelationChecked?: (
     friendCode: string,
     isFriend: boolean,
@@ -21,6 +23,7 @@ export interface MaimaiClientOptions {
   onFriendListRefreshRequested?: () => void;
   onCookieExpired?: () => void;
   onCookieChanged?: () => void;
+  onMaintenanceDetected?: (error: DxnetMaintenanceError) => void;
 }
 
 export class MaimaiClient {
@@ -34,9 +37,11 @@ export class MaimaiClient {
     this.http = new MaimaiHttpClient(cookieJar, {
       onCookieExpired: options.onCookieExpired,
       onCookieChanged: options.onCookieChanged,
+      onMaintenanceDetected: options.onMaintenanceDetected,
     });
     this.friends = new MaimaiFriendApi(this.http, {
       onFriendListFetched: options.onFriendListFetched,
+      onFriendCountObserved: options.onFriendCountObserved,
       onFriendRelationChecked: options.onFriendRelationChecked,
       onFriendListRefreshRequested: options.onFriendListRefreshRequested,
     });

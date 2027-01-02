@@ -32,6 +32,26 @@ export class MaimaiRateLimitedError extends Error {
 }
 
 /**
+ * Upstream DXNet maintenance response (HTTP 503 or maintenance HTML marker).
+ * Extends NonRetryableError so the executor fails fast with zero wasted retries
+ * and triggers the upstream maintenance circuit breaker.
+ */
+export class DxnetMaintenanceError extends NonRetryableError {
+  readonly status: number;
+  readonly reason: string;
+
+  constructor(
+    message = "华立舞萌 DX NET 维护中（HTTP 503）",
+    options: { status?: number; reason?: string } = {},
+  ) {
+    super(message);
+    this.name = "DxnetMaintenanceError";
+    this.status = options.status ?? 503;
+    this.reason = options.reason ?? "dxnet_http_503_maintenance";
+  }
+}
+
+/**
  * 从 HTML 中提取 container_red 错误信息
  */
 export function extractContainerRedMessage(body: string): string | null {

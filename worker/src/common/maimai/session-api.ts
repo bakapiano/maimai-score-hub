@@ -12,9 +12,12 @@ export class MaimaiSessionApi {
     this.http = http;
   }
 
-  async verifySession(): Promise<void> {
+  async verifySession(options?: { retryCount?: number }): Promise<void> {
     await this.http.requestPage({
       url: MAIMAI_URLS.home,
+      ...(options?.retryCount !== undefined
+        ? { policy: { retryCount: options.retryCount } }
+        : {}),
     });
   }
 }

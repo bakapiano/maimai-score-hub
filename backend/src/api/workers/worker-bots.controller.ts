@@ -10,6 +10,7 @@ import { BotStatusService } from '../../modules/bots/services/bot-status.service
 import { UsersService } from '../../modules/users/services/users.service';
 import { SharedSecretGuard } from '../../common/guards/shared-secret.guard';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
+import { UpstreamCircuitService } from '../../common/upstream-circuit';
 
 type BotReportEntry = ReportBotStatusBody['bots'][number];
 type BotFriendInput = NonNullable<BotReportEntry['friends']>[number];
@@ -21,6 +22,7 @@ export class WorkerBotStatusController {
     private readonly botFriendSnapshotService: BotFriendSnapshotService,
     private readonly usersService: UsersService,
     @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   /** Worker 上报 Bot 状态（X-API-Secret 校验）。 */
@@ -33,6 +35,21 @@ export class WorkerBotStatusController {
     const grouped = groupBotReports(body.bots);
 
     await this.botStatusService.report(grouped.map((entry) => entry.heartbeat));
+    if (this.upstreamCircuit) {
+      for (const entry of grouped) {
+        const health = entry.heartbeat.upstreamHealth;
+        if (!health) {
+          continue;
+        }
+        await this.upstreamCircuit
+          .recordDxnetHealth({
+            state: health.state,
+            source: `bot:${entry.friendCode}`,
+            reason: health.reason ?? null,
+          })
+          .catch(() => {});
+      }
+    }
     // Side-channel: any bot row that included a `friends` array also
     // gets full-overwritten into bot_statuses.friends for the QR-login
     // reverse-map flow. Workers send this opportunistically on every tick.

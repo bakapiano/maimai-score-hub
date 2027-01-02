@@ -94,6 +94,7 @@ export const DxnetJobErrorCodeSchema = z.enum([
   "cabinet_friendship_failed",
   "cabinet_friendship_unconfirmed",
   "job_deadline_exceeded",
+  "upstream_maintenance",
 ]);
 
 export const ScoreProgressSchema = z.object({

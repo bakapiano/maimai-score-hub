@@ -55,6 +55,7 @@ import { OAuthController } from './oauth/oauth.controller';
 import { OAuthModule } from '../modules/oauth/oauth.module';
 import { OcrModule } from '../modules/ocr/ocr.module';
 import { PublicStatisticsController } from './public/public-statistics.controller';
+import { UpstreamStatusController } from './public/upstream-status.controller';
 import { ProberExportModule } from '../modules/prober-export/prober-export.module';
 import { ScoreExportModule } from '../modules/score-export/score-export.module';
 import { ScoreViewsModule } from '../modules/score-views/score-views.module';
@@ -98,6 +99,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
   controllers: [
     MeStatsCardController,
     PublicStatsCardController,
+    UpstreamStatusController,
     AuthController,
     MiniProgramAuthController,
     OAuthController,

@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Optional,
   Param,
   Post,
   Req,
@@ -21,6 +22,7 @@ import { JobService } from '../../modules/job/services/job.service';
 import { CabinetScoreSyncService } from '../../modules/cabinet-score-sync/cabinet-score-sync.service';
 import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
+import { UpstreamCircuitService } from '../../common/upstream-circuit';
 
 type AuthedRequest = Request & {
   user?: { friendCode?: string; sub?: string };
@@ -33,6 +35,7 @@ export class MeDxnetJobsController {
     private readonly jobs: JobService,
     private readonly friendship: JobFriendshipService,
     private readonly cabinetScores: CabinetScoreSyncService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   @ExternalApiCompat({
@@ -55,6 +58,7 @@ export class MeDxnetJobsController {
     if (!friendCode) {
       throw new BadRequestException('Missing friendCode in token');
     }
+    await this.upstreamCircuit?.assertInteractiveAllowed('dxnet');
 
     return this.cabinetScores.withCreateLock(friendCode, 'dxnet', async () => {
       return this.jobs.create({

@@ -5,7 +5,10 @@ import {
   recordExternalApiCall,
 } from "../../common/backend/api-calls.ts";
 import { MaimaiClient } from "../../common/maimai/client.ts";
-import { CookieExpiredError } from "../../common/maimai/infra/errors.ts";
+import {
+  CookieExpiredError,
+  DxnetMaintenanceError,
+} from "../../common/maimai/infra/errors.ts";
 import { JobSession } from "./job-session.ts";
 import { JobWatchdog } from "./job-watchdog.ts";
 import {
@@ -96,6 +99,16 @@ export class JobHandler {
         console.warn(
           `[JobHandler] Job ${this.session.job.id}: Cookie expired, will retry later`,
         );
+        return;
+      }
+      if (error instanceof DxnetMaintenanceError) {
+        console.warn(
+          `[JobHandler] Job ${this.session.job.id}: Upstream DXNet maintenance (${error.reason})`,
+        );
+        await this.session.fail(error.message, {
+          errorCode: "upstream_maintenance",
+          updatedAt: new Date(),
+        });
         return;
       }
       console.error(`[JobHandler] Job ${this.session.job.id} failed:`, error);

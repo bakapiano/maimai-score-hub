@@ -4,6 +4,7 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { and, asc, eq, gte, isNull, lt, lte, or, sql } from 'drizzle-orm';
 
@@ -18,9 +19,13 @@ import {
   type NewAutoUpdateTaskRow,
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
-import { JobService } from '../../job/services/job.service';
+import {
+  JobService,
+  classifyDxnetJobErrorCode,
+} from '../../job/services/job.service';
 import { AutoUpdateSchedulerTimingService } from './auto-update-scheduler-timing.service';
 
 const CHINA_OFFSET_MS = 8 * 60 * 60_000;
@@ -85,6 +90,7 @@ export class AutoUpdateDailyFullUpdateService
     private readonly jobs: JobService,
     private readonly timing: AutoUpdateSchedulerTimingService,
     private readonly leases: RedisLeaseService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   onModuleInit(): void {
@@ -168,9 +174,23 @@ export class AutoUpdateDailyFullUpdateService
     this.assertActive(outerSignal, leaseSignal);
     const activeDailyUpdateScores =
       await this.jobs.countActiveUpdateScoreBySource(DAILY_JOB_SOURCE);
-    const dispatchLimit = this.timing.dailyFullUpdateDispatchLimit(
+    const dxnetPolicy = await this.upstreamCircuit?.getTrafficPolicy(
+      'dxnet',
+      now,
+    );
+    const rawDispatchLimit = this.timing.dailyFullUpdateDispatchLimit(
       activeDailyUpdateScores,
     );
+    const dispatchLimit =
+      dxnetPolicy &&
+      (!dxnetPolicy.allowBackgroundDispatch || dxnetPolicy.heavyScale <= 0)
+        ? 0
+        : dxnetPolicy && this.upstreamCircuit
+          ? this.upstreamCircuit.scaleLimit(
+              rawDispatchLimit,
+              dxnetPolicy.heavyScale,
+            )
+          : rawDispatchLimit;
     const dispatched = dispatchLimit
       ? await this.dispatchQueuedTasks(now, dispatchLimit, leaseSignal)
       : 0;
@@ -388,6 +408,27 @@ export class AutoUpdateDailyFullUpdateService
       return true;
     }
     if (job.status === 'failed' || job.status === 'canceled') {
+      if (
+        job.status === 'failed' &&
+        (job.errorCode === 'upstream_maintenance' ||
+          classifyDxnetJobErrorCode(
+            {
+              jobType: job.jobType,
+              stage: job.stage,
+              errorCode: job.errorCode ?? null,
+              error: job.error ?? null,
+            },
+            '',
+          ) === 'upstream_maintenance')
+      ) {
+        await this.deferMaintenanceTask(
+          task,
+          now,
+          job.error ?? 'upstream_maintenance',
+          job.id,
+        );
+        return true;
+      }
       if (
         job.status === 'failed' &&
         job.errorCode === 'cabinet_friend_limit_reached'
@@ -625,6 +666,38 @@ export class AutoUpdateDailyFullUpdateService
       .update(autoUpdateProbeStates)
       .set({ dxnetFriendBlockedUntil: null })
       .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
+  }
+
+  private async deferMaintenanceTask(
+    task: AutoUpdateTaskRow,
+    now: Date,
+    error: string,
+    previousJobId?: string,
+  ): Promise<void> {
+    const runAt = this.upstreamCircuit
+      ? this.upstreamCircuit.computeDeferredRunAt('dxnet', now, task.friendCode)
+      : new Date(now.getTime() + this.timing.dailyFullUpdateRetryMs);
+    await this.pg.db
+      .update(autoUpdateTasks)
+      .set({
+        status: 'queued',
+        attempts: sql`GREATEST(0, ${autoUpdateTasks.attempts} - 1)`,
+        runAt,
+        lastError: error,
+        metrics: {
+          ...(task.metrics ?? {}),
+          jobId: null,
+          ...(previousJobId ? { previousJobId } : {}),
+          outcome: 'deferred_upstream_maintenance',
+          deferredUntil: runAt.toISOString(),
+        },
+      })
+      .where(
+        and(
+          eq(autoUpdateTasks.id, task.id),
+          eq(autoUpdateTasks.status, 'processing'),
+        ),
+      );
   }
 
   private async skipFriendLimitBlockedTask(

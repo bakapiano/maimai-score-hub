@@ -34,10 +34,14 @@ import {
   type NewAutoUpdateProbeStateRow,
 } from '../../../common/pg/schema';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import { UpstreamCircuitService } from '../../../common/upstream-circuit';
 import { BotStatusService } from '../../bots/services/bot-status.service';
 import { DxnetAutoUpdateIneligibleException } from '../../job/dxnet-job.exceptions';
 import type { JobResponse } from '../../job/job.types';
-import { JobService } from '../../job/services/job.service';
+import {
+  JobService,
+  classifyDxnetJobErrorCode,
+} from '../../job/services/job.service';
 import { MusicService } from '../../music/services/music.service';
 import { DauService } from '../../observability/services/dau.service';
 import { MetricsService } from '../../observability/services/metrics.service';
@@ -138,6 +142,7 @@ export class AutoUpdateSchedulerService
     @Optional() private readonly metrics?: MetricsService,
     @Optional() private readonly dau?: DauService,
     @Optional() private readonly musicService?: MusicService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
   ) {}
 
   onModuleInit() {
@@ -284,12 +289,44 @@ export class AutoUpdateSchedulerService
       await this.syncEnabledStates(now, signal);
       signal?.throwIfAborted();
 
-      const due = await this.findDueRivalStates(now);
-      const results = await this.runDueStates(due, signal);
+      const [sdgbPolicy, dxnetPolicy] = await Promise.all([
+        this.upstreamCircuit?.getTrafficPolicy('sdgb', now) ??
+          Promise.resolve(null),
+        this.upstreamCircuit?.getTrafficPolicy('dxnet', now) ??
+          Promise.resolve(null),
+      ]);
+
+      const sdgbBlocked =
+        sdgbPolicy !== null &&
+        (!sdgbPolicy.allowBackgroundDispatch ||
+          sdgbPolicy.backgroundScale <= 0);
+      const rawDue = sdgbBlocked ? [] : await this.findDueRivalStates(now);
+      const due =
+        sdgbPolicy && this.upstreamCircuit && sdgbPolicy.backgroundScale < 1
+          ? rawDue.slice(
+              0,
+              this.upstreamCircuit.scaleLimit(
+                rawDue.length,
+                sdgbPolicy.backgroundScale,
+              ),
+            )
+          : rawDue;
+      const results = due.length > 0 ? await this.runDueStates(due, signal) : [];
       signal?.throwIfAborted();
 
-      const mapDue = await this.findDueMapStates(now);
-      const mapResults = await this.runDueMapStates(mapDue, signal);
+      const rawMapDue = sdgbBlocked ? [] : await this.findDueMapStates(now);
+      const mapDue =
+        sdgbPolicy && this.upstreamCircuit && sdgbPolicy.backgroundScale < 1
+          ? rawMapDue.slice(
+              0,
+              this.upstreamCircuit.scaleLimit(
+                rawMapDue.length,
+                sdgbPolicy.backgroundScale,
+              ),
+            )
+          : rawMapDue;
+      const mapResults =
+        mapDue.length > 0 ? await this.runDueMapStates(mapDue, signal) : [];
       signal?.throwIfAborted();
       const pendingFullReconciled = await this.reconcileSettledFullUpdateTasks(
         now,
@@ -299,8 +336,18 @@ export class AutoUpdateSchedulerService
       const pendingFullActive = await this.jobs.countActiveUpdateScoreBySource(
         SETTLED_FULL_UPDATE_SOURCE,
       );
-      const pendingFullDispatchLimit =
+      const rawPendingFullDispatchLimit =
         this.timing.settledFullUpdateDispatchLimit(pendingFullActive);
+      const pendingFullDispatchLimit =
+        dxnetPolicy &&
+        (!dxnetPolicy.allowBackgroundDispatch || dxnetPolicy.heavyScale <= 0)
+          ? 0
+          : dxnetPolicy && this.upstreamCircuit
+            ? this.upstreamCircuit.scaleLimit(
+                rawPendingFullDispatchLimit,
+                dxnetPolicy.heavyScale,
+              )
+            : rawPendingFullDispatchLimit;
       const pendingFullUpdateDue = pendingFullDispatchLimit
         ? await this.findDuePendingFullUpdateStates(
             now,
@@ -857,6 +904,28 @@ export class AutoUpdateSchedulerService
     if (job.status === 'failed' || job.status === 'canceled') {
       if (
         job.status === 'failed' &&
+        (job.errorCode === 'upstream_maintenance' ||
+          classifyDxnetJobErrorCode(
+            {
+              jobType: job.jobType,
+              stage: job.stage,
+              errorCode: job.errorCode ?? null,
+              error: job.error ?? null,
+            },
+            '',
+          ) === 'upstream_maintenance')
+      ) {
+        await this.deferMaintenanceSettledTask(
+          task,
+          now,
+          job.error ?? 'upstream_maintenance',
+          job.id,
+          this.taskMetricDate(task, 'pendingFullUpdateAt'),
+        );
+        return true;
+      }
+      if (
+        job.status === 'failed' &&
         job.errorCode === 'cabinet_friend_limit_reached'
       ) {
         await this.skipFriendLimitBlockedSettledTask(
@@ -900,6 +969,71 @@ export class AutoUpdateSchedulerService
           eq(autoUpdateTasks.status, 'processing'),
         ),
       );
+  }
+
+  private async deferMaintenanceSettledTask(
+    task: AutoUpdateTaskRow,
+    now: Date,
+    error: string,
+    previousJobId?: string,
+    claimedPendingFullUpdateAt?: Date | null,
+  ): Promise<void> {
+    const retryAt = this.upstreamCircuit
+      ? this.upstreamCircuit.computeDeferredRunAt('dxnet', now, task.friendCode)
+      : new Date(now.getTime() + this.timing.settledFullUpdateRetryMs);
+    const taskDiffs = this.taskMetricNumberArray(task, 'diffs');
+    const effectiveClaimedAt =
+      claimedPendingFullUpdateAt ??
+      this.taskMetricDate(task, 'pendingFullUpdateAt');
+    const pendingCond = effectiveClaimedAt
+      ? or(
+          isNull(autoUpdateProbeStates.pendingFullUpdateAt),
+          eq(autoUpdateProbeStates.pendingFullUpdateAt, effectiveClaimedAt),
+        )
+      : isNull(autoUpdateProbeStates.pendingFullUpdateAt);
+    await this.pg.withTransaction(async (tx) => {
+      const [updatedTask] = await tx
+        .update(autoUpdateTasks)
+        .set({
+          status: 'canceled',
+          runAt: null,
+          lastError: error,
+          metrics: {
+            ...(task.metrics ?? {}),
+            jobId: null,
+            ...(previousJobId ? { previousJobId } : {}),
+            outcome: 'deferred_upstream_maintenance',
+            deferredUntil: retryAt.toISOString(),
+          },
+        })
+        .where(
+          and(
+            eq(autoUpdateTasks.id, task.id),
+            eq(autoUpdateTasks.status, 'processing'),
+          ),
+        )
+        .returning({ id: autoUpdateTasks.id });
+      if (!updatedTask) {
+        return;
+      }
+      await tx
+        .update(autoUpdateProbeStates)
+        .set({
+          pendingFullUpdateAt: retryAt,
+          ...(taskDiffs.length > 0
+            ? {
+                pendingSettledDiffs: sqlSmallintArrayUnion(
+                  autoUpdateProbeStates.pendingSettledDiffs,
+                  taskDiffs,
+                ),
+              }
+            : {}),
+          schedulerVersion: SCHEDULER_VERSION,
+        })
+        .where(
+          and(eq(autoUpdateProbeStates.friendCode, task.friendCode), pendingCond),
+        );
+    });
   }
 
   private async skipFriendLimitBlockedSettledTask(

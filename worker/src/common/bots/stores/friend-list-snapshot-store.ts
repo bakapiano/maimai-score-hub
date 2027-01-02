@@ -5,8 +5,14 @@ export type FriendListSnapshot = {
   updatedAt: Date;
 };
 
+export type ObservedFriendCount = {
+  count: number;
+  updatedAt: Date;
+};
+
 export class FriendListSnapshotStore {
   private snapshot: FriendListSnapshot | null = null;
+  private observedFriendCount: ObservedFriendCount | null = null;
   private changed: (() => void) | null = null;
 
   getSnapshot(): FriendListSnapshot | null {
@@ -27,11 +33,52 @@ export class FriendListSnapshotStore {
       friends: nextFriends,
       updatedAt,
     };
+    this.observedFriendCount = {
+      count: nextFriends.length,
+      updatedAt,
+    };
     if (changed) this.notifyChanged();
+  }
+
+  recordObservedFriendCount(count: number, updatedAt = new Date()): void {
+    if (!Number.isFinite(count) || count < 0) return;
+    const normalized = Math.floor(count);
+    if (
+      this.observedFriendCount &&
+      updatedAt.getTime() < this.observedFriendCount.updatedAt.getTime()
+    ) {
+      return;
+    }
+    this.observedFriendCount = {
+      count: normalized,
+      updatedAt,
+    };
+  }
+
+  getObservedFriendCount(): ObservedFriendCount | null {
+    if (!this.observedFriendCount) return null;
+    return {
+      count: this.observedFriendCount.count,
+      updatedAt: new Date(this.observedFriendCount.updatedAt),
+    };
+  }
+
+  getEffectiveFriendCount(): number {
+    if (this.observedFriendCount && this.snapshot) {
+      return this.observedFriendCount.updatedAt.getTime() >=
+        this.snapshot.updatedAt.getTime()
+        ? this.observedFriendCount.count
+        : this.snapshot.friends.length;
+    }
+    if (this.observedFriendCount) {
+      return this.observedFriendCount.count;
+    }
+    return this.snapshot?.friends.length ?? 0;
   }
 
   clear(): void {
     this.snapshot = null;
+    this.observedFriendCount = null;
   }
 
   recordFriendRelation(friendCode: string, isFriend: boolean): void {

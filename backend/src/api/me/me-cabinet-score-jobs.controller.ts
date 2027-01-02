@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Optional,
   Param,
   Post,
   Req,
@@ -20,6 +21,7 @@ import { AuthGuard } from '../../modules/auth/guards/auth.guard';
 import { CabinetScoreSyncService } from '../../modules/cabinet-score-sync/cabinet-score-sync.service';
 import { ExternalApiCompat } from '../../common/decorators/external-api-compat.decorator';
 import { decodeQrImage } from '../../common/qr-decode';
+import { UpstreamCircuitService } from '../../common/upstream-circuit';
 
 type AuthedRequest = Request & { user?: { sub?: string } };
 const MultipartFieldsSchema = z
@@ -30,7 +32,10 @@ const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 @Controller('me/cabinet-score-jobs')
 @UseGuards(AuthGuard)
 export class MeCabinetScoreJobsController {
-  constructor(private readonly jobs: CabinetScoreSyncService) {}
+  constructor(
+    private readonly jobs: CabinetScoreSyncService,
+    @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
+  ) {}
 
   @ExternalApiCompat({
     consumers: [
@@ -89,6 +94,7 @@ export class MeCabinetScoreJobsController {
         message: '请粘贴二维码字符串或上传二维码图片',
       });
     }
+    await this.upstreamCircuit?.assertInteractiveAllowed('sdgb');
     return this.jobs.create(ownerUserId, qrCode.trim());
   }
 

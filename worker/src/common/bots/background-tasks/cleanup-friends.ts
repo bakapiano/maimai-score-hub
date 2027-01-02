@@ -10,6 +10,7 @@ import {
   completeFriendshipEviction,
   getActiveFriendCodes,
 } from "../../backend/jobs.ts";
+import { DxnetMaintenanceError } from "../../maimai/infra/errors.ts";
 import {
   REQUEST_PRIORITY_BACKGROUND,
   REQUEST_PRIORITY_EMERGENCY_CLEANUP,
@@ -56,16 +57,25 @@ export async function runCleanup(manager: BotManager): Promise<void> {
   if (!bot || bot.expired) {
     return;
   }
+  if (manager.isUpstreamMaintenanceActive()) {
+    return;
+  }
 
   cleanupRunning = true;
   console.log("[CleanupService] Starting cleanup...");
 
   try {
     const cachedFriendCount =
-      manager.friendListSnapshots.getSnapshot()?.friends.length ?? 0;
+      manager.friendListSnapshots.getEffectiveFriendCount();
     await cleanupForBot(bot, { cachedFriendCount });
     console.log("[CleanupService] Cleanup completed");
   } catch (err) {
+    if (err instanceof DxnetMaintenanceError) {
+      console.warn(
+        `[CleanupService] Paused due to upstream maintenance (${err.reason})`,
+      );
+      return;
+    }
     console.error("[CleanupService] Cleanup failed:", err);
   } finally {
     cleanupRunning = false;
@@ -109,7 +119,7 @@ export async function cleanupForBot(
     const scanPriority = resolveCleanupScanPriority(
       options.cachedFriendCount ?? 0,
     );
-    const { sentRequests, acceptRequests, friendInfos } =
+    const { sentRequests, acceptRequests, friendInfos, expectedCount } =
       await runWithRequestContext({ requestPriority: scanPriority }, async () => {
         const [sent, accept] = await Promise.all([
           client.friends.getSentRequests(),
@@ -117,17 +127,25 @@ export async function cleanupForBot(
         ]);
         // Fetch paginated friend list sequentially after request pages so
         // /friend/invite/ and /friend/accept/ do not interleave with /friend/pages/.
-        const friendsList = await client.friends.getFriendList();
+        const detailed =
+          typeof client.friends.getFriendListDetailed === "function"
+            ? await client.friends.getFriendListDetailed()
+            : {
+                friends: await client.friends.getFriendList(),
+                expectedCount: null,
+              };
         return {
           sentRequests: sent,
           acceptRequests: accept,
-          friendInfos: friendsList,
+          friendInfos: detailed.friends,
+          expectedCount: detailed.expectedCount,
         };
       });
     const friends = friendInfos.map((f) => f.friendCode);
+    const effectiveFriendCount = Math.max(friends.length, expectedCount ?? 0);
 
     console.log(
-      `[CleanupService] Bot ${botFriendCode} has ${sentRequests.length} sent requests, ${acceptRequests.length} accept requests and ${friends.length} friends (scanPriority=${scanPriority})`,
+      `[CleanupService] Bot ${botFriendCode} has ${sentRequests.length} sent requests, ${acceptRequests.length} accept requests and ${friends.length} friends (expected=${expectedCount ?? friends.length}, scanPriority=${scanPriority})`,
     );
 
     const activeFriendCodes = await fetchActiveFriendCodes(botFriendCode);
@@ -137,7 +155,7 @@ export async function cleanupForBot(
       `[CleanupService] Bot ${botFriendCode} has ${activeFriendCodes.length} active jobs`,
     );
 
-    const removalPriority = resolveCleanupRemovalPriority(friends.length);
+    const removalPriority = resolveCleanupRemovalPriority(effectiveFriendCount);
     await runWithRequestContext(
       { requestPriority: removalPriority },
       async () => {

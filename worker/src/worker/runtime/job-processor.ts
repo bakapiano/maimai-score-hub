@@ -144,7 +144,7 @@ export class DxnetJobProcessor {
       job.cabinetFriendshipStatus !== "not_required"
     ) {
       const cachedFriendCount =
-        botManager.friendListSnapshots.getSnapshot()?.friends.length ?? 0;
+        botManager.friendListSnapshots.getEffectiveFriendCount();
       if (cachedFriendCount >= BACKGROUND_FRIEND_HIGH_WATERMARK) {
         console.warn(
           `[Worker] Bot ${bot.friendCode} friend count ${cachedFriendCount} >= ${BACKGROUND_FRIEND_HIGH_WATERMARK}; delaying background job ${job.id} and triggering cleanup`,
