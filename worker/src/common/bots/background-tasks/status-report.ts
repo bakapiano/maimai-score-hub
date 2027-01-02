@@ -153,7 +153,14 @@ export async function refreshBotFriendList(manager: BotManager): Promise<void> {
   }
 
   const bot = manager.getBot();
-  if (!bot || bot.expired || manager.isUpstreamMaintenanceActive()) return;
+  if (
+    !bot ||
+    bot.expired ||
+    manager.isUpstreamMaintenanceActive() ||
+    manager.isFriendScanFrozen()
+  ) {
+    return;
+  }
 
   const snapshot = getFriendListSnapshot(manager);
   if (snapshot && isRecent(snapshot.updatedAt)) {

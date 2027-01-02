@@ -34,6 +34,53 @@ export class BotManager {
   private upstreamMaintenanceReason: string | null = null;
   private upstreamHealthObservedAt: Date | null = null;
   private upstreamLastState: "ok" | "maintenance" | "error" | null = null;
+  private friendScanFreezeCount = 0;
+  private inFlightRemoveFriends = 0;
+  private readonly removeDrainWaiters = new Set<() => void>();
+
+  isFriendScanFrozen(): boolean {
+    return this.friendScanFreezeCount > 0;
+  }
+
+  beginLocalFriendScanFreeze(): void {
+    this.friendScanFreezeCount += 1;
+  }
+
+  endLocalFriendScanFreeze(): void {
+    this.friendScanFreezeCount = Math.max(0, this.friendScanFreezeCount - 1);
+  }
+
+  async runTrackedRemoveFriend<T>(fn: () => Promise<T>): Promise<T> {
+    this.inFlightRemoveFriends += 1;
+    try {
+      return await fn();
+    } finally {
+      this.inFlightRemoveFriends = Math.max(0, this.inFlightRemoveFriends - 1);
+      if (this.inFlightRemoveFriends === 0 && this.removeDrainWaiters.size > 0) {
+        const waiters = [...this.removeDrainWaiters];
+        this.removeDrainWaiters.clear();
+        for (const resolve of waiters) {
+          resolve();
+        }
+      }
+    }
+  }
+
+  async waitForLocalRemoveFriendDrain(timeoutMs = 3_000): Promise<boolean> {
+    if (this.inFlightRemoveFriends === 0) {
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.removeDrainWaiters.delete(done);
+        resolve(this.inFlightRemoveFriends === 0);
+      };
+      const timer = setTimeout(done, Math.max(0, timeoutMs));
+      timer.unref?.();
+      this.removeDrainWaiters.add(done);
+    });
+  }
 
   isUpstreamMaintenanceActive(): boolean {
     return this.upstreamMaintenanceActive;

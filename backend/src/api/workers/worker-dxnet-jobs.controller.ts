@@ -3,21 +3,27 @@ import {
   Controller,
   Get,
   HttpCode,
+  Optional,
   Param,
   Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
 import {
+  AcquireFriendScanFreezeBodySchema,
   ClaimFriendshipEvictionsBodySchema,
   CompleteFriendshipEvictionBodySchema,
   JobPatchBodySchema,
   PrepareCabinetFriendshipBodySchema,
+  ReleaseFriendScanFreezeBodySchema,
+  type AcquireFriendScanFreezeBody,
   type ClaimFriendshipEvictionsBody,
   type CompleteFriendshipEvictionBody,
   type PrepareCabinetFriendshipBody,
+  type ReleaseFriendScanFreezeBody,
 } from '@maimai-score-hub/shared';
 
+import { BotFriendMutationBarrierService } from '../../modules/bots/services/bot-friend-mutation-barrier.service';
 import { BotFriendshipPoolService } from '../../modules/bots/services/bot-friendship-pool.service';
 import { JobService } from '../../modules/job/services/job.service';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
@@ -34,6 +40,8 @@ export class WorkerDxnetJobsController {
     private readonly qrLogin: QrLoginService,
     private readonly cabinetPreparation: DxnetCabinetPreparationService,
     private readonly friendshipPool: BotFriendshipPoolService,
+    @Optional()
+    private readonly friendMutationBarrier?: BotFriendMutationBarrierService,
   ) {}
 
   @Get('bots/:botUserFriendCode/active-friend-codes')
@@ -50,6 +58,9 @@ export class WorkerDxnetJobsController {
     @Body(new ZodValidationPipe(ClaimFriendshipEvictionsBodySchema))
     body: ClaimFriendshipEvictionsBody,
   ) {
+    if (await this.friendMutationBarrier?.isScanFrozen(botUserFriendCode)) {
+      return { evictFriendCodes: [] };
+    }
     const [activeJobFriendCodes, protectedRivalNames] = await Promise.all([
       this.jobs.getActiveFriendCodesByBot(botUserFriendCode),
       this.qrLogin.getRunningRivalNames(),
@@ -61,6 +72,44 @@ export class WorkerDxnetJobsController {
       protectedRivalNames,
       softLimit: body.softLimit,
     });
+  }
+
+  @Post('bots/:botUserFriendCode/friendships/scan-freeze')
+  @HttpCode(200)
+  async acquireFriendScanFreeze(
+    @Param('botUserFriendCode') botUserFriendCode: string,
+    @Body(new ZodValidationPipe(AcquireFriendScanFreezeBodySchema))
+    body: AcquireFriendScanFreezeBody,
+  ) {
+    if (!this.friendMutationBarrier) {
+      return { acquired: true, drained: true, inFlightRemaining: 0 };
+    }
+    return this.friendMutationBarrier.acquireScanFreeze(
+      botUserFriendCode,
+      body.holderId,
+      {
+        ttlMs: body.ttlMs,
+        waitTimeoutMs: body.waitTimeoutMs,
+        drainTimeoutMs: body.drainTimeoutMs,
+      },
+    );
+  }
+
+  @Post('bots/:botUserFriendCode/friendships/scan-unfreeze')
+  @HttpCode(200)
+  async releaseFriendScanFreeze(
+    @Param('botUserFriendCode') botUserFriendCode: string,
+    @Body(new ZodValidationPipe(ReleaseFriendScanFreezeBodySchema))
+    body: ReleaseFriendScanFreezeBody,
+  ) {
+    if (!this.friendMutationBarrier) {
+      return { released: true };
+    }
+    const released = await this.friendMutationBarrier.releaseScanFreeze(
+      botUserFriendCode,
+      body.holderId,
+    );
+    return { released };
   }
 
   @Post('bots/:botUserFriendCode/friendships/complete-eviction')

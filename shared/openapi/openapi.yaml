@@ -5277,6 +5277,95 @@ paths:
                     type: boolean
                 required:
                   - ok
+  /workers/dxnet/bots/{botUserFriendCode}/friendships/scan-freeze:
+    post:
+      tags: *a7
+      parameters:
+        - name: botUserFriendCode
+          in: path
+          required: true
+          schema:
+            type: string
+      operationId: job.acquireFriendScanFreeze
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                holderId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                ttlMs:
+                  type: integer
+                  minimum: 1000
+                  maximum: 30000
+                waitTimeoutMs:
+                  type: integer
+                  minimum: 0
+                  maximum: 30000
+                drainTimeoutMs:
+                  type: integer
+                  minimum: 0
+                  maximum: 10000
+              required:
+                - holderId
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  acquired:
+                    type: boolean
+                  drained:
+                    type: boolean
+                  inFlightRemaining:
+                    type: integer
+                    minimum: 0
+                required:
+                  - acquired
+                  - drained
+                  - inFlightRemaining
+  /workers/dxnet/bots/{botUserFriendCode}/friendships/scan-unfreeze:
+    post:
+      tags: *a7
+      parameters:
+        - name: botUserFriendCode
+          in: path
+          required: true
+          schema:
+            type: string
+      operationId: job.releaseFriendScanFreeze
+      requestBody:
+        description: Body
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                holderId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+              required:
+                - holderId
+      responses:
+        "200":
+          description: "200"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  released:
+                    type: boolean
+                required:
+                  - released
   /workers/dxnet/jobs/{jobId}/cache/{diff}/{type}:
     get:
       tags: *a7

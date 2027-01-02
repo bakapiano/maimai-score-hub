@@ -209,3 +209,60 @@ export async function getActiveFriendCodes(
 
   return response.body;
 }
+
+export async function acquireFriendScanFreeze(
+  botUserFriendCode: string,
+  holderId: string,
+  options: {
+    ttlMs?: number;
+    waitTimeoutMs?: number;
+    drainTimeoutMs?: number;
+  } = {},
+): Promise<{
+  acquired: boolean;
+  drained: boolean;
+  inFlightRemaining: number;
+}> {
+  try {
+    const response = await client.acquireFriendScanFreeze({
+      params: { botUserFriendCode },
+      body: { holderId, ...options },
+    });
+    if (response.status === 404) {
+      // Rolling deploy backwards-compatibility: older backend without route.
+      return { acquired: true, drained: true, inFlightRemaining: 0 };
+    }
+    if (response.status !== 200) {
+      console.warn(
+        `[FriendScanFreeze] acquire returned HTTP ${response.status}; failing open`,
+      );
+      return { acquired: true, drained: true, inFlightRemaining: 0 };
+    }
+    return response.body;
+  } catch (err) {
+    console.warn("[FriendScanFreeze] acquire failed; failing open:", err);
+    return { acquired: true, drained: true, inFlightRemaining: 0 };
+  }
+}
+
+export async function releaseFriendScanFreeze(
+  botUserFriendCode: string,
+  holderId: string,
+): Promise<boolean> {
+  try {
+    const response = await client.releaseFriendScanFreeze({
+      params: { botUserFriendCode },
+      body: { holderId },
+    });
+    if (response.status === 404) {
+      return false;
+    }
+    if (response.status !== 200) {
+      return false;
+    }
+    return response.body.released;
+  } catch (err) {
+    console.warn("[FriendScanFreeze] release failed:", err);
+    return false;
+  }
+}
