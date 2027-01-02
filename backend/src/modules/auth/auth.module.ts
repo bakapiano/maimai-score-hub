@@ -32,10 +32,10 @@ import { randomBytes } from 'node:crypto';
         signOptions: { expiresIn: '7d' },
       }),
     }),
-    UsersModule,
+    forwardRef(() => UsersModule),
     SdgbWorkerModule,
-    SyncModule,
-    BotsModule,
+    forwardRef(() => SyncModule),
+    forwardRef(() => BotsModule),
     forwardRef(() => JobModule),
   ],
   providers: [

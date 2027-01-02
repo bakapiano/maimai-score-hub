@@ -20,7 +20,7 @@ import { JobService } from './services/job.service';
   imports: [
     SdgbWorkerModule,
     ProberExportModule,
-    BotsModule,
+    forwardRef(() => BotsModule),
     forwardRef(() => SyncModule),
     forwardRef(() => AuthModule),
     forwardRef(() => UsersModule),

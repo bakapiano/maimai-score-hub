@@ -16,13 +16,13 @@ import { AutoUpdateSchedulerService } from './services/auto-update-scheduler.ser
 
 @Module({
   imports: [
-    UsersModule,
+    forwardRef(() => UsersModule),
     forwardRef(() => JobModule),
-    MusicModule,
-    ProberExportModule,
-    BotsModule,
-    SdgbWorkerModule,
-    SyncModule,
+    forwardRef(() => MusicModule),
+    forwardRef(() => ProberExportModule),
+    forwardRef(() => BotsModule),
+    forwardRef(() => SdgbWorkerModule),
+    forwardRef(() => SyncModule),
   ],
   providers: [
     AutoUpdateActivityService,
