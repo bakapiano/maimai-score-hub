@@ -44,7 +44,10 @@ import {
 } from '../../common/errors/user-error-messages';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import { getImportToken } from '../../common/prober/diving-fish/api';
-import { ProberExportService } from '../../modules/prober-export/services/prober-export.service';
+import {
+  isValidProberImportToken,
+  ProberExportService,
+} from '../../modules/prober-export/services/prober-export.service';
 import type { ProberExportProvider } from '../../common/pg/schema';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
 import { MetricsService } from '../../modules/observability/services/metrics.service';
@@ -155,11 +158,31 @@ export class MeController {
 
     const updateInput: Record<string, unknown> = {};
 
+    const normalizeImportToken = (
+      raw: string | null | undefined,
+    ): string | null => {
+      if (raw === null) {
+        return null;
+      }
+      const trimmed = (raw ?? '').trim();
+      if (!trimmed) {
+        return null;
+      }
+      if (!isValidProberImportToken(trimmed)) {
+        throw new BadRequestException(
+          '导入 Token 格式无效，仅支持纯 ASCII 字符',
+        );
+      }
+      return trimmed;
+    };
+
     if (body.divingFishImportToken !== undefined) {
-      updateInput.divingFishImportToken = body.divingFishImportToken ?? null;
+      updateInput.divingFishImportToken = normalizeImportToken(
+        body.divingFishImportToken,
+      );
     }
     if (body.lxnsImportToken !== undefined) {
-      updateInput.lxnsImportToken = body.lxnsImportToken ?? null;
+      updateInput.lxnsImportToken = normalizeImportToken(body.lxnsImportToken);
     }
     if (body.autoUpdate !== undefined) {
       if (body.autoUpdate) {
