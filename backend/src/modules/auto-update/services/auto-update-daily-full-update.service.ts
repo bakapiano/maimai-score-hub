@@ -93,6 +93,9 @@ export class AutoUpdateDailyFullUpdateService
   ) {}
 
   onModuleInit(): void {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     this.drainTimer = setInterval(() => {
       void this.runScheduledDrain();
     }, this.timing.dailyFullUpdateDrainIntervalMs);
