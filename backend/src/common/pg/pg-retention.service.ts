@@ -55,6 +55,11 @@ export const PG_RETENTION_RULES: readonly PgRetentionRule[] = [
     key: 'bucket_key',
     where: `triggered_at < now() - interval '30 days' AND status IN ('completed', 'failed')`,
   },
+  {
+    table: 'auto_update_v2_events',
+    key: 'id',
+    where: `created_at < now() - interval '7 days'`,
+  },
 ];
 
 const BATCH_SIZE = 5000;

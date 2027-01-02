@@ -101,6 +101,9 @@ export class ProberExportWorkerService
   }
 
   onModuleInit(): void {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     this.stopped = false;
     this.loopPromises.push(
       this.runConsumerLoop(

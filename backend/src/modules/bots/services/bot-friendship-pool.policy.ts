@@ -5,10 +5,12 @@ import type {
 
 /** Idle keep-alive TTL for cabinet-bound temporary friendships (re-addable via SDGB). */
 export const CABINET_TEMP_IDLE_TTL_MS = 4 * 60_000;
+/** Extended keep-alive TTL for cabinet-bound friends actively in an Auto-Update V2 session. */
+export const CABINET_TEMP_IN_SESSION_IDLE_TTL_MS = 20 * 60_000;
 /** Idle keep-alive TTL for unbound manual friendships (must be kept for 7 days). */
 export const MANUAL_IDLE_TTL_MS = 7 * 24 * 60 * 60_000;
 /** Soft pool cap per bot; idle connections above this watermark are evicted LRU. */
-export const FRIEND_POOL_SOFT_LIMIT = 35;
+export const FRIEND_POOL_SOFT_LIMIT = 45;
 /** Stale evicting fence recovery window if a worker crashes mid-removeFriend. */
 export const EVICTING_STALE_MS = 2 * 60_000;
 /** Grace window for in-flight addRival transitions before eviction may touch them. */
@@ -33,6 +35,7 @@ export interface SelectPoolEvictionsInput {
   leasedFriendCodes: ReadonlySet<string>;
   protectedRivalNames: ReadonlySet<string>;
   userActivityMap: ReadonlyMap<string, PoolUserActivity>;
+  inSessionFriendCodes?: ReadonlySet<string>;
   softLimit?: number;
   nowMs?: number;
 }
@@ -99,6 +102,7 @@ function isBaseEvictable(
   row: BotFriendshipRow | undefined,
   user: PoolUserActivity | undefined,
   nowMs: number,
+  isInSession: boolean,
 ): boolean {
   if (!user) {
     return true;
@@ -106,6 +110,12 @@ function isBaseEvictable(
   const kind = resolveEffectiveKind(row, user);
   const cooldownMs = row?.cooldownUntil?.getTime() ?? null;
   if (kind === 'cabinet_temp') {
+    const lastUsedMs = row?.lastUsedAt?.getTime() ?? row?.updatedAt.getTime() ?? 0;
+    if (isInSession && lastUsedMs > 0) {
+      if (lastUsedMs + CABINET_TEMP_IN_SESSION_IDLE_TTL_MS > nowMs) {
+        return false;
+      }
+    }
     if (cooldownMs === null) {
       return true;
     }
@@ -113,8 +123,10 @@ function isBaseEvictable(
       row?.kind === 'manual'
         ? Math.min(
             cooldownMs,
-            (row.lastUsedAt?.getTime() ?? row.updatedAt.getTime()) +
-              CABINET_TEMP_IDLE_TTL_MS,
+            lastUsedMs +
+              (isInSession
+                ? CABINET_TEMP_IN_SESSION_IDLE_TTL_MS
+                : CABINET_TEMP_IDLE_TTL_MS),
           )
         : cooldownMs;
     return effectiveCooldownMs <= nowMs;
@@ -131,9 +143,9 @@ function isBaseEvictable(
 /**
  * Pure pool eviction selector:
  * 1. Never evicts leased friends, active QR-login rival names, or fresh `adding` rows.
- * 2. Evicts unknown users, expired `cabinet_temp` (>4m idle), and inactive `manual` (>7d).
+ * 2. Evicts unknown users, expired `cabinet_temp` (>4m idle, or >20m when in_session), and inactive `manual` (>7d).
  * 3. If remaining active friends still exceed `softLimit`, evicts idle connections LRU
- *    with `cabinet_temp` reclaimed before `manual`.
+ *    with priority: 0 = idle `cabinet_temp`, 1 = `in_session` `cabinet_temp`, 2 = `manual`.
  */
 export function selectPoolEvictions(input: SelectPoolEvictionsInput): string[] {
   const {
@@ -142,6 +154,7 @@ export function selectPoolEvictions(input: SelectPoolEvictionsInput): string[] {
     leasedFriendCodes,
     protectedRivalNames,
     userActivityMap,
+    inSessionFriendCodes,
     softLimit = FRIEND_POOL_SOFT_LIMIT,
     nowMs = Date.now(),
   } = input;
@@ -167,7 +180,8 @@ export function selectPoolEvictions(input: SelectPoolEvictionsInput): string[] {
       continue;
     }
     const user = userActivityMap.get(friend.friendCode);
-    if (isBaseEvictable(row, user, nowMs)) {
+    const isInSession = Boolean(inSessionFriendCodes?.has(friend.friendCode));
+    if (isBaseEvictable(row, user, nowMs, isInSession)) {
       removals.add(friend.friendCode);
       continue;
     }
@@ -177,9 +191,11 @@ export function selectPoolEvictions(input: SelectPoolEvictionsInput): string[] {
       user?.lastActiveAt?.getTime() ??
       row?.lastConfirmedAt?.getTime() ??
       0;
+    const kindPriority =
+      kind === 'cabinet_temp' ? (isInSession ? 1 : 0) : 2;
     retainedCandidates.push({
       friendCode: friend.friendCode,
-      kindPriority: kind === 'cabinet_temp' ? 0 : 1,
+      kindPriority,
       lruMs,
     });
   }

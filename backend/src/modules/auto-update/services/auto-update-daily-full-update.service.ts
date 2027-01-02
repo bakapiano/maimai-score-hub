@@ -288,7 +288,12 @@ export class AutoUpdateDailyFullUpdateService
         changed,
         eq(autoUpdateProbeStates.friendCode, changed.friendCode),
       )
-      .where(eq(autoUpdateProbeStates.enabled, true));
+      .where(
+        and(
+          eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, 'rival-first-v1'),
+        ),
+      );
     const changedCount = Math.max(
       states.length,
       Number(changedSummary?.count ?? states.length),
@@ -482,6 +487,7 @@ export class AutoUpdateDailyFullUpdateService
           eq(autoUpdateProbeStates.friendCode, task.friendCode),
           eq(autoUpdateProbeStates.cabinetUserId, task.cabinetUserId),
           eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, 'rival-first-v1'),
           eq(users.autoUpdate, true),
         ),
       )

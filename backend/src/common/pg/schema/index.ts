@@ -43,6 +43,8 @@ export const pgSchema = {
   autoUpdateProbeStates: ops.autoUpdateProbeStates,
   autoUpdateRuns: ops.autoUpdateRuns,
   autoUpdateFcfsStaged: ops.autoUpdateFcfsStaged,
+  autoUpdateV2States: ops.autoUpdateV2States,
+  autoUpdateV2Events: ops.autoUpdateV2Events,
   botFriendships: ops.botFriendships,
   botFriendshipLeases: ops.botFriendshipLeases,
 };
@@ -126,3 +128,7 @@ export type NewBotFriendshipRow = typeof ops.botFriendships.$inferInsert;
 export type BotFriendshipLeaseRow = typeof ops.botFriendshipLeases.$inferSelect;
 export type NewBotFriendshipLeaseRow =
   typeof ops.botFriendshipLeases.$inferInsert;
+export type AutoUpdateV2StateRow = typeof ops.autoUpdateV2States.$inferSelect;
+export type NewAutoUpdateV2StateRow = typeof ops.autoUpdateV2States.$inferInsert;
+export type AutoUpdateV2EventRow = typeof ops.autoUpdateV2Events.$inferSelect;
+export type NewAutoUpdateV2EventRow = typeof ops.autoUpdateV2Events.$inferInsert;

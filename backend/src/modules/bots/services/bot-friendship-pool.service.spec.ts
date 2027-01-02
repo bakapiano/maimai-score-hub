@@ -346,4 +346,88 @@ describe('BotFriendshipPoolService eviction completion', () => {
       evictingSince: null,
     });
   });
+
+  it('keeps in_session cabinet_temp friends warm for 20m and evicts idle temp before in_session before manual', () => {
+    const idleTemp = 'fc-idle-temp';
+    const inSessionTemp = 'fc-in-session';
+    const manualUser = 'fc-manual';
+    const tenMinAgo = new Date(NOW_MS - 10 * 60_000);
+    const expiredCooldown = new Date(NOW_MS - 60_000);
+
+    const rows = new Map([
+      [
+        idleTemp,
+        makeRow(idleTemp, {
+          kind: 'cabinet_temp',
+          lastUsedAt: new Date(NOW_MS - 2 * 60_000),
+          cooldownUntil: new Date(NOW_MS + 2 * 60_000),
+        }),
+      ],
+      [
+        inSessionTemp,
+        makeRow(inSessionTemp, {
+          kind: 'cabinet_temp',
+          lastUsedAt: tenMinAgo,
+          cooldownUntil: expiredCooldown,
+        }),
+      ],
+      [
+        manualUser,
+        makeRow(manualUser, {
+          kind: 'manual',
+          lastUsedAt: tenMinAgo,
+          cooldownUntil: new Date(NOW_MS + 86_400_000),
+        }),
+      ],
+    ]);
+
+    const activity = new Map([
+      [
+        idleTemp,
+        { friendCode: idleTemp, cabinetUserId: 1, lastActiveAt: NOW },
+      ],
+      [
+        inSessionTemp,
+        { friendCode: inSessionTemp, cabinetUserId: 2, lastActiveAt: NOW },
+      ],
+      [
+        manualUser,
+        { friendCode: manualUser, cabinetUserId: null, lastActiveAt: NOW },
+      ],
+    ]);
+
+    // Without overflow, in_session temp stays warm past 4m (up to 20m)
+    const noOverflow = selectPoolEvictions({
+      observedFriends: [
+        { friendCode: idleTemp },
+        { friendCode: inSessionTemp },
+        { friendCode: manualUser },
+      ],
+      rowsByFriendCode: rows,
+      leasedFriendCodes: new Set(),
+      protectedRivalNames: new Set(),
+      userActivityMap: activity,
+      inSessionFriendCodes: new Set([inSessionTemp]),
+      softLimit: 45,
+      nowMs: NOW_MS,
+    });
+    expect(noOverflow).toEqual([]);
+
+    // Under softLimit=2 overflow, idle temp is evicted before in_session temp
+    const overflow1 = selectPoolEvictions({
+      observedFriends: [
+        { friendCode: idleTemp },
+        { friendCode: inSessionTemp },
+        { friendCode: manualUser },
+      ],
+      rowsByFriendCode: rows,
+      leasedFriendCodes: new Set(),
+      protectedRivalNames: new Set(),
+      userActivityMap: activity,
+      inSessionFriendCodes: new Set([inSessionTemp]),
+      softLimit: 2,
+      nowMs: NOW_MS,
+    });
+    expect(overflow1).toEqual([idleTemp]);
+  });
 });

@@ -143,6 +143,9 @@ export class SdgbNatsMusicScoreRunnerService
   ) {}
 
   onModuleInit(): void {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     // Run recovery immediately on startup so any interrupted sessions that had
     // already logged in before a crash/restart are safely logged out right away.
     void this.runScheduledRecovery();

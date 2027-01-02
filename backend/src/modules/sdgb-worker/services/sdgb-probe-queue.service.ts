@@ -205,6 +205,9 @@ export class SdgbProbeQueueService implements OnModuleInit {
   }
 
   onModuleInit(): void {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     this.nats.queueSubscribe(
       SDGB_PROBE_PULL_SUBJECT,
       SDGB_PROBE_DISPATCHER_QUEUE,

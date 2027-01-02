@@ -1,0 +1,105 @@
+{
+  "uid": "msh-auto-update-v2",
+  "title": "04 - Auto-Update V2",
+  "tags": ["maimai", "auto-update", "v2"],
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "In-Session Users & Throughput",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "targets": [
+        { "refId": "A", "expr": "msh_au2_states_total{state=\"in_session\"}", "legendFormat": "in_session" },
+        { "refId": "B", "expr": "msh_au2_states_total{state=\"cooling\"}", "legendFormat": "cooling" },
+        { "refId": "C", "expr": "sum(rate(msh_au2_probe_total{outcome=\"hit\"}[5m])) * 60", "legendFormat": "hits/min" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Update & E2E Export Latency (P50 / P90)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_au2_e2e_export_latency_seconds_bucket{stage=\"hit_to_export1\"}[5m])))", "legendFormat": "hit->export1 P50" },
+        { "refId": "B", "expr": "histogram_quantile(0.90, sum by (le) (rate(msh_au2_e2e_export_latency_seconds_bucket{stage=\"hit_to_export1\"}[5m])))", "legendFormat": "hit->export1 P90" },
+        { "refId": "C", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_au2_e2e_export_latency_seconds_bucket{stage=\"enrich_to_export2\"}[5m])))", "legendFormat": "enrich->export2 P50" },
+        { "refId": "D", "expr": "histogram_quantile(0.90, sum by (le) (rate(msh_au2_e2e_export_latency_seconds_bucket{stage=\"enrich_to_export2\"}[5m])))", "legendFormat": "enrich->export2 P90" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Manual Preemption Rate (V2 Cohort)",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(msh_au2_manual_preempt_total{preempted=\"true\"}[1h])) / clamp_min(sum(rate(msh_au2_manual_preempt_total[1h])), 0.0001)", "legendFormat": "preempted ratio" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Pipeline Success Rates (SDGB / DXNet / Export)",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(msh_au2_probe_total{outcome=~\"hit|unchanged\"}[5m])) / clamp_min(sum(rate(msh_au2_probe_total{outcome=~\"hit|unchanged|error\"}[5m])), 0.01)", "legendFormat": "SDGB probe" },
+        { "refId": "B", "expr": "sum(rate(msh_au2_enrich_total{outcome=\"completed\"}[5m])) / clamp_min(sum(rate(msh_au2_enrich_total{outcome=~\"completed|failed\"}[5m])), 0.01)", "legendFormat": "DXNet enrich" },
+        { "refId": "C", "expr": "sum(rate(msh_prober_export_total{status=\"completed\"}[5m])) / clamp_min(sum(rate(msh_prober_export_total{status=~\"completed|failed\",error_class!~\"not_found_404|invalid_token\"}[5m])), 0.01)", "legendFormat": "Prober export" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Upstream Pressure (SDGB QPS & Bot Pool)",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "vm" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (kind) (rate(msh_au2_probe_total{outcome=~\"hit|unchanged|error\"}[1m]))", "legendFormat": "SDGB {{kind}} QPS" },
+        { "refId": "B", "expr": "max(msh_dxnet_bot_friends)", "legendFormat": "bot friends" },
+        { "refId": "C", "expr": "msh_au2_due_probe_backlog{state=\"in_session\"}", "legendFormat": "in_session backlog" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Debug & Calibration",
+      "collapsed": true,
+      "gridPos": { "x": 0, "y": 15, "w": 24, "h": 1 },
+      "panels": [
+        {
+          "id": 7,
+          "type": "timeseries",
+          "title": "Sentinel Mode & DXNet Backoff Users",
+          "gridPos": { "x": 0, "y": 16, "w": 12, "h": 7 },
+          "datasource": { "type": "prometheus", "uid": "vm" },
+          "targets": [
+            { "refId": "A", "expr": "msh_au2_probe_mode_users{mode=\"map\"}", "legendFormat": "map mode" },
+            { "refId": "B", "expr": "msh_au2_probe_mode_users{mode=\"rival\"}", "legendFormat": "rival mode" },
+            { "refId": "C", "expr": "msh_au2_dxnet_backoff_users", "legendFormat": "dxnet backoff" }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "timeseries",
+          "title": "Credit Interval P50 / P90 (seconds)",
+          "gridPos": { "x": 12, "y": 16, "w": 12, "h": 7 },
+          "datasource": { "type": "prometheus", "uid": "vm" },
+          "targets": [
+            { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(msh_au2_credit_interval_seconds_bucket[30m])))", "legendFormat": "credit interval P50" },
+            { "refId": "B", "expr": "histogram_quantile(0.90, sum by (le) (rate(msh_au2_credit_interval_seconds_bucket[30m])))", "legendFormat": "credit interval P90" }
+          ]
+        }
+      ]
+    }
+  ]
+}

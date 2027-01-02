@@ -14,6 +14,7 @@ import {
 
 import { PgService } from '../../../common/pg/pg.service';
 import {
+  autoUpdateV2States,
   botFriendshipLeases,
   botFriendships,
   jobs,
@@ -22,6 +23,7 @@ import {
 } from '../../../common/pg/schema';
 import {
   CABINET_TEMP_IDLE_TTL_MS,
+  CABINET_TEMP_IN_SESSION_IDLE_TTL_MS,
   clampLeaseExpiresAt,
   EVICTING_STALE_MS,
   FRIEND_POOL_SOFT_LIMIT,
@@ -35,6 +37,7 @@ import {
 export {
   ADDING_GRACE_MS,
   CABINET_TEMP_IDLE_TTL_MS,
+  CABINET_TEMP_IN_SESSION_IDLE_TTL_MS,
   DEFAULT_LEASE_TTL_MS,
   EVICTING_STALE_MS,
   FRIEND_POOL_SOFT_LIMIT,
@@ -677,12 +680,18 @@ export class BotFriendshipPoolService {
         rowsByFriendCode.has(friend.friendCode),
       );
 
+      const inSessionFriendCodes = await this.loadInSessionFriendCodes(
+        tx,
+        observedCodes,
+      );
+
       const candidates = selectPoolEvictions({
         observedFriends: lockedObserved,
         rowsByFriendCode,
         leasedFriendCodes,
         protectedRivalNames: protectedRivalSet,
         userActivityMap,
+        inSessionFriendCodes,
         softLimit: input.softLimit ?? FRIEND_POOL_SOFT_LIMIT,
         nowMs: now.getTime(),
       });
@@ -811,6 +820,55 @@ export class BotFriendshipPoolService {
           eq(botFriendships.state, 'evicting'),
         ),
       );
+  }
+
+  /**
+   * Immediately releases lingering `adding` rows to `absent` after repeated
+   * `cabinet_friendship_unconfirmed` failures so they never block pool cleanup.
+   */
+  async resetAddingToAbsent(
+    botFriendCode: string | null,
+    userFriendCode: string,
+    now = new Date(),
+  ): Promise<void> {
+    const cond = botFriendCode
+      ? and(
+          eq(botFriendships.botFriendCode, botFriendCode),
+          eq(botFriendships.userFriendCode, userFriendCode),
+          eq(botFriendships.state, 'adding'),
+        )
+      : and(
+          eq(botFriendships.userFriendCode, userFriendCode),
+          eq(botFriendships.state, 'adding'),
+        );
+    await this.pg.db
+      .update(botFriendships)
+      .set({ state: 'absent', updatedAt: now })
+      .where(cond);
+  }
+
+  private async loadInSessionFriendCodes(
+    tx: Pick<PgService['db'], 'select'>,
+    observedCodes: string[],
+  ): Promise<ReadonlySet<string>> {
+    if (observedCodes.length === 0) {
+      return new Set();
+    }
+    try {
+      const rows = await tx
+        .select({ friendCode: autoUpdateV2States.friendCode })
+        .from(autoUpdateV2States)
+        .where(
+          and(
+            eq(autoUpdateV2States.enabled, true),
+            eq(autoUpdateV2States.state, 'in_session'),
+            inArray(autoUpdateV2States.friendCode, observedCodes),
+          ),
+        );
+      return new Set(rows.map((r) => r.friendCode));
+    } catch {
+      return new Set();
+    }
   }
 
   private async loadUserActivityMap(
