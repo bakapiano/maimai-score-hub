@@ -373,3 +373,95 @@ groups:
                     type: lt
                     params: [600]
               refId: C
+
+      - uid: msh-alert-au2-backlog-stuck
+        title: Auto-Update V2 Queue Backlog Stuck
+        condition: C
+        for: 3m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Auto-Update V2 in_session probe backlog > 50 or oldest enrich wait > 10m
+          description: Inspect backend-scheduler logs and 04-auto-update-v2 dashboard for SDGB/DXNet bottlenecks.
+        labels:
+          severity: warning
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '((sum(msh_au2_due_probe_backlog{state="in_session"}) or vector(0)) > bool 50) + ((max(msh_au2_enrich_oldest_wait_seconds) or vector(0)) > bool 600)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: msh-alert-au2-sdgb-error-or-circuit
+        title: Auto-Update V2 SDGB Error Rate > 5% or Circuit Open
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: Auto-Update V2 SDGB probe error rate exceeded 5% over 5m or an upstream circuit left closed state
+          description: Check sdgb-worker-go health, bakapiano-101 egress, and msh_upstream_circuit_state.
+        labels:
+          severity: critical
+          team: msh
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: vm
+            model:
+              expr: '(((sum(rate(msh_au2_probe_total{outcome="error"}[5m])) or vector(0)) / clamp_min((sum(rate(msh_au2_probe_total{outcome=~"hit|unchanged|error"}[5m])) or vector(0)), 0.05)) > bool 0.05) * ((sum(increase(msh_au2_probe_total{outcome="error"}[5m])) or vector(0)) >= bool 5) + ((count(msh_upstream_circuit_state > 0) or vector(0)) > bool 0)'
+              instant: true
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+              refId: B
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C

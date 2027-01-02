@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function usage() {
-  console.error(`Usage: node scripts/deploy/deploy.mjs <frontend|backend|admin|observability> [options]
+  console.error(`Usage: node scripts/deploy/deploy.mjs <frontend|backend|scheduler|admin|observability> [options]
 
 Options:
   --allow-dirty                Allow deploying with uncommitted changes in target paths
@@ -295,7 +295,7 @@ function main() {
   }
 
   const target = args[0];
-  if (!["frontend", "backend", "admin", "observability"].includes(target)) {
+  if (!["frontend", "backend", "scheduler", "admin", "observability"].includes(target)) {
     console.error(`Unknown deploy target: ${target}`);
     usage();
     process.exit(1);
@@ -453,6 +453,20 @@ function main() {
           String(allowFreshPgBootstrap),
           String(stopLegacyMongoReplicas),
         ],
+        cfg,
+      );
+    } else if (target === "scheduler") {
+      deployedState = checkGitState(["backend", "shared"], allowDirty, allowUnmerged);
+      const { release } = deployedState;
+      if (dryRun) {
+        console.log(
+          `[DRY-RUN] Would recreate single-replica backend-scheduler under ${cfg.backendPath}`,
+        );
+        return;
+      }
+      sshRunRemoteScript(
+        path.join(__dirname, "remote-deploy-scheduler.sh"),
+        [cfg.backendPath, release],
         cfg,
       );
     } else if (target === "observability") {

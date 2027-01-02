@@ -624,3 +624,97 @@ export const botFriendshipLeases = pgTable(
     index('bot_friendship_leases_expires_idx').on(t.expiresAt),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// auto_update_v2_states + auto_update_v2_events  (Auto-Update V2 engine)
+// ---------------------------------------------------------------------------
+
+export type AutoUpdateV2State = 'idle' | 'in_session' | 'cooling';
+export type AutoUpdateV2ProbeMode = 'map' | 'rival';
+export type AutoUpdateV2PllPhase =
+  | 'dead_zone'
+  | 'syncing'
+  | 'burst'
+  | 'queue_backoff';
+
+export const autoUpdateV2States = pgTable(
+  'auto_update_v2_states',
+  {
+    friendCode: text('friend_code').primaryKey(),
+    cabinetUserId: bigint('cabinet_user_id', { mode: 'number' }).notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    state: text('state').$type<AutoUpdateV2State>().notNull().default('idle'),
+    probeMode: text('probe_mode')
+      .$type<AutoUpdateV2ProbeMode>()
+      .notNull()
+      .default('map'),
+    mapFrozenStreak: smallint('map_frozen_streak').notNull().default(0),
+    nextProbeAt: tsz('next_probe_at').notNull(),
+    lastProbeAt: tsz('last_probe_at'),
+    lastProbeKind: text('last_probe_kind').$type<AutoUpdateV2ProbeMode | null>(),
+    probeErrorCount: integer('probe_error_count').notNull().default(0),
+    probeBackoffUntil: tsz('probe_backoff_until'),
+    sessionId: text('session_id'),
+    sessionStartedAt: tsz('session_started_at'),
+    lastCreditAt: tsz('last_credit_at'),
+    creditCount: integer('credit_count').notNull().default(0),
+    estimatedCreditMs: integer('estimated_credit_ms').notNull().default(720000),
+    pllPhase: text('pll_phase').$type<AutoUpdateV2PllPhase | null>(),
+    burstStartedAt: tsz('burst_started_at'),
+    sessionHadMapOnlyCredit: boolean('session_had_map_only_credit')
+      .notNull()
+      .default(false),
+    sessionHadScoreChange: boolean('session_had_score_change')
+      .notNull()
+      .default(false),
+    dirtyDiffs: smallint('dirty_diffs')
+      .array()
+      .notNull()
+      .default(sql`'{}'::smallint[]`),
+    enrichPriority: smallint('enrich_priority').notNull().default(0),
+    enrichDueAt: tsz('enrich_due_at'),
+    activeDxnetJobId: text('active_dxnet_job_id'),
+    activeDxnetStartedAt: tsz('active_dxnet_started_at'),
+    dxnetErrorCount: integer('dxnet_error_count').notNull().default(0),
+    dxnetBackoffUntil: tsz('dxnet_backoff_until'),
+    lastRivalHash: text('last_rival_hash'),
+    lastMapFingerprint: text('last_map_fingerprint'),
+    lastMapDistanceSum: doublePrecision('last_map_distance_sum'),
+    lastMapRecheckAt: tsz('last_map_recheck_at'),
+    lastFullEnrichAt: tsz('last_full_enrich_at'),
+    lastActivityAt: tsz('last_activity_at'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('idx_au2_due_probe')
+      .on(t.nextProbeAt)
+      .where(sql`enabled = true`),
+    index('idx_au2_due_enrich')
+      .on(t.enrichPriority.desc(), t.enrichDueAt.asc())
+      .where(
+        sql`enabled = true AND cardinality(dirty_diffs) > 0 AND active_dxnet_job_id IS NULL`,
+      ),
+    index('idx_au2_in_session')
+      .on(t.friendCode)
+      .where(sql`enabled = true AND state = 'in_session'`),
+  ],
+);
+
+export const autoUpdateV2Events = pgTable(
+  'auto_update_v2_events',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    friendCode: text('friend_code').notNull(),
+    sessionId: text('session_id'),
+    eventType: text('event_type').notNull(),
+    probeKind: text('probe_kind').$type<AutoUpdateV2ProbeMode | null>(),
+    latencyMs: integer('latency_ms'),
+    payload: jsonb('payload').$type<Record<string, unknown> | null>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('idx_au2_events_fc_created').on(t.friendCode, t.createdAt.desc()),
+    index('idx_au2_events_created').on(t.createdAt),
+  ],
+);

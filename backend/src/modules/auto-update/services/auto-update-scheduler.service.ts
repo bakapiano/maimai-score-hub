@@ -403,6 +403,7 @@ export class AutoUpdateSchedulerService
       .where(
         and(
           eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, SCHEDULER_VERSION),
           lte(autoUpdateProbeStates.nextRivalProbeAt, now),
           or(
             isNull(autoUpdateProbeStates.backoffUntil),
@@ -423,6 +424,7 @@ export class AutoUpdateSchedulerService
       .where(
         and(
           eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, SCHEDULER_VERSION),
           lte(autoUpdateProbeStates.nextMapProbeAt, now),
           or(
             isNull(autoUpdateProbeStates.backoffUntil),
@@ -444,6 +446,7 @@ export class AutoUpdateSchedulerService
       .where(
         and(
           eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, SCHEDULER_VERSION),
           isNotNull(autoUpdateProbeStates.pendingFullUpdateAt),
           lte(autoUpdateProbeStates.pendingFullUpdateAt, now),
           or(
@@ -1325,6 +1328,7 @@ export class AutoUpdateSchedulerService
           and(
             eq(autoUpdateProbeStates.friendCode, state.friendCode),
             eq(autoUpdateProbeStates.enabled, true),
+            eq(autoUpdateProbeStates.schedulerVersion, SCHEDULER_VERSION),
           ),
         );
       await this.completeTask(

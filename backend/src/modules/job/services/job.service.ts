@@ -38,10 +38,13 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { StringCodec } from 'nats';
 
 import { descNullsLast } from '../../../common/pg/pg-order';
 import { PgService, type PgExecutor } from '../../../common/pg/pg.service';
 import { UpstreamCircuitService } from '../../../common/upstream-circuit';
+import { AUTO_UPDATE_V2_EVENTS_SUBJECTS } from '../../auto-update-v2/auto-update-v2.config';
+import { SdgbNatsClientService } from '../../sdgb-worker/services/sdgb-nats-client.service';
 import {
   ACTIVE_QUEUE_STATUSES,
   jobs,
@@ -256,6 +259,7 @@ export class JobService implements OnModuleInit {
     private readonly autoUpdateActivity?: AutoUpdateActivityService,
     @Optional() private readonly friendshipPool?: BotFriendshipPoolService,
     @Optional() private readonly upstreamCircuit?: UpstreamCircuitService,
+    @Optional() private readonly natsClient?: SdgbNatsClientService,
   ) {}
 
   onModuleInit(): void {
@@ -2022,6 +2026,38 @@ export class JobService implements OnModuleInit {
       autoUpdate,
       metricKind,
     );
+    if (
+      updated.context?.source === 'auto_update_v2_enrich' &&
+      updated.friendCode
+    ) {
+      this.publishAu2JobTerminal({
+        kind: 'v2_enrich',
+        jobId: updated.id,
+        friendCode: updated.friendCode,
+        status: updated.status as 'completed' | 'failed' | 'canceled',
+        errorCode: updated.errorCode ?? null,
+        requestedDiffs: Array.isArray(updated.context.v2RequestedDiffs)
+          ? (updated.context.v2RequestedDiffs as number[])
+          : undefined,
+        isFullEnrich: updated.context.v2FullEnrich === true,
+        atMs: Date.now(),
+      });
+    }
+  }
+
+  private publishAu2JobTerminal(payload: Record<string, unknown>): void {
+    if (!this.natsClient) {
+      return;
+    }
+    void this.natsClient
+      .getConnection()
+      .then((nc) => {
+        nc.publish(
+          AUTO_UPDATE_V2_EVENTS_SUBJECTS.jobTerminal,
+          StringCodec().encode(JSON.stringify(payload)),
+        );
+      })
+      .catch(() => undefined);
   }
 
   private recordTerminalJobMetrics(
@@ -2318,6 +2354,7 @@ export class JobService implements OnModuleInit {
     shouldWakeExport: boolean;
     hasUnresolvedCharts: boolean;
     scoreVersion: number | null;
+    changedChartCount: number;
   }> {
     if (
       updated.status !== 'completed' ||
@@ -2330,6 +2367,7 @@ export class JobService implements OnModuleInit {
         shouldWakeExport: false,
         hasUnresolvedCharts: false,
         scoreVersion: null,
+        changedChartCount: 0,
       };
     }
     const ownerUserId =
@@ -2353,6 +2391,7 @@ export class JobService implements OnModuleInit {
         shouldWakeExport: false,
         hasUnresolvedCharts: false,
         scoreVersion: null,
+        changedChartCount: 0,
       };
     }
     const rawVersion = (sync as { scoreVersion?: unknown }).scoreVersion;
@@ -2366,6 +2405,7 @@ export class JobService implements OnModuleInit {
         typeof rawVersion === 'number' && Number.isFinite(rawVersion)
           ? rawVersion
           : null,
+      changedChartCount: sync.changedChartCount,
     };
   }
 
@@ -2389,13 +2429,27 @@ export class JobService implements OnModuleInit {
     updated: JobRow,
     jobId: string,
   ): Promise<boolean> {
-    const { committed, shouldWakeExport, scoreVersion } =
+    const { committed, shouldWakeExport, scoreVersion, changedChartCount } =
       await this.commitCompletedUpdateScore(updated);
     if (!committed) {
       return false;
     }
     if (shouldWakeExport && updated.friendCode) {
       this.scheduleAutoExportWake(updated.friendCode, jobId, scoreVersion);
+    }
+    if (
+      updated.friendCode &&
+      updated.context?.source !== 'auto_update_v2_enrich' &&
+      !isAutoUpdateJob(updated)
+    ) {
+      this.publishAu2JobTerminal({
+        kind: 'manual_sync',
+        jobId,
+        friendCode: updated.friendCode,
+        status: 'completed',
+        changedChartCount,
+        atMs: Date.now(),
+      });
     }
     return true;
   }

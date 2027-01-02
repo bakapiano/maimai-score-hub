@@ -112,6 +112,7 @@ services:
       start_period: 10s
 
   backend:
+    image: maimai-score-hub-backend:latest
     build:
       context: ..
       dockerfile: backend/Dockerfile
@@ -246,9 +247,78 @@ services:
       VLG_LOGS_URL: ${VLG_LOGS_URL:-}
       VLG_LOGS_TOKEN: ${VLG_LOGS_TOKEN:-}
       METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:-}
+      AUTO_UPDATE_V2_ENABLED: ${AUTO_UPDATE_V2_ENABLED:-false}
+      AUTO_UPDATE_V2_ALLOWLIST: ${AUTO_UPDATE_V2_ALLOWLIST:-}
+      AUTO_UPDATE_V2_DENYLIST: ${AUTO_UPDATE_V2_DENYLIST:-}
+      AUTO_UPDATE_V2_ROLLOUT_PERCENT: ${AUTO_UPDATE_V2_ROLLOUT_PERCENT:-0}
+      AUTO_UPDATE_V2_MAX_SDGB_QPS: ${AUTO_UPDATE_V2_MAX_SDGB_QPS:-8}
+      AUTO_UPDATE_V2_SURGE_IN_SESSION_THRESHOLD: ${AUTO_UPDATE_V2_SURGE_IN_SESSION_THRESHOLD:-180}
     volumes:
       - ./covers:/app/backend/covers
       - ./android-releases:/app/backend/android-releases
+
+  backend-scheduler:
+    image: maimai-score-hub-backend:latest
+    command: ['node', 'dist/scheduler.main']
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 768m
+    mem_reservation: 256m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:9051/api/v1/health']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    environment:
+      PORT: 9051
+      NODE_OPTIONS: '--max-old-space-size=512'
+      MALLOC_ARENA_MAX: '2'
+      PROCESS_ROLE: 'scheduler'
+      AUTO_UPDATE_V2_SCHEDULER_PROCESS: 'true'
+      AUTO_UPDATE_V2_ENABLED: ${AUTO_UPDATE_V2_ENABLED:-false}
+      AUTO_UPDATE_V2_ALLOWLIST: ${AUTO_UPDATE_V2_ALLOWLIST:-}
+      AUTO_UPDATE_V2_DENYLIST: ${AUTO_UPDATE_V2_DENYLIST:-}
+      AUTO_UPDATE_V2_ROLLOUT_PERCENT: ${AUTO_UPDATE_V2_ROLLOUT_PERCENT:-0}
+      AUTO_UPDATE_V2_MAX_SDGB_QPS: ${AUTO_UPDATE_V2_MAX_SDGB_QPS:-8}
+      AUTO_UPDATE_V2_SURGE_IN_SESSION_THRESHOLD: ${AUTO_UPDATE_V2_SURGE_IN_SESSION_THRESHOLD:-180}
+      DATABASE_URL: ${DATABASE_URL:-}
+      PG_HOST: ${PG_HOST:-postgres}
+      PG_PORT: ${PG_PORT:-5432}
+      PG_DB: ${PG_DB:-maimai_web}
+      PG_USER: ${PG_USER:-maimai}
+      PG_PASSWORD: ${PG_PASSWORD:?PG_PASSWORD must be set for production PostgreSQL}
+      PG_POOL_MAX: ${PG_SCHEDULER_POOL_MAX:-8}
+      PG_AUTO_MIGRATE: 'false'
+      PG_RETENTION_ENABLED: 'false'
+      REDIS_URL: ${REDIS_URL:-}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set for production Redis}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-maimai:}
+      NATS_URL: ${NATS_URL:-tls://nats:4222}
+      NATS_TOKEN: ${NATS_TOKEN:-}
+      NATS_TLS_ENABLED: ${NATS_TLS_ENABLED:-true}
+      NATS_TLS_SERVERNAME: ${NATS_TLS_SERVERNAME:-api.maiscorehub.bakapiano.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      API_SHARED_SECRET: ${API_SHARED_SECRET:-}
+      OBSERVABILITY_ENV: ${OBSERVABILITY_ENV:-prod}
+      OBSERVABILITY_INSTANCE: 'backend-scheduler-server-5'
+      BACKEND_LOG_ENABLED: ${BACKEND_LOG_ENABLED:-true}
+      BACKEND_LOG_DEBUG_ENABLED: ${BACKEND_LOG_DEBUG_ENABLED:-false}
+      OBSERVABILITY_VLG_ENABLED: ${OBSERVABILITY_VLG_ENABLED:-true}
+      VLG_LOGS_URL: ${VLG_LOGS_URL:-}
+      VLG_LOGS_TOKEN: ${VLG_LOGS_TOKEN:-}
+      METRICS_SCRAPE_TOKEN: ${METRICS_SCRAPE_TOKEN:-}
+      PROBER_AUTO_EXPORT_ENABLED: ${PROBER_AUTO_EXPORT_ENABLED:-true}
 
   nginx:
     image: nginx:1.27-alpine

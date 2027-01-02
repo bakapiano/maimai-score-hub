@@ -23,6 +23,22 @@ scrape_configs:
       - source_labels: [__address__]
         target_label: instance
 
+  # Single-replica Auto-Update V2 scheduler internal metrics.
+  - job_name: msh-backend-scheduler
+    metrics_path: /api/v1/internal/metrics
+    scheme: http
+    authorization:
+      type: Bearer
+      credentials: '%{METRICS_SCRAPE_TOKEN}'
+    dns_sd_configs:
+      - names:
+          - backend-scheduler
+        type: A
+        port: 9051
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+
   # Server 5 host CPU / Memory / Swap / Disk / Network metrics.
   - job_name: node-exporter
     scrape_interval: 15s

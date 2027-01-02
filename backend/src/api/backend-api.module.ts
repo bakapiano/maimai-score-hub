@@ -23,6 +23,7 @@ import { MiniProgramAuthController } from './auth/mini-program-auth.controller';
 import { PasskeyAuthController } from './auth/passkey-auth.controller';
 import { AuthModule } from '../modules/auth/auth.module';
 import { AutoUpdateModule } from '../modules/auto-update/auto-update.module';
+import { AutoUpdateV2Module } from '../modules/auto-update-v2/auto-update-v2.module';
 import { BotsModule } from '../modules/bots/bots.module';
 import { CabinetScoreSyncModule } from '../modules/cabinet-score-sync/cabinet-score-sync.module';
 import { CatalogModule } from '../modules/catalog/catalog.module';
@@ -30,6 +31,7 @@ import { CoverCatalogController } from './catalog/cover-catalog.controller';
 import { CoverModule } from '../modules/cover/cover.module';
 import { JobModule } from '../modules/job/job.module';
 import { MeController } from './me/me.controller';
+import { MeAutoUpdateController } from './me/me-auto-update.controller';
 import { MeMiniProgramController } from './me/me-mini-program.controller';
 import { MeQqBotController } from './me/me-qq-bot.controller';
 import { MePasskeysController } from './me/me-passkeys.controller';
@@ -79,6 +81,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     AndroidWorkflowModule,
     AuthModule,
     AutoUpdateModule,
+    AutoUpdateV2Module,
     BotsModule,
     CabinetScoreSyncModule,
     CatalogModule,
@@ -107,6 +110,7 @@ import { DxnetBotAssignmentBusyFilter } from '../modules/job/dxnet-job.exception
     AndroidWorkflowController,
     PasskeyAuthController,
     MeController,
+    MeAutoUpdateController,
     MeMiniProgramController,
     MeQqBotController,
     InternalQqBotController,

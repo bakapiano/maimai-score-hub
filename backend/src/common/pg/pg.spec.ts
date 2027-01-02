@@ -149,6 +149,7 @@ describe('common/pg config & retention rules', () => {
         'auto_update_fcfs_staged',
         'auto_update_runs',
         'auto_update_tasks',
+        'auto_update_v2_events',
         'jobs',
         'prober_export_jobs',
         'qr_login_attempts',

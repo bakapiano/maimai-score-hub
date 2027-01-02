@@ -29,6 +29,7 @@ export class AutoUpdateActivityService {
         and(
           eq(autoUpdateProbeStates.friendCode, input.friendCode),
           eq(autoUpdateProbeStates.enabled, true),
+          eq(autoUpdateProbeStates.schedulerVersion, SCHEDULER_VERSION),
         ),
       );
   }

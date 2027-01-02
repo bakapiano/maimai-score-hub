@@ -162,6 +162,9 @@ export class JobQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
+    if (process.env.PROCESS_ROLE === 'scheduler') {
+      return;
+    }
     await this.retireRemovedJobTypes();
     try {
       await this.ensureStream();

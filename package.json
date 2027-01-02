@@ -9,6 +9,7 @@
     "dev:local:logs": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/logs-local.ps1",
     "deploy:frontend": "node scripts/deploy/deploy.mjs frontend",
     "deploy:backend": "node scripts/deploy/deploy.mjs backend",
+    "deploy:scheduler": "node scripts/deploy/deploy.mjs scheduler",
     "deploy:admin": "node scripts/deploy/deploy.mjs admin",
     "deploy:observability": "node scripts/deploy/deploy.mjs observability",
     "test:e2e:sdgb": "npm --prefix e2e run test:local",

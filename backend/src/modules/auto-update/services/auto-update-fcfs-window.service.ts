@@ -287,6 +287,7 @@ export class AutoUpdateFcfsWindowService
         next_fast_fcfs_at = CASE WHEN cardinality(pending_fast_ap_diffs) > 0 THEN next_fast_fcfs_at ELSE NULL END,
         updated_at = ${now}
       WHERE enabled = true
+        AND scheduler_version = 'rival-first-v1'
         AND cardinality(pending_fast_fcfs_diffs) > 0
         AND (next_fast_fcfs_at IS NULL OR next_fast_fcfs_at <= ${now})
         AND (backoff_until IS NULL OR backoff_until <= ${now})
@@ -298,6 +299,7 @@ export class AutoUpdateFcfsWindowService
   private dueFastStatePredicates(now: Date) {
     return [
       eq(autoUpdateProbeStates.enabled, true),
+      eq(autoUpdateProbeStates.schedulerVersion, 'rival-first-v1'),
       or(
         isNull(autoUpdateProbeStates.nextFastFcfsAt),
         lte(autoUpdateProbeStates.nextFastFcfsAt, now),

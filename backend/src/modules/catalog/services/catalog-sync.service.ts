@@ -1,10 +1,4 @@
-import {
-  ConflictException,
-  Injectable,
-  Logger,
-  OnModuleDestroy,
-  OnModuleInit,
-} from '@nestjs/common';
+import { ConflictException, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CronExpression } from '@nestjs/schedule';
 import { CronJob } from 'cron';
@@ -14,6 +8,8 @@ import type {
   RedisLeaseOptions,
 } from '../../../common/redis/redis-lease.service';
 import { RedisLeaseService } from '../../../common/redis/redis-lease.service';
+import { RedisService } from '../../../common/redis/redis.service';
+import { AUTO_UPDATE_V2_BOOST_DAY_REDIS_KEY } from '../../auto-update-v2/auto-update-v2.config';
 import { CoverService } from '../../cover/services/cover.service';
 import { MusicService } from '../../music/services/music.service';
 
@@ -29,6 +25,7 @@ export class CatalogSyncService implements OnModuleInit, OnModuleDestroy {
     private readonly covers: CoverService,
     private readonly leases: RedisLeaseService,
     private readonly config: ConfigService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   onModuleInit(): void {
@@ -104,6 +101,21 @@ export class CatalogSyncService implements OnModuleInit, OnModuleDestroy {
     if (!result.acquired) {
       this.logger.log('Skipping catalog sync: another replica owns the lease');
       return;
+    }
+    const upsertedCount = Number(
+      (result.value.music as { upsertedCount?: unknown } | null)
+        ?.upsertedCount ?? 0,
+    );
+    if (upsertedCount > 0 && this.redis) {
+      const untilMs = Date.now() + 48 * 3_600_000;
+      await this.redis
+        .setJson(this.redis.key(AUTO_UPDATE_V2_BOOST_DAY_REDIS_KEY), untilMs, {
+          ttlSeconds: 48 * 3600,
+        })
+        .catch(() => undefined);
+      this.logger.log(
+        `Catalog sync detected ${upsertedCount} new music entries; marked au2 boost_day for 48h`,
+      );
     }
     this.logger.log(
       `Catalog sync completed: covers total=${result.value.covers.total}, saved=${result.value.covers.saved}, skipped=${result.value.covers.skipped}, failed=${result.value.covers.failed}`,

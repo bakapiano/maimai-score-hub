@@ -50,6 +50,7 @@ import {
 } from '../../modules/prober-export/services/prober-export.service';
 import type { ProberExportProvider } from '../../common/pg/schema';
 import { QrLoginService } from '../../modules/auth/services/qr-login.service';
+import { AutoUpdateV2EventsBus } from '../../modules/auto-update-v2/services/auto-update-v2-events.bus';
 import { MetricsService } from '../../modules/observability/services/metrics.service';
 
 type AuthedRequest = Request & { userId?: string };
@@ -98,6 +99,7 @@ export class MeController {
     private readonly qrLogin: QrLoginService,
     private readonly authSessions: AuthSessionService,
     @Optional() private readonly metrics?: MetricsService,
+    @Optional() private readonly au2EventsBus?: AutoUpdateV2EventsBus,
   ) {}
 
   @ExternalApiCompat({
@@ -208,6 +210,13 @@ export class MeController {
         friendCode: updated.friendCode,
         ownerUserId: userId,
         resetProviders,
+      });
+    }
+    if (body.autoUpdate !== undefined) {
+      void this.au2EventsBus?.publishRosterSync({
+        friendCode: updated.friendCode,
+        autoUpdate: Boolean(body.autoUpdate),
+        atMs: Date.now(),
       });
     }
     return toSafeProfile(updated as unknown as Record<string, unknown>);
