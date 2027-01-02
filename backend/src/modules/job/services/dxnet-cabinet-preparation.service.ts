@@ -111,8 +111,7 @@ export class DxnetCabinetPreparationService {
   }): Promise<{ status: CabinetFriendshipStatus }> {
     let job = input.job;
     try {
-      const dxnetPolicy =
-        await this.upstreamCircuit?.getTrafficPolicy('dxnet');
+      const dxnetPolicy = await this.upstreamCircuit?.getTrafficPolicy('dxnet');
       if (dxnetPolicy && !dxnetPolicy.allowInteractive) {
         const maintenanceError =
           DXNET_JOB_USER_ERROR_MESSAGES.upstream_maintenance;
@@ -346,36 +345,6 @@ export class DxnetCabinetPreparationService {
     }
   }
 
-  private async findExistingBotFriendshipSource(
-    botFriendCode: string,
-    targetFriendCode: string,
-  ): Promise<'snapshot' | 'pool' | null> {
-    if (await this.isFriendInBotSnapshot(botFriendCode, targetFriendCode)) {
-      return 'snapshot';
-    }
-    if (!this.friendshipPool) {
-      return null;
-    }
-    const confirmed = await this.friendshipPool
-      .hasRecentlyConfirmedFriendship(
-        botFriendCode,
-        targetFriendCode,
-        10 * 60_000,
-      )
-      .catch(() => false);
-    return confirmed ? 'pool' : null;
-  }
-
-  private async isFriendInBotSnapshot(
-    botFriendCode: string,
-    friendCode: string,
-  ): Promise<boolean> {
-    const botRow = await this.loadBotFriendSnapshot(botFriendCode);
-    return (botRow?.friends ?? []).some(
-      (friend) => friend.friendCode === friendCode,
-    );
-  }
-
   private async updateIdentityAttemptBaseline(
     identityAttemptId: string,
     botFriendCode: string,
@@ -596,7 +565,10 @@ export class DxnetCabinetPreparationService {
     returnCode2: number;
   }> {
     const dxnetPolicy = await this.upstreamCircuit?.getTrafficPolicy('dxnet');
-    if (dxnetPolicy && (!dxnetPolicy.allowInteractive || dxnetPolicy.softWindow)) {
+    if (
+      dxnetPolicy &&
+      (!dxnetPolicy.allowInteractive || dxnetPolicy.softWindow)
+    ) {
       this.logger.warn(
         `addRival returned (0, 0) during DXNet maintenance window job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} state=${dxnetPolicy.state} softWindow=${dxnetPolicy.softWindow}; classifying as upstream_maintenance`,
       );
@@ -626,57 +598,29 @@ export class DxnetCabinetPreparationService {
     }
 
     const identityAttemptId = getIdentityAttemptId(job);
-    if (isIdentityResolutionJob(job)) {
-      // Wahlap UserFriendRegistApi returns (0, 0) both when the user's friend
-      // list is full (100) and when the bot and user are already friends.
-      // Continue to get_full_friend_list so already-friend users still succeed,
-      // and only report cabinet_friend_limit_reached if the user is absent there.
-      if (identityAttemptId && job.botUserFriendCode) {
-        await this.updateIdentityAttemptBaseline(
-          identityAttemptId,
-          job.botUserFriendCode,
-          null,
-        );
-      }
-      this.logger.warn(
-        `addRival returned (0, 0) for identity job=${job.id} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'}; continuing to friend-list verification`,
-      );
-      return {
-        status: 'uncertain',
-        errorCode: null,
-        failureMessage: 'add_rival_rc_0_0',
-        returnCode1: 0,
-        returnCode2: 0,
-      };
-    }
-
-    if (targetFriendCode && job.botUserFriendCode) {
-      const knownSource = await this.findExistingBotFriendshipSource(
+    if (
+      isIdentityResolutionJob(job) &&
+      identityAttemptId &&
+      job.botUserFriendCode
+    ) {
+      await this.updateIdentityAttemptBaseline(
+        identityAttemptId,
         job.botUserFriendCode,
-        targetFriendCode,
+        null,
       );
-      if (knownSource) {
-        this.logger.warn(
-          `addRival returned (0, 0) for job=${job.id} fc=${targetFriendCode} bot=${job.botUserFriendCode} already present (${knownSource}); continuing to DXNet verification`,
-        );
-        return {
-          status: 'uncertain',
-          errorCode: null,
-          failureMessage: 'add_rival_rc_0_0',
-          returnCode1: 0,
-          returnCode2: 0,
-        };
-      }
     }
 
+    // Wahlap UserFriendRegistApi returns (0, 0) for multiple distinct causes,
+    // overwhelmingly when the bot and user are already friends (missed by
+    // partial pagination snapshots) rather than the user's 100-friend cap.
+    // Optimistically mark `uncertain` so the DXNet worker verifies directly.
     this.logger.warn(
-      `addRival rejected job=${job.id} fc=${job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'} rc1=0 rc2=0 errorCode=cabinet_friend_limit_reached`,
+      `addRival returned (0, 0) for job=${job.id} fc=${targetFriendCode ?? job.friendCode ?? '-'} bot=${job.botUserFriendCode ?? '-'} botFriends=${botFriendCount ?? 'unknown'}; continuing optimistically to DXNet verification`,
     );
     return {
-      status: 'failed',
-      errorCode: 'cabinet_friend_limit_reached',
-      failureMessage:
-        DXNET_JOB_USER_ERROR_MESSAGES.cabinet_friend_limit_reached,
+      status: 'uncertain',
+      errorCode: null,
+      failureMessage: 'add_rival_rc_0_0',
       returnCode1: 0,
       returnCode2: 0,
     };

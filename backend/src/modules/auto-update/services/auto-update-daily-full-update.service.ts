@@ -35,7 +35,6 @@ const DAILY_JOB_SOURCE = 'auto_update_daily_full_update';
 const DAILY_RUN_PREFIX = 'daily-full-update';
 const DAILY_DRAIN_LEASE_NAME = 'auto-update-daily-drain';
 const TASK_STAGE_CHUNK_SIZE = 500;
-const DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS = 72 * 60 * 60_000;
 
 export type DailyFullUpdateWindow = {
   businessDate: string;
@@ -289,15 +288,7 @@ export class AutoUpdateDailyFullUpdateService
         changed,
         eq(autoUpdateProbeStates.friendCode, changed.friendCode),
       )
-      .where(
-        and(
-          eq(autoUpdateProbeStates.enabled, true),
-          or(
-            isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
-            lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
-          ),
-        ),
-      );
+      .where(eq(autoUpdateProbeStates.enabled, true));
     const changedCount = Math.max(
       states.length,
       Number(changedSummary?.count ?? states.length),
@@ -429,18 +420,6 @@ export class AutoUpdateDailyFullUpdateService
         );
         return true;
       }
-      if (
-        job.status === 'failed' &&
-        job.errorCode === 'cabinet_friend_limit_reached'
-      ) {
-        await this.skipFriendLimitBlockedTask(
-          task,
-          now,
-          job.error ?? 'cabinet_friend_limit_reached',
-          job.id,
-        );
-        return true;
-      }
       await this.requeueOrFail(
         task,
         now,
@@ -476,7 +455,7 @@ export class AutoUpdateDailyFullUpdateService
     let dispatched = 0;
     for (const task of tasks) {
       signal?.throwIfAborted();
-      if (!(await this.isTaskStillEligible(task, now))) {
+      if (!(await this.isTaskStillEligible(task))) {
         await this.cancelOptedOutTask(task, 'queued');
         continue;
       }
@@ -493,7 +472,6 @@ export class AutoUpdateDailyFullUpdateService
 
   private async isTaskStillEligible(
     task: AutoUpdateTaskRow,
-    now = new Date(),
   ): Promise<boolean> {
     const [eligible] = await this.pg.db
       .select({ friendCode: autoUpdateProbeStates.friendCode })
@@ -505,10 +483,6 @@ export class AutoUpdateDailyFullUpdateService
           eq(autoUpdateProbeStates.cabinetUserId, task.cabinetUserId),
           eq(autoUpdateProbeStates.enabled, true),
           eq(users.autoUpdate, true),
-          or(
-            isNull(autoUpdateProbeStates.dxnetFriendBlockedUntil),
-            lte(autoUpdateProbeStates.dxnetFriendBlockedUntil, now),
-          ),
         ),
       )
       .limit(1);
@@ -568,7 +542,7 @@ export class AutoUpdateDailyFullUpdateService
     now: Date,
   ): Promise<boolean> {
     try {
-      if (!(await this.isTaskStillEligible(task, now))) {
+      if (!(await this.isTaskStillEligible(task))) {
         await this.cancelOptedOutTask(task, 'processing');
         return false;
       }
@@ -698,54 +672,6 @@ export class AutoUpdateDailyFullUpdateService
           eq(autoUpdateTasks.status, 'processing'),
         ),
       );
-  }
-
-  private async skipFriendLimitBlockedTask(
-    task: AutoUpdateTaskRow,
-    now: Date,
-    error: string,
-    previousJobId?: string,
-  ): Promise<void> {
-    const cooldownMs =
-      this.timing.dxnetFriendLimitCooldownMs ??
-      DEFAULT_DXNET_FRIEND_LIMIT_COOLDOWN_MS;
-    const blockedUntil = new Date(now.getTime() + cooldownMs);
-    await this.pg.db
-      .update(autoUpdateTasks)
-      .set({
-        status: 'canceled',
-        runAt: null,
-        lastError: error,
-        metrics: {
-          ...(task.metrics ?? {}),
-          jobId: null,
-          ...(previousJobId ? { previousJobId } : {}),
-          outcome: 'skipped_friend_limit',
-          blockedUntil: blockedUntil.toISOString(),
-        },
-      })
-      .where(
-        and(
-          eq(autoUpdateTasks.id, task.id),
-          eq(autoUpdateTasks.status, 'processing'),
-        ),
-      );
-    await this.pg.db
-      .update(autoUpdateProbeStates)
-      .set({
-        dxnetFriendBlockedUntil: blockedUntil,
-        pendingFullUpdateAt: null,
-        pendingSettledDiffs: [],
-        settledErrorCount: 0,
-        pendingFastFcfsDiffs: [],
-        pendingFastApDiffs: [],
-        nextFastFcfsAt: null,
-        fastFcfsErrorCount: 0,
-      })
-      .where(eq(autoUpdateProbeStates.friendCode, task.friendCode));
-    this.logger.warn(
-      `daily full update skipped due to target friend limit fc=${task.friendCode} blockedUntil=${blockedUntil.toISOString()}`,
-    );
   }
 
   private async requeueOrFail(

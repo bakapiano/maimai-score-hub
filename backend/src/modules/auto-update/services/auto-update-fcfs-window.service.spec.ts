@@ -534,7 +534,7 @@ describe('AutoUpdateFcfsWindowService (fast per-diff FC/FS drain)', () => {
     });
   });
 
-  it('skips fast FC/FS and sets DXNet friend-limit cooldown without retrying on cabinet_friend_limit_reached', async () => {
+  it('handles cabinet_friend_limit_reached via normal finite retry without arming a 72h ban', async () => {
     const { service, queueSelect, jobs, updatedStates, updatedTasks } =
       createHarness();
     const now = new Date('2026-08-18T03:00:00.000Z');
@@ -565,19 +565,7 @@ describe('AutoUpdateFcfsWindowService (fast per-diff FC/FS drain)', () => {
       1,
     );
 
-    expect(updatedTasks[0]).toMatchObject({
-      status: 'canceled',
-      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
-    });
-    expect(updatedStates[0]).toMatchObject({
-      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
-      pendingFastFcfsDiffs: [],
-      pendingFastApDiffs: [],
-      nextFastFcfsAt: null,
-      pendingSettledDiffs: [],
-      pendingFullUpdateAt: null,
-      fastFcfsErrorCount: 0,
-      settledErrorCount: 0,
-    });
+    expect(updatedTasks[0]).toMatchObject({ status: 'failed' });
+    expect(updatedStates[0]?.dxnetFriendBlockedUntil).toBeUndefined();
   });
 });

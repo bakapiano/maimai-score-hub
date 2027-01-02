@@ -490,7 +490,7 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
     });
   });
 
-  it('skips daily full update without requeuing and sets friend-limit cooldown on cabinet_friend_limit_reached', async () => {
+  it('requeues daily full update via normal finite retry without arming a 72h ban on cabinet_friend_limit_reached', async () => {
     const now = new Date('2026-08-17T17:00:00.000Z');
     const task = {
       id: 'daily-full-update:2026-08-16:friend-full',
@@ -515,18 +515,7 @@ describe('AutoUpdateDailyFullUpdateService dispatch', () => {
 
     await service.run(now);
 
-    expect(updatedTasks[0]).toMatchObject({
-      status: 'canceled',
-      runAt: null,
-      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
-    });
-    expect(updatedStates[0]).toMatchObject({
-      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
-      pendingFullUpdateAt: null,
-      pendingSettledDiffs: [],
-      pendingFastFcfsDiffs: [],
-      pendingFastApDiffs: [],
-      nextFastFcfsAt: null,
-    });
+    expect(updatedTasks[0]).toMatchObject({ status: 'queued' });
+    expect(updatedStates).toHaveLength(0);
   });
 });

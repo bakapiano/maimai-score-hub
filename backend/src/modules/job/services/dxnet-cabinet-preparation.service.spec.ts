@@ -262,7 +262,7 @@ describe('DxnetCabinetPreparationService returnCode classification', () => {
     expect(updateSets.at(-1)?.errorCode).toBeUndefined();
   });
 
-  it('fails fast with cabinet_friend_limit_reached on (0, 0) when bot is not full', async () => {
+  it('optimistically marks (0, 0) as uncertain for DXNet verification when bot is not full', async () => {
     const { service, updateSets } = createPrepareHarness({
       botFriendCount: 30,
       returnCode1: 0,
@@ -271,12 +271,9 @@ describe('DxnetCabinetPreparationService returnCode classification', () => {
     const result = await service.prepare('job-rc', {
       execution: { deliveryEpoch: 1, attemptsStarted: 1, workerId: 'w1' },
     });
-    expect(result).toEqual({ status: 'failed' });
-    expect(updateSets.at(-1)).toMatchObject({
-      status: 'failed',
-      errorCode: 'cabinet_friend_limit_reached',
-      runAt: null,
-    });
+    expect(result).toEqual({ status: 'uncertain' });
+    expect(updateSets.at(-1)?.status).toBeUndefined();
+    expect(updateSets.at(-1)?.errorCode).toBeUndefined();
   });
 
   it('fails with cabinet_friendship_failed on (0, 0) when bot itself is near 100 friends', async () => {

@@ -1227,7 +1227,7 @@ describe('AutoUpdateSchedulerService Scheme C & settled retry cap', () => {
     expect(updatedStates[0]).toMatchObject({ settledErrorCount: 0 });
   });
 
-  it('skips settled full update and arms cooldown without retrying on cabinet_friend_limit_reached', async () => {
+  it('handles cabinet_friend_limit_reached via normal finite settled retry without arming a 72h ban', async () => {
     const now = new Date('2026-07-05T08:00:00.000Z');
     const task = {
       id: 'settled-full-limit',
@@ -1251,20 +1251,7 @@ describe('AutoUpdateSchedulerService Scheme C & settled retry cap', () => {
     await expect(
       (service as any).reconcileSettledFullUpdateTasks(now),
     ).resolves.toBe(1);
-    expect(updatedTasks[0]).toMatchObject({
-      status: 'canceled',
-      runAt: null,
-      metrics: expect.objectContaining({ outcome: 'skipped_friend_limit' }),
-    });
-    expect(updatedStates[0]).toMatchObject({
-      dxnetFriendBlockedUntil: new Date(now.getTime() + 72 * 60 * 60_000),
-      pendingFullUpdateAt: null,
-      pendingSettledDiffs: [],
-      settledErrorCount: 0,
-      pendingFastFcfsDiffs: [],
-      pendingFastApDiffs: [],
-      nextFastFcfsAt: null,
-      fastFcfsErrorCount: 0,
-    });
+    expect(updatedTasks[0]).toMatchObject({ status: 'failed' });
+    expect(updatedStates[0]?.dxnetFriendBlockedUntil).toBeUndefined();
   });
 });
